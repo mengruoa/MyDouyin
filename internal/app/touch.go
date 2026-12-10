@@ -160,6 +160,7 @@ func (a *app) touchUpdate(c *ui.Context, p touchPlayer) {
 	// A tap alone shows the bar, or hides it, once another cannot make it two.
 	if g.pending && now.Sub(g.tapAt) >= touchTapWindow {
 		g.pending = false
+		a.shell.closePanels() // a tap away puts the shell's menus away (shell.go)
 		if p.setBar != nil {
 			p.setBar(now, !g.pendingVisible)
 		}

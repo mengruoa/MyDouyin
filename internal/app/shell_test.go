@@ -1,11 +1,13 @@
 package app
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"douyin/internal/bili"
+	"douyin/internal/dy"
 )
 
 // The touch player shell (shell.go) replaces the mode's own player when
@@ -53,7 +55,92 @@ func TestTouchShellDanmakuRow(t *testing.T) {
 	}
 }
 
-// B站 drawn by the shell keeps Douyin's order: @UP 主, the video's title, then
+// A tap on the picture shows and hides the bar, the shell's as Douyin's.
+func TestTouchShellTapTogglesTheBar(t *testing.T) {
+	for _, shell := range []bool{false, true} {
+		t.Run(fmt.Sprintf("shell=%v", shell), func(t *testing.T) {
+			a, _, tt, x, y := touchTester(t, 1)
+			a.playerShell = shell
+			tt.Frame()
+			if !a.stageHUD.visible {
+				t.Fatal("the bar shows at first")
+			}
+			fingerTap(tt, x, y)
+			tt.Advance(400 * time.Millisecond)
+			tt.Frame()
+			if a.stageHUD.visible {
+				t.Fatal("a tap hides the bar")
+			}
+			fingerTap(tt, x, y)
+			tt.Advance(400 * time.Millisecond)
+			tt.Frame()
+			if !a.stageHUD.visible {
+				t.Fatal("a second tap brings the bar back")
+			}
+		})
+	}
+}
+
+// The shell's menus open with a tap on their chip, and seek where the menu
+// says: no hover brings them out on a touch screen.
+func TestTouchShellMenusOpenOnATap(t *testing.T) {
+	a, _, tt, _, _ := touchTester(t, 1)
+	a.playerShell = true
+	a.speeds[a.mode] = 1
+	a.quality = ""
+	tt.Frame()
+	if err := tt.Click("倍速"); err != nil {
+		t.Fatalf("the speed chip takes a tap: %v", err)
+	}
+	tt.Frame()
+	if !a.shell.speed {
+		t.Fatal("a tap on 倍速 opens its menu")
+	}
+	if err := tt.Click("2x"); err != nil {
+		t.Fatalf("the menu's 2x takes a tap: %v", err)
+	}
+	tt.Frame()
+	if a.playSpeed() != 2 {
+		t.Fatalf("2x chosen: %v", a.playSpeed())
+	}
+	if a.shell.speed {
+		t.Fatal("choosing one closes the menu")
+	}
+	if err := tt.Click("更多"); err != nil {
+		t.Fatalf("the rail's ⋯ takes a tap: %v", err)
+	}
+	tt.Frame()
+	if !a.shell.more {
+		t.Fatal("a tap on ⋯ opens its menu")
+	}
+}
+
+// 分辨率 opens with a tap too, and choosing one sets it.
+func TestTouchShellQualityMenu(t *testing.T) {
+	a, p, tt, _, _ := touchTester(t, 1)
+	p.list[0].v.Qualities = []dy.Quality{{Name: "1080P"}, {Name: "720P"}}
+	a.quality = ""
+	a.playerShell = true
+	tt.Frame()
+	if err := tt.Click("智能"); err != nil {
+		t.Fatalf("the quality chip takes a tap: %v", err)
+	}
+	tt.Frame()
+	if !a.shell.quality {
+		t.Fatal("a tap on 分辨率 opens its menu")
+	}
+	if err := tt.Click("1080P"); err != nil {
+		t.Fatalf("the menu's 1080P takes a tap: %v", err)
+	}
+	tt.Frame()
+	if a.quality != "1080P" {
+		t.Fatalf("1080P chosen: %q", a.quality)
+	}
+	if a.shell.quality {
+		t.Fatal("choosing one closes the menu")
+	}
+}
+
 // its introduction with the tags written as #话题, and 投币 among ⋯'s rows.
 func TestTouchShellBiliData(t *testing.T) {
 	a := withRoots(&app{pages: []*page{stub("推荐", 1)}})
@@ -96,7 +183,35 @@ func TestTouchShellBiliData(t *testing.T) {
 	}
 }
 
-// A 合集 of B站's pages is listed as Douyin lists one.
+// The comments a tap on 评论 brings out at the right take taps themselves: the
+// tabs, and the × that puts them away.
+func TestTouchShellBiliCommentsTakeTaps(t *testing.T) {
+	a, tt := newBiliPlayingApp(t, &stubBiliService{})
+	a.playerShell = true
+	tt.Frame()
+	if err := tt.Click("评论"); err != nil {
+		t.Fatalf("the rail's 评论 takes a tap: %v", err)
+	}
+	tt.Frame()
+	if !a.shell.comments {
+		t.Fatal("a tap on 评论 brings the comments out at the right")
+	}
+	if err := tt.Click("详情"); err != nil {
+		t.Fatalf("the drawer's 详情 takes a tap: %v", err)
+	}
+	tt.Frame()
+	if a.bili.player.drawerTab != biliDrawerTabDetail {
+		t.Fatalf("the drawer shows 详情: tab %d", a.bili.player.drawerTab)
+	}
+	if err := tt.Click("收起侧栏"); err != nil {
+		t.Fatalf("the drawer's × takes a tap: %v", err)
+	}
+	tt.Frame()
+	if a.shell.comments {
+		t.Fatal("the × puts the comments away")
+	}
+}
+
 func TestTouchShellBiliPagesAsCollection(t *testing.T) {
 	a := withRoots(&app{pages: []*page{stub("推荐", 1)}})
 	bp := &biliPlayer{

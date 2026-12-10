@@ -1784,9 +1784,11 @@ func (a *app) biliPlayerView(c *ui.Context, b *biliApp, p *biliPage) {
 	if a.biliShellFits(bp) {
 		ui.Row(c.Key("bili-shell-row")).Grow(1).AlignItems(ui.Stretch).Children(func() {
 			a.biliStage(c, b, bp, false)
-			if a.shell.comments {
-				bp.drawerOpen, bp.drawerTab = true, biliDrawerTabComments
+			switch {
+			case a.shell.comments && bp.drawerOpen:
 				a.biliDrawer(c, b, bp, min(420, winW*0.38), true)
+			case !bp.drawerOpen: // its own × put it away
+				a.shell.comments = false
 			}
 		})
 		return

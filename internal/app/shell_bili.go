@@ -52,9 +52,11 @@ func (a *app) biliShell(bp *biliPlayer) shellData {
 		},
 		OnLike: func() { a.biliToggleLike(bp) },
 		OnComment: func() {
-			bp.drawerTab = biliDrawerTabComments
-			bp.drawerOpen = !a.shell.comments
-			a.shell.comments = bp.drawerOpen
+			if a.shell.comments { // a second tap puts them away, as Douyin's
+				a.shell.comments, bp.drawerOpen = false, false
+				return
+			}
+			a.shell.comments, bp.drawerOpen, bp.drawerTab = true, true, biliDrawerTabComments
 		},
 		OnShare:   func() { a.biliCopy("https://www.bilibili.com/video/"+bp.video.BVID, "已复制视频链接") },
 		OnSave:    func() { a.biliOpenFavDialog(bp) },

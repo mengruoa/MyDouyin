@@ -30,6 +30,9 @@ type shellState struct {
 	descOpen bool
 	drag     bool
 	dragAt   float32
+	// trackW is the progress line's width, as it was last drawn: a finger's
+	// x comes from the box's start, and this is where that ends.
+	trackW float32
 }
 
 // closePanels hides every popover of the shell but the one at keep.
@@ -360,6 +363,11 @@ func (a *app) shellRail(c *ui.Context, d shellData, h, alpha float32, active boo
 		if b.Hovered() {
 			hovered = true
 		}
+		if b.Clicked() { // a finger opens it: there is no hover to
+			open := !a.shell.more
+			a.shell.closePanels()
+			a.shell.more = open
+		}
 		barMenu(c, "shell-more-menu", b, &a.shell.more, 190, func() {
 			if d.OnCoin != nil {
 				label := "投币"
@@ -429,9 +437,19 @@ func (a *app) shellBar(c *ui.Context, d shellData, w, alpha float32, active bool
 				}
 			}
 			ui.Box(c).Grow(1)
+			// A finger opens a menu with a tap on its chip: no hover brings it
+			// out, so the chip toggles what the menu shows (shellBar).
+			menu := func(key, label string, on bool, open *bool, width float32, items func()) {
+				b := chip(c.Key(key), label, on)
+				if b.Clicked() {
+					state := !*open
+					a.shell.closePanels()
+					*open = state
+				}
+				barMenu(c, key+"-menu", b, open, width, items)
+			}
 			if len(d.Qualities) > 0 { // 分辨率
-				b := chip(c.Key("shell-quality"), shellLabel(d.Qualities, "画质"), false)
-				barMenu(c, "shell-quality-menu", b, &a.shell.quality, 190, func() {
+				menu("shell-quality", shellLabel(d.Qualities, "画质"), false, &a.shell.quality, 190, func() {
 					for i, q := range d.Qualities {
 						if choice(c, q.Label, q.On).Clicked() && d.OnQuality != nil {
 							a.shell.quality = false
@@ -441,8 +459,8 @@ func (a *app) shellBar(c *ui.Context, d shellData, w, alpha float32, active bool
 				})
 			}
 			if len(d.Subtitles) > 0 { // 字幕
-				b := chip(c.Key("shell-subtitle"), "字幕", shellLabel(d.Subtitles, "") != "关闭")
-				barMenu(c, "shell-subtitle-menu", b, &a.shell.subtitle, 190, func() {
+				on := shellLabel(d.Subtitles, "") != "关闭"
+				menu("shell-subtitle", "字幕", on, &a.shell.subtitle, 190, func() {
 					for i, s := range d.Subtitles {
 						if choice(c, s.Label, s.On).Clicked() && d.OnSubtitle != nil {
 							a.shell.subtitle = false
@@ -452,8 +470,7 @@ func (a *app) shellBar(c *ui.Context, d shellData, w, alpha float32, active bool
 				})
 			}
 			if len(d.Chapters) > 0 { // 章节
-				b := chip(c.Key("shell-chapters-bar"), "章节", a.shell.chapters)
-				barMenu(c, "shell-chapters-menu", b, &a.shell.chapters, 260, func() {
+				menu("shell-chapters-bar", "章节", a.shell.chapters, &a.shell.chapters, 260, func() {
 					for i, ch := range d.Chapters {
 						if choice(c, clock(ch.At)+"  "+ch.Title, false).Clicked() && d.OnChapter != nil {
 							a.shell.chapters = false
@@ -463,8 +480,7 @@ func (a *app) shellBar(c *ui.Context, d shellData, w, alpha float32, active bool
 				})
 			}
 			if !d.Live { // 倍速
-				b := chip(c.Key("shell-speed"), shellSpeedLabel(d.Speed), d.Speed > 0 && d.Speed != 1)
-				barMenu(c, "shell-speed-menu", b, &a.shell.speed, 96, func() {
+				menu("shell-speed", shellSpeedLabel(d.Speed), d.Speed > 0 && d.Speed != 1, &a.shell.speed, 96, func() {
 					for _, sp := range speeds {
 						if choice(c, fmt.Sprintf("%gx", sp), d.Speed == sp).Clicked() && d.OnSpeed != nil {
 							a.shell.speed = false
@@ -500,8 +516,14 @@ func (a *app) shellProgress(c *ui.Context, d shellData) {
 		frac = a.shell.dragAt
 	}
 	bar := ui.Box(c.Key("shell-progress")).Height(20).Grow(1).Label(tl("进度")).Cursor(ui.CursorPointer)
-	bounds := bar.Bounds()
+	if a.shell.drag && !bar.Pressed() { // the finger lifted where the bar was left behind
+		a.shell.drag = false
+		if d.OnSeek != nil && d.Of > 0 {
+			d.OnSeek(time.Duration(float64(d.Of)*float64(a.shell.dragAt)), true)
+		}
+	}
 	bar.Draw(func(p *ui.Painter, r ui.Rect) {
+		a.shell.trackW = max(r.W, 1) // where a finger is on it, from the box's start
 		if !d.Paused {
 			p.AnimationFrameRate(progressFPS)
 		}
@@ -511,10 +533,10 @@ func (a *app) shellProgress(c *ui.Context, d shellData) {
 		p.Fill(ui.Rect{X: r.X + r.W*frac - 5, Y: y - 4, W: 10, H: 10}, white, 5)
 	})
 	bar.HandleInput(func(ev ui.InputEvent) bool {
-		if ev.Button != 0 || bounds.W <= 0 {
+		if ev.Button != 0 || a.shell.trackW <= 0 {
 			return false
 		}
-		at := func() float32 { return max(0, min(1, ev.X/bounds.W)) }
+		at := func() float32 { return max(0, min(1, ev.X/a.shell.trackW)) }
 		switch ev.Kind {
 		case ui.InputPointerDown:
 			a.shell.drag, a.shell.dragAt = true, at()
@@ -551,6 +573,14 @@ func (a *app) shellVolume(c *ui.Context, d shellData) {
 	silent := d.Muted || d.Volume == 0
 	b := iconButton(c.Key("shell-volume"), onOff(silent, iconMuted, iconVolume), 17, white,
 		onOff(silent, "取消静音", "音量"))
+	if b.Clicked() { // a finger opens the slider: there is no hover to
+		open := !a.shell.volume
+		a.shell.closePanels()
+		a.shell.volume = open
+		if silent && d.OnMute != nil { // a press on the speaker brings the sound back
+			d.OnMute()
+		}
+	}
 	barMenu(c, "shell-volume-menu", b, &a.shell.volume, 210, func() {
 		ui.Column(c).Padding(2, 6).Gap(6).Children(func() {
 			ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
@@ -577,9 +607,6 @@ func (a *app) shellVolume(c *ui.Context, d shellData) {
 			}
 		})
 	})
-	if b.Clicked() && d.OnMute != nil && silent { // a press on the speaker brings the sound back
-		d.OnMute()
-	}
 }
 
 // shellEpisodesPanel lists 合集 as Douyin's sheet does: the videos in order,
