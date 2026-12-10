@@ -260,7 +260,7 @@ func TestControlsStayWithImmersiveOff(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	tt.Scroll(650, 300, 0, 80) // below 通用播放, which 长按倍速 made taller
+	tt.Scroll(650, 300, 0, 150) // below 通用播放, which 长按倍速 and 触屏播放器外壳 made taller
 	tt.Frame()
 	if err := tt.Click("沉浸播放开关"); err != nil {
 		t.Fatalf("play settings missing 沉浸播放: %v", err)

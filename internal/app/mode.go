@@ -822,6 +822,7 @@ func (a *app) switchMode(next appMode) {
 	a.setTouchBoost(false)
 	a.touch = stageTouch{}
 	a.dragging = false
+	a.shell = shellState{} // the touch player shell's popovers and comments belong to the mode left
 	if next == modeTikTok && a.ensureTikTokClient() == nil {
 		return
 	}

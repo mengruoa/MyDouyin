@@ -53,6 +53,7 @@ type settings struct {
 	PlaybackSpeed         float64       `json:"playbackSpeed"`
 	SpeedStep             float64       `json:"speedStep,omitempty"` // 调速步进 of the speed keys
 	BoostSpeed            float64       `json:"boostSpeed,omitempty"` // 长按倍速: what a finger held on the picture, or → held, plays at
+	PlayerShell           bool          `json:"playerShell,omitempty"` // 触屏播放器外壳: Douyin's player drawn over every mode (shell.go)
 	Muted                 bool          `json:"muted"`
 	AutoUpdate            bool          `json:"autoUpdate"`
 	Theme                 string        `json:"theme,omitempty"` // "", "light", or "dark"
@@ -212,6 +213,7 @@ func (s settings) equal(other settings) bool {
 		s.PluginAutoUpdate == other.PluginAutoUpdate &&
 		s.SpeedStep == other.SpeedStep &&
 		s.BoostSpeed == other.BoostSpeed &&
+		s.PlayerShell == other.PlayerShell &&
 		s.Muted == other.Muted &&
 		s.AutoUpdate == other.AutoUpdate &&
 		s.Theme == other.Theme &&
@@ -415,6 +417,7 @@ func (a *app) loadSettings(file string) {
 	a.applyRate()
 	a.speedStep = s.SpeedStep
 	a.boost = s.BoostSpeed
+	a.playerShell = s.PlayerShell
 	a.setKeyBindings(resolveKeys(s.KeyBindings))
 	a.subtitlesOff = s.Subtitles != nil && !*s.Subtitles
 	a.subTranslateOff = s.SubTranslate != nil && !*s.SubTranslate
@@ -565,6 +568,7 @@ func (a *app) current() settings {
 		ModeSpeeds:            a.modeSpeeds(),
 		SpeedStep:             a.playSpeedStep(),
 		BoostSpeed:            a.boostSpeed(),
+		PlayerShell:           a.playerShell,
 		Muted:                 a.muted,
 		AutoUpdate:            a.upd.auto,
 		Theme:                 a.orbit.theme,
@@ -1846,6 +1850,13 @@ func (a *app) settingsWatchBody(s *settingsUI) {
 			s.seg("boostSpeed", "长按倍速选择", cur, labels, func(v string) {
 				a.boost = boostSpeeds[slices.Index(labels, v)]
 			})
+		})
+		s.row("触屏播放器外壳", "用抖音那套播放器画其他模式：简介、右侧栏、只有弹幕/画质/字幕/章节/倍速/稍后再看/音量/全屏的控制栏（实验）", func() {
+			on := a.playerShell
+			if ui.Switch(c.Key("playerShell"), &on).Label(tl("触屏播放器外壳开关")).Changed() {
+				a.playerShell = on
+				a.shell = shellState{}
+			}
 		})
 		a.extPlayerRow(c, s.row)
 		s.disclosure("ext-adv", "外部播放器高级选项（4K 超分 / 插帧）", "MyTV 默认外部打开、mpv 启动参数预设", "", false, &a.settingsExtAdvOpen, func() {

@@ -1,0 +1,622 @@
+package app
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+)
+
+// The touch player shell (shell.go) is one player drawn over a stage, laid out
+// as Douyin's: the caption at the foot left, the rail at the right, and a bar
+// of what a finger needs — 弹幕 (a switch, its settings, its field), the
+// definition, subtitles, chapters, the speed, 稍后再看, the volume and 全屏.
+// A mode fills shellData from its own state (shell_douyin.go, shell_bili.go),
+// and the shell knows nothing of the site's types: Settings → 播放 → 触屏播放器
+// 外壳 picks it instead of the mode's own player.
+
+// shellState is the shell's own state: which popover shows, whether the
+// caption is unfolded, and where a finger dragged the progress to.
+type shellState struct {
+	quality  bool
+	subtitle bool
+	chapters bool
+	speed    bool
+	episodes bool
+	more     bool
+	volume   bool
+	comments bool
+	descOpen bool
+	drag     bool
+	dragAt   float32
+}
+
+// closePanels hides every popover of the shell but the one at keep.
+func (s *shellState) closePanels() {
+	s.quality, s.subtitle, s.chapters, s.speed, s.episodes, s.more, s.volume =
+		false, false, false, false, false, false, false
+}
+
+// shellChapterIcon marks the chapters of a video: the marks Douyin puts on the
+// progress bar, as a list.
+var shellChapterIcon = strokeIcon(`<path d="M4 6h10"/><path d="M4 12h7"/><path d="M4 18h10"/><path d="m17 9 4 3-4 3z"/>`)
+
+// anyPanel tells that one of the shell's popovers is open, which keeps the bar
+// up as the mode's own popovers do.
+func (s shellState) anyPanel() bool {
+	return s.quality || s.subtitle || s.chapters || s.speed || s.episodes || s.more || s.volume || s.drag
+}
+
+// shellFits tells that the shell draws s: a video the shell has the words and
+// the buttons for, not a live room, a 图文 post, a local file, or the sound
+// alone.
+func (a *app) shellFits(s *slot) bool {
+	return s != nil && s.v.Live == nil && !s.v.IsAlbum() && !isLocalVideo(s.v) && !a.listen && !a.pipOn
+}
+
+// shellChoice is a row of a shell popover: what it is called, and whether it
+// is the one in use.
+type shellChoice struct {
+	Label string
+	On    bool
+}
+
+// shellChapter is a chapter the shell lists and jumps to.
+type shellChapter struct {
+	At    time.Duration
+	Title string
+}
+
+// shellEpisode is one video of 合集, as the shell lists it.
+type shellEpisode struct {
+	Title string
+	At    time.Duration
+}
+
+// shellData is everything the shell shows of a video this frame, which each
+// mode fills from its own state: its words, its counts, and what its buttons
+// do. A field left empty draws nothing: a mode without subtitles passes no
+// Subtitles, one without 稍后再看 passes no OnLater.
+type shellData struct {
+	Author string // 人名, written @人名
+	Date   string // when it was posted, as Douyin writes it
+	Title  string // B站's title, between @人名 and the caption; "" for Douyin
+	Desc   string // the caption, its #话题 in it
+	Avatar string // the author's picture
+
+	Likes, Comments, Shares, Saves int
+	Liked, Saved                   bool
+
+	At, Of     time.Duration
+	Live       bool
+	Paused     bool
+	DanmakuOn  bool
+	HasDanmaku bool
+	Later      bool
+	Muted      bool
+	Volume     float64
+	Speed      float64
+	FullScreen bool
+	Coins      int // B站's 投币 count, 0 for a mode without it
+
+	Qualities []shellChoice
+	Subtitles []shellChoice
+	Chapters  []shellChapter
+	Episodes  []shellEpisode
+	// EpisodesName is what 合集 is called, as "合集 · 某剧".
+	EpisodesName string
+
+	// DanmakuText and DanmakuBox are the mode's field and its handle, which
+	// the touch keyboard follows (softkeyboard.go); DanmakuSettings its
+	// popover's switch.
+	DanmakuText         *string
+	DanmakuBox          *ui.Handle
+	DanmakuSettingsOpen *bool
+
+	OnToggle          func()
+	OnSeek            func(at time.Duration, commit bool)
+	OnLike            func()
+	OnComment         func()
+	OnShare           func()
+	OnSave            func()
+	OnAvatar          func()
+	OnAuthor          func()
+	OnQuality         func(i int)
+	OnSubtitle        func(i int)
+	OnSpeed           func(v float64)
+	OnLater           func()
+	OnVolume          func(v float64)
+	OnMute            func()
+	OnFullScreen      func()
+	OnDanmaku         func()
+	OnDanmakuSend     func()
+	OnChapter         func(i int)
+	OnEpisode         func(i int)
+	OnCoin            func()
+	OnEpisodes        func() // 合集's own panel, where the mode has one (Douyin's)
+	OnCopyLink        func()
+	danmakuSettingsAt func()
+}
+
+// shellLabel is the label of the choice in use, or fallback where none is.
+func shellLabel(choices []shellChoice, fallback string) string {
+	for _, ch := range choices {
+		if ch.On {
+			return ch.Label
+		}
+	}
+	return fallback
+}
+
+// shellSpeedLabel is a speed as the bar writes it: 倍速 while it is 1.
+func shellSpeedLabel(speed float64) string {
+	if speed <= 0 || speed == 1 {
+		return "倍速"
+	}
+	return fmt.Sprintf("%gx", speed)
+}
+
+// shellTopics writes tags as Douyin writes a caption's topics: #话题, each
+// after a space.
+func shellTopics(tags []string) string {
+	var b strings.Builder
+	for _, t := range tags {
+		t = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(t), "#"))
+		if t == "" {
+			continue
+		}
+		if b.Len() > 0 {
+			b.WriteByte(' ')
+		}
+		b.WriteString("#" + t)
+	}
+	return b.String()
+}
+
+// shellStage draws the shell over a stage w wide and h tall, faded by alpha and
+// taking no pointer while it is not active, and reports whether the pointer is
+// over one of its own overlays.
+func (a *app) shellStage(c *ui.Context, d shellData, w, h, alpha float32, active bool) bool {
+	hovered := false
+	if a.shellRail(c, d, h, alpha, active) {
+		hovered = true
+	}
+	if a.shellCaption(c, d, w, alpha, active) {
+		hovered = true
+	}
+	a.shellBar(c, d, w, alpha, active)
+	return hovered
+}
+
+// shellCaption is the caption at the stage's foot left: @人名 · 日期, B站's
+// title under it, the caption itself (its #话题 in it), and 合集 or 章节.
+func (a *app) shellCaption(c *ui.Context, d shellData, w, alpha float32, active bool) bool {
+	if alpha <= 0.01 && !active {
+		return false
+	}
+	col := ui.Column(c.Key("shell-caption")).Absolute().Left(0).Right(96).Bottom(0).Padding(40, 0, 44+18+8, 16).Gap(5).
+		Opacity(alpha).Translate(0, (1-alpha)*8).
+		Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.55), 180)
+	if !active {
+		col.PassThrough()
+	}
+	hovered := false
+	col.Children(func() {
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			name := "@" + d.Author
+			b := ui.ButtonBase(c.Key("shell-author")).FocusRing(false).Label(tl(name))
+			if b.Hovered() {
+				hovered = true
+			}
+			b.Children(func() {
+				t := ui.Text(c, tl(name)).FontSize(16).FontWeight(700).TextColor(white).TextShadow(0, 1, 2, ui.RGBA(0, 0, 0, 0.4))
+				if b.Hovered() {
+					t.Underline()
+				}
+			})
+			if b.Clicked() && d.OnAuthor != nil {
+				d.OnAuthor()
+			}
+			if d.Date != "" {
+				ui.Text(c, tl("· "+d.Date)).FontSize(12.5).TextColor(ui.RGBA(255, 255, 255, 0.6))
+			}
+		})
+		if strings.TrimSpace(d.Title) != "" { // B站's title, between @人名 and the caption
+			ui.Text(c.Key("shell-title"), tl(d.Title)).FontSize(14).FontWeight(600).TextColor(white).
+				TextShadow(0, 1, 2, ui.RGBA(0, 0, 0, 0.4)).MaxLines(2).SingleLine()
+		}
+		desc := strings.TrimSpace(d.Desc)
+		if desc != "" {
+			lines := 2
+			if a.shell.descOpen {
+				lines = 8
+			}
+			t := ui.Text(c.Key("shell-desc"), tl(desc)).FontSize(13.5).TextColor(ui.RGBA(255, 255, 255, 0.88)).
+				TextShadow(0, 1, 2, ui.RGBA(0, 0, 0, 0.4)).MaxLines(lines)
+			if !a.shell.descOpen && t.Truncated() {
+				eb := ui.ButtonBase(c.Key("shell-desc-more")).AlignSelf(ui.Start).FocusRing(false).Label(tl("展开"))
+				eb.Children(func() {
+					x := ui.Text(c, tl("展开")).FontSize(12.5).FontWeight(500).TextColor(ui.RGBA(255, 255, 255, 0.78)).
+						TextShadow(0, 1, 2, ui.RGBA(0, 0, 0, 0.4))
+					if eb.Hovered() {
+						x.Underline()
+					}
+				})
+				if eb.Clicked() {
+					a.shell.descOpen = true
+				}
+			} else if a.shell.descOpen {
+				eb := ui.ButtonBase(c.Key("shell-desc-less")).AlignSelf(ui.Start).FocusRing(false).Label(tl("收起"))
+				eb.Children(func() {
+					ui.Text(c, tl("收起")).FontSize(12.5).TextColor(ui.RGBA(255, 255, 255, 0.78))
+				})
+				if eb.Clicked() {
+					a.shell.descOpen = false
+				}
+			}
+		}
+		if len(d.Chapters) > 0 { // 章节 as Douyin marks them on the bar
+			pill := func(key, label string, icon *ui.SVG, on func()) ui.Element {
+				b := ui.ButtonBase(c.Key(key)).AlignSelf(ui.Start).Height(30).PaddingX(12).Gap(6).Radius(8).
+					AlignItems(ui.Center).FocusRing(false).Label(tl(label)).Margin(2, 0, 0, 0)
+				bg := ui.RGBA(255, 255, 255, 0.14)
+				if b.Hovered() {
+					hovered = true
+					bg = ui.RGBA(255, 255, 255, 0.22)
+				}
+				b.Background(bg).Children(func() {
+					ui.Icon(c, icon).Size(14, 14).TextColor(white)
+					ui.Text(c, tl(label)).FontSize(12.5).FontWeight(500).TextColor(white).SingleLine()
+				})
+				if b.Clicked() && on != nil {
+					on()
+				}
+				return b
+			}
+			if len(d.Episodes) > 1 || d.OnEpisodes != nil {
+				pill("shell-episodes", d.EpisodesName, iconLayers, func() {
+					if d.OnEpisodes != nil {
+						d.OnEpisodes()
+						return
+					}
+					a.shell.closePanels()
+					a.shell.episodes = true
+				})
+			}
+			pill("shell-chapters", fmt.Sprintf("章节 · %d", len(d.Chapters)), shellChapterIcon, func() {
+				a.shell.closePanels()
+				a.shell.chapters = true
+			})
+		} else if len(d.Episodes) > 1 || d.OnEpisodes != nil {
+			b := ui.ButtonBase(c.Key("shell-episodes")).AlignSelf(ui.Start).Height(30).PaddingX(12).Gap(6).Radius(8).
+				AlignItems(ui.Center).FocusRing(false).Label(tl(d.EpisodesName)).Margin(2, 0, 0, 0)
+			bg := ui.RGBA(255, 255, 255, 0.14)
+			if b.Hovered() {
+				hovered = true
+				bg = ui.RGBA(255, 255, 255, 0.22)
+			}
+			b.Background(bg).Children(func() {
+				ui.Icon(c, iconLayers).Size(14, 14).TextColor(white)
+				ui.Text(c, tl(d.EpisodesName)).FontSize(12.5).FontWeight(500).TextColor(white).SingleLine()
+			})
+			if b.Clicked() {
+				if d.OnEpisodes != nil {
+					d.OnEpisodes()
+				} else {
+					a.shell.closePanels()
+					a.shell.episodes = true
+				}
+			}
+		}
+	})
+	return hovered
+}
+
+// shellRail is the column at the stage's right: the author's picture, 赞, 评论,
+// 分享, 收藏, and ⋯ for the rest (B站's 投币 among them).
+func (a *app) shellRail(c *ui.Context, d shellData, h, alpha float32, active bool) bool {
+	if alpha <= 0.01 && !active {
+		return false
+	}
+	icon, gap := float32(34), float32(14)
+	if h > 0 && h < 680 {
+		icon, gap = 28, 8
+	}
+	col := ui.Column(c.Key("shell-rail")).Absolute().Right(10).Bottom(60).Gap(gap).AlignItems(ui.Center).Opacity(alpha)
+	if !active {
+		col.PassThrough()
+	}
+	hovered := false
+	col.Children(func() {
+		size := icon + 16
+		ab := ui.ButtonBase(c.Key("shell-avatar")).Size(size, size).FocusRing(false).Radius(999).Border(2, white).
+			Label(tl("作者"))
+		ab.Children(func() { a.avatar(c, vid, d.Avatar, d.Author, size) })
+		if ab.Hovered() {
+			hovered = true
+		}
+		if ab.Clicked() {
+			if d.OnAvatar != nil {
+				d.OnAvatar()
+			} else if d.OnAuthor != nil {
+				d.OnAuthor()
+			}
+		}
+		act := func(key string, ic *ui.SVG, label, text string, color ui.Color, on func()) {
+			b := railAction(c, key, ic, icon, label, text, color)
+			if b.Hovered() {
+				hovered = true
+			}
+			if b.Clicked() && on != nil {
+				on()
+			}
+		}
+		act("shell-like", iconHeartFill, onOff(d.Liked, "取消点赞", "点赞"), count(d.Likes), onOff(d.Liked, vid.accent, white), d.OnLike)
+		act("shell-comment", iconComment, "评论", count(d.Comments), white, d.OnComment)
+		act("shell-share", iconShare, "分享", count(d.Shares), white, d.OnShare)
+		act("shell-save", iconStar, onOff(d.Saved, "取消收藏", "收藏"), count(d.Saves), onOff(d.Saved, starColor, white), d.OnSave)
+		b := railAction(c, "shell-more", iconMore, icon, "更多", "", onOff(a.shell.more, vid.accent, white))
+		if b.Hovered() {
+			hovered = true
+		}
+		barMenu(c, "shell-more-menu", b, &a.shell.more, 190, func() {
+			if d.OnCoin != nil {
+				label := "投币"
+				if d.Coins > 0 {
+					label = "投币 · " + count(d.Coins)
+				}
+				if choice(c, label, false).Clicked() {
+					d.OnCoin()
+				}
+			}
+			if d.OnCopyLink != nil && choice(c, "复制链接", false).Clicked() {
+				d.OnCopyLink()
+			}
+			if d.OnShare != nil && d.OnCopyLink == nil && choice(c, "分享", false).Clicked() {
+				d.OnShare()
+			}
+		})
+	})
+	return hovered
+}
+
+// shellBar is the bar at the stage's foot: the progress a finger drags, and
+// the row of what it needs.
+func (a *app) shellBar(c *ui.Context, d shellData, w, alpha float32, active bool) {
+	if alpha <= 0.01 && !active {
+		return
+	}
+	col := ui.Column(c.Key("shell-bar")).Absolute().Left(0).Right(0).Bottom(0).
+		Opacity(alpha).Translate(0, (1-alpha)*8).
+		Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.62), 180)
+	if !active {
+		col.PassThrough()
+	}
+	col.Children(func() {
+		if !d.Live {
+			a.shellProgress(c, d)
+		}
+		ui.Row(c).Height(44).PaddingX(10).Gap(6).AlignItems(ui.Center).Children(func() {
+			ic, label := iconPause, "暂停"
+			if d.Paused {
+				ic, label = iconPlay, "播放"
+			}
+			if iconButton(c.Key("shell-toggle"), ic, 16, white, label).Clicked() && d.OnToggle != nil {
+				d.OnToggle()
+			}
+			if !d.Live {
+				ui.Text(c, tl(clock(d.At)+" / "+clock(d.Of))).FontSize(12).FontWeight(500).
+					TextColor(ui.RGBA(255, 255, 255, 0.85)).Margin(0, 6, 0, 2).SingleLine().Shrink(0)
+			}
+			if d.HasDanmaku && !d.Live {
+				if chip(c.Key("shell-dm"), "弹幕", d.DanmakuOn).Clicked() && d.OnDanmaku != nil {
+					d.OnDanmaku()
+				}
+				if d.DanmakuSettingsOpen != nil {
+					a.danmakuSettingsButton(c, "shell-dm-set", d.DanmakuSettingsOpen, func() {
+						a.shell.closePanels()
+					})
+				}
+				// The field takes 260 DIPs, which a narrow stage does not have:
+				// the bar keeps the switches and the menus there.
+				if d.DanmakuText != nil && d.DanmakuBox != nil && w >= 720 {
+					danmakuField(c, "shell-dm", d.DanmakuText, d.DanmakuBox, func() {
+						if d.OnDanmakuSend != nil {
+							d.OnDanmakuSend()
+						}
+					})
+				}
+			}
+			ui.Box(c).Grow(1)
+			if len(d.Qualities) > 0 { // 分辨率
+				b := chip(c.Key("shell-quality"), shellLabel(d.Qualities, "画质"), false)
+				barMenu(c, "shell-quality-menu", b, &a.shell.quality, 190, func() {
+					for i, q := range d.Qualities {
+						if choice(c, q.Label, q.On).Clicked() && d.OnQuality != nil {
+							a.shell.quality = false
+							d.OnQuality(i)
+						}
+					}
+				})
+			}
+			if len(d.Subtitles) > 0 { // 字幕
+				b := chip(c.Key("shell-subtitle"), "字幕", shellLabel(d.Subtitles, "") != "关闭")
+				barMenu(c, "shell-subtitle-menu", b, &a.shell.subtitle, 190, func() {
+					for i, s := range d.Subtitles {
+						if choice(c, s.Label, s.On).Clicked() && d.OnSubtitle != nil {
+							a.shell.subtitle = false
+							d.OnSubtitle(i)
+						}
+					}
+				})
+			}
+			if len(d.Chapters) > 0 { // 章节
+				b := chip(c.Key("shell-chapters-bar"), "章节", a.shell.chapters)
+				barMenu(c, "shell-chapters-menu", b, &a.shell.chapters, 260, func() {
+					for i, ch := range d.Chapters {
+						if choice(c, clock(ch.At)+"  "+ch.Title, false).Clicked() && d.OnChapter != nil {
+							a.shell.chapters = false
+							d.OnChapter(i)
+						}
+					}
+				})
+			}
+			if !d.Live { // 倍速
+				b := chip(c.Key("shell-speed"), shellSpeedLabel(d.Speed), d.Speed > 0 && d.Speed != 1)
+				barMenu(c, "shell-speed-menu", b, &a.shell.speed, 96, func() {
+					for _, sp := range speeds {
+						if choice(c, fmt.Sprintf("%gx", sp), d.Speed == sp).Clicked() && d.OnSpeed != nil {
+							a.shell.speed = false
+							d.OnSpeed(sp)
+						}
+					}
+				})
+			}
+			if d.OnLater != nil && !d.Live { // 稍后再看
+				if iconButton(c.Key("shell-later"), onOff(d.Later, iconLaterOn, iconLater), 17,
+					onOff(d.Later, vid.accent, white), onOff(d.Later, "移出稍后再看", "稍后再看")).Clicked() {
+					d.OnLater()
+				}
+			}
+			a.shellVolume(c, d)
+			full := d.FullScreen
+			if iconButton(c.Key("shell-full"), onOff(full, iconShrink, iconExpand), 16, white,
+				onOff(full, "退出全屏", "全屏")).Clicked() && d.OnFullScreen != nil {
+				d.OnFullScreen()
+			}
+		})
+	})
+}
+
+// shellProgress is the progress line a finger drags: it shows where the finger
+// took it, and seeks there as it lifts.
+func (a *app) shellProgress(c *ui.Context, d shellData) {
+	frac := float32(0)
+	if d.Of > 0 {
+		frac = float32(max(0, min(d.At, d.Of))) / float32(d.Of)
+	}
+	if a.shell.drag {
+		frac = a.shell.dragAt
+	}
+	bar := ui.Box(c.Key("shell-progress")).Height(20).Grow(1).Label(tl("进度")).Cursor(ui.CursorPointer)
+	bounds := bar.Bounds()
+	bar.Draw(func(p *ui.Painter, r ui.Rect) {
+		if !d.Paused {
+			p.AnimationFrameRate(progressFPS)
+		}
+		y := r.Y + r.H - 6
+		p.Fill(ui.Rect{X: r.X, Y: y, W: r.W, H: 3}, ui.RGBA(255, 255, 255, 0.28), 2)
+		p.Fill(ui.Rect{X: r.X, Y: y, W: r.W * frac, H: 3}, vid.accent, 2)
+		p.Fill(ui.Rect{X: r.X + r.W*frac - 5, Y: y - 4, W: 10, H: 10}, white, 5)
+	})
+	bar.HandleInput(func(ev ui.InputEvent) bool {
+		if ev.Button != 0 || bounds.W <= 0 {
+			return false
+		}
+		at := func() float32 { return max(0, min(1, ev.X/bounds.W)) }
+		switch ev.Kind {
+		case ui.InputPointerDown:
+			a.shell.drag, a.shell.dragAt = true, at()
+			if d.OnSeek != nil {
+				d.OnSeek(time.Duration(float64(d.Of)*float64(a.shell.dragAt)), false)
+			}
+			return true
+		case ui.InputPointerMove:
+			if !a.shell.drag {
+				return false
+			}
+			a.shell.dragAt = at()
+			if d.OnSeek != nil {
+				d.OnSeek(time.Duration(float64(d.Of)*float64(a.shell.dragAt)), false)
+			}
+			return true
+		case ui.InputPointerUp:
+			if !a.shell.drag {
+				return false
+			}
+			a.shell.dragAt = at()
+			a.shell.drag = false
+			if d.OnSeek != nil {
+				d.OnSeek(time.Duration(float64(d.Of)*float64(a.shell.dragAt)), true)
+			}
+			return true
+		}
+		return false
+	})
+}
+
+// shellVolume is the speaker of the bar, and the slider it opens.
+func (a *app) shellVolume(c *ui.Context, d shellData) {
+	silent := d.Muted || d.Volume == 0
+	b := iconButton(c.Key("shell-volume"), onOff(silent, iconMuted, iconVolume), 17, white,
+		onOff(silent, "取消静音", "音量"))
+	barMenu(c, "shell-volume-menu", b, &a.shell.volume, 210, func() {
+		ui.Column(c).Padding(2, 6).Gap(6).Children(func() {
+			ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
+				v := d.Volume
+				if d.Muted {
+					v = 0
+				}
+				if ui.Slider(c.Key("shell-volume-slider"), &v, 0, 1).Step(0.05).Width(140).
+					Label(tl("音量")).Changed() && d.OnVolume != nil {
+					d.OnVolume(v)
+				}
+				ui.Text(c, fmt.Sprintf("%d%%", int(v*100+0.5))).FontSize(11.5).TextColor(vid.muted).Width(34)
+			})
+			mb := ui.ButtonBase(c.Key("shell-mute")).Height(26).PaddingX(8).Radius(6).Center().FocusRing(false).
+				Label(tl(onOff(silent, "取消静音", "静音")))
+			if mb.Hovered() {
+				mb.Background(vid.hover)
+			}
+			mb.Children(func() {
+				ui.Text(c, tl(onOff(silent, "取消静音", "静音"))).FontSize(12).TextColor(white)
+			})
+			if mb.Clicked() && d.OnMute != nil {
+				d.OnMute()
+			}
+		})
+	})
+	if b.Clicked() && d.OnMute != nil && silent { // a press on the speaker brings the sound back
+		d.OnMute()
+	}
+}
+
+// shellEpisodesPanel lists 合集 as Douyin's sheet does: the videos in order,
+// the one playing marked.
+func (a *app) shellEpisodesPanel(c *ui.Context, d shellData) {
+	if !a.shell.episodes || len(d.Episodes) == 0 {
+		return
+	}
+	ui.Column(c.Key("shell-episodes-panel")).Absolute().Right(10).Bottom(52).Width(320).MaxHeight(420).
+		Radius(12).Clip().Background(ui.Hex("#1d1e27")).Border(0.5, ui.RGBA(255, 255, 255, 0.14)).
+		Shadow(0, 12, 32, -8, ui.RGBA(0, 0, 0, 0.55)).Children(func() {
+		ui.Row(c).Padding(12, 8, 6, 14).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, tl(d.EpisodesName)).FontSize(13).FontWeight(700).TextColor(white).Grow(1).SingleLine()
+			if iconButton(c.Key("shell-episodes-close"), iconClose, 14, vid.muted, "关闭合集").Clicked() {
+				a.shell.episodes = false
+			}
+		})
+		ui.Scroll(c.Key("shell-episodes-list")).Grow(1).Children(func() {
+			for i, ep := range d.Episodes {
+				on := ep.At > 0 && ep.At == d.At
+				row := ui.ButtonBase(c.Key(fmt.Sprintf("shell-ep-%d", i))).Height(34).PaddingX(12).Radius(7).
+					AlignItems(ui.Center).FocusRing(false).Label(tl(ep.Title))
+				if row.Hovered() {
+					row.Background(ui.RGBA(255, 255, 255, 0.08))
+				}
+				row.Children(func() {
+					ui.Text(c, fmt.Sprintf("%d", i+1)).FontSize(11.5).TextColor(vid.faint).Width(22)
+					ui.Text(c, tl(ep.Title)).FontSize(12.5).FontWeight(onOff(on, 600, 500)).
+						TextColor(onOff(on, vid.accent, white)).SingleLine().Shrink(1).MinWidth(0)
+				})
+				if row.Clicked() {
+					a.shell.episodes = false
+					if d.OnEpisode != nil {
+						d.OnEpisode(i)
+					}
+				}
+			}
+		})
+	})
+}

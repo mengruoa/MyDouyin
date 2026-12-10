@@ -1810,7 +1810,7 @@ func (a *app) stage(c *ui.Context, p *page) {
 		pinned := (!a.clear && (a.keepOverlay || s.descOpen)) || a.paused || a.dragging || a.listen || a.pipOn ||
 			a.qualityOpen || a.speedOpen || a.volumeOpen || a.dmSettingsOpen || a.subtitleOpen || a.chaptersOpen || a.scaleOpen || a.moreOpen || a.shareOpen ||
 			a.collectFolders != nil && a.collectFolders.open || a.lv.catOpen ||
-			c.Focused(a.dmBox) || overBar || overOverlay
+			c.Focused(a.dmBox) || overBar || overOverlay || a.shell.anyPanel()
 		wantControls, hideIn := a.stageHUD.want(s, now, px, py, over, pinned, a.clear)
 		a.clearStage = true
 		a.stageHUD.visible = wantControls // what a tap toggles (touch.go)
@@ -1951,12 +1951,21 @@ func (a *app) stage(c *ui.Context, p *page) {
 			ui.Box(c.Key("theater-drag")).Absolute().Top(0).Left(0).Right(0).Height(theaterDragH).DragWindow()
 		}
 		overlayHovered := albumNavHovered
+		shelled := a.playerShell && a.shellFits(s)
 		if !a.clear { // 清屏: the video alone, the bar left to bring the rest back
-			if a.caption(c, p, s, bounds.H, alpha, wantControls) {
-				overlayHovered = true
-			}
-			if a.rail(c, p, s, bounds.H, alpha, wantControls) {
-				overlayHovered = true
+			if shelled { // the touch player shell, laid out as Douyin's (shell.go)
+				d := a.douyinShell(p, s)
+				if a.shellStage(c, d, bounds.W, bounds.H, alpha, wantControls) {
+					overlayHovered = true
+				}
+				a.shellEpisodesPanel(c, d)
+			} else {
+				if a.caption(c, p, s, bounds.H, alpha, wantControls) {
+					overlayHovered = true
+				}
+				if a.rail(c, p, s, bounds.H, alpha, wantControls) {
+					overlayHovered = true
+				}
 			}
 			if s.v.Live != nil && a.liveChat != nil {
 				a.liveLotteryBadge(c, a.liveChat.lottery)
@@ -1966,7 +1975,9 @@ func (a *app) stage(c *ui.Context, p *page) {
 		if overOverlay && !overlayHovered {
 			c.After(controlsHideAfter)
 		}
-		a.controls(c, s, at, bounds.W, alpha, wantControls)
+		if !shelled {
+			a.controls(c, s, at, bounds.W, alpha, wantControls)
+		}
 		a.clearMiniProgress(c, s, at, alpha)
 		a.boostBadge(c)
 		a.stageIndicator(c)

@@ -567,6 +567,11 @@ type app struct {
 
 	touch stageTouch // the fingers over the player: gestures, and the bar a tap hides (touch.go).
 
+	// shell is the touch player shell's own state, and playerShell whether a
+	// mode draws it instead of its own player (shell.go, Settings → 播放).
+	shell       shellState
+	playerShell bool
+
 	softKeyboard softKeyboard // the system's on-screen keyboard for the focused text field (softkeyboard.go).
 
 	// textEditing says a text field has the focus, as the ones bound to a

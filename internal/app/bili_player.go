@@ -274,6 +274,9 @@ type biliPlayer struct {
 	dmDraft    string
 	dmInputBox ui.Handle
 	dmSending  bool
+	// laterIn is whether this video went to 稍后再看 from the touch shell
+	// (shell_bili.go), which asks again to take it out.
+	laterIn bool
 
 	// AI/CC Subtitles & video chapters (/x/player/wbi/v2)
 	infoLoaded        bool
@@ -1775,6 +1778,20 @@ func (a *app) biliPlayerView(c *ui.Context, b *biliApp, p *biliPage) {
 	}
 	bp.drawerFull.follow(a.theater, &bp.drawerOpen)
 
+	// 触屏播放器外壳: the video as Douyin shows one — full screen, its words
+	// under the picture, and the comments a tap brings out at the right
+	// (shell_bili.go).
+	if a.biliShellFits(bp) {
+		ui.Row(c.Key("bili-shell-row")).Grow(1).AlignItems(ui.Stretch).Children(func() {
+			a.biliStage(c, b, bp, false)
+			if a.shell.comments {
+				bp.drawerOpen, bp.drawerTab = true, biliDrawerTabComments
+				a.biliDrawer(c, b, bp, min(420, winW*0.38), true)
+			}
+		})
+		return
+	}
+
 	below := a.commentsBelow && bp.drawerOpen // 互动面板位置 下方: the panel under the video (#207)
 	if a.theater && below {
 		a.theaterBelow(c, "bili-theater-below", func() { a.biliStage(c, b, bp, false) }, func() { a.biliDrawer(c, b, bp, winW-32, false) })
@@ -2068,7 +2085,7 @@ func (a *app) biliStage(c *ui.Context, b *biliApp, bp *biliPlayer, attachFooter 
 		overOverlay := over && !a.clear && bp.hud.overlayHovered
 		pinned := bp.paused || bp.dragging || (bp.loading && !a.clear) || bp.errMsg != "" ||
 			bp.qualityOpen || bp.speedOpen || bp.volumeOpen || bp.dmSettingsOpen || bp.subtitleOpen || bp.coinOpen || bp.favOpen || overBar || overOverlay ||
-			bp.sponsor.menuOpen || bp.sponsor.hovered || bp.accel.menuOpen
+			bp.sponsor.menuOpen || bp.sponsor.hovered || bp.accel.menuOpen || a.shell.anyPanel()
 		wantControls, hideIn := bp.hud.wantClear(bp.stageKey(), now, px, py, over, pinned, a.clear) // 清屏: the next part shows no bars (#330)
 		a.clearStage = true
 		bp.hud.visible = wantControls // what a tap toggles (touch.go)
@@ -2143,7 +2160,7 @@ func (a *app) biliStage(c *ui.Context, b *biliApp, bp *biliPlayer, attachFooter 
 			ui.Box(c.Key("bili-theater-drag")).Absolute().Top(0).Left(0).Right(0).Height(theaterDragH).DragWindow()
 		}
 		overlayHovered := false
-		if !a.clear && (a.theater || a.fullScreen()) {
+		if !a.playerShell && !a.clear && (a.theater || a.fullScreen()) {
 			overlayHovered = a.biliStageTopOverlay(c, bp, alpha, wantControls)
 		}
 		bp.hud.overlayHovered = overlayHovered
@@ -2151,6 +2168,14 @@ func (a *app) biliStage(c *ui.Context, b *biliApp, bp *biliPlayer, attachFooter 
 			c.After(controlsHideAfter)
 		}
 
+		if a.biliShellFits(bp) { // the touch player shell, laid out as Douyin's (shell.go)
+			d := a.biliShell(bp)
+			if a.shellStage(c, d, bounds.W, bounds.H, alpha, wantControls) {
+				bp.hud.overlayHovered = true
+			}
+			a.shellEpisodesPanel(c, d)
+			return
+		}
 		a.biliControls(c, bp, at, dur, bounds.W, alpha, wantControls)
 		a.biliMiniProgress(c, bp, dur, alpha)
 	})

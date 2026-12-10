@@ -88,6 +88,8 @@ func TestHGHandoffOpensTheEpisodeInMpv(t *testing.T) {
 	}
 	tt.Frame()
 	shot(t, tt, "ext-settings.png")
+	tt.Scroll(650, 300, 0, 120) // the presets under 通用播放, which 长按倍速 and 触屏播放器外壳 made taller
+	tt.Frame()
 	rtx := extPresets(runtime.GOOS)[0]
 	if err := tt.Click("填入"); err != nil {
 		t.Fatalf("no preset to fill in: %v; %q", err, tt.Texts())
