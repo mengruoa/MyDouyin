@@ -1,9 +1,9 @@
 # A patched MyGo
 
 This directory is `margbug01/mygo` at
-`v0.11.2-0.20261206153009-eeb284522d58`, the module the app builds with
+`v0.11.2-0.20261210074536-c84a77fc3f44`, the module the app builds with
 (`replace github.com/egoist/mygo => ./third_party/mygo` in the repository's
-`go.mod`), with one addition.
+`go.mod`), with two additions.
 
 ## What the patch adds
 
@@ -49,12 +49,14 @@ keyboard, or one that comes and goes at once.
 `ui` tells the host where a text field's caret is, and how long the text is
 (`SetTextInput` → `internal/windows/surface.go`), so the window now keeps the
 thread's caret there for as long as a text field has the focus, and destroys it
-as it goes: `CreateCaret`/`SetCaretPos`/`DestroyCaret`, hid with `HideCaret`
-where the content draws its own caret (MYGO_CARET=1 logs where it goes).
+`caretHold` (500 ms) after the focus goes — a frame's blip, as a field rebuilt or
+a menu opening, must not take the caret away from the keyboard: `CreateCaret`/
+`SetCaretPos`/`DestroyCaret`, hid with `HideCaret` where the content draws its
+own caret (MYGO_CARET=1 logs where it goes).
 
 | File | Change |
 |---|---|
-| `internal/windows/surface.go` | `surface.caretShown`/`caretAt`; `showCaret` and `hideCaret`, called from `SetTextInput` as a text field takes and loses the focus. |
+| `internal/windows/surface.go` | `surface.caretShown`/`caretAt`; `showCaret`, `hideCaret` and `dropCaret` (`timerCaret`, `caretHold`), called from `SetTextInput` as a text field takes and loses the focus. |
 | `internal/windows/win32.go` | `CreateCaret`, `SetCaretPos`, `HideCaret` and `DestroyCaret` of user32. |
 
 ## Tried, and reverted: a native edit control behind the text field
