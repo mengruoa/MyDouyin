@@ -84,7 +84,7 @@ func TestHGHandoffOpensTheEpisodeInMpv(t *testing.T) {
 	}
 	a.openSettings(settingsPlay)
 	tt.Frame()
-	tt.Scroll(650, 300, 0, 520) // below 播放's own settings
+	tt.Scroll(650, 300, 0, 620) // below 播放's own settings
 	tt.Frame()
 	shot(t, tt, "ext-settings.png")
 	if !tt.HasText("外部播放器（4K 超分 / 插帧）") {

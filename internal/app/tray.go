@@ -120,6 +120,7 @@ func (a *app) cameBack() {
 		a.blurPip = false
 		a.setPip(false)
 	}
+
 }
 
 func (a *app) pauseOnScreenLock() {

@@ -572,8 +572,20 @@ func onArrow(c *ui.Context, arrow ui.Key, letters bool, f func()) {
 	}
 }
 
-// boostRate is what a held → plays at.
+// boostRate is what a held → plays at until 长按倍速 says otherwise.
 const boostRate = 2
+
+// boostSpeeds are the choices of 长按倍速, the rate a held → or a finger held
+// still on the picture plays at.
+var boostSpeeds = []float64{1.5, 2, 2.5, 3, 4}
+
+// boostSpeed is what a held → or a finger held still plays the video at.
+func (a *app) boostSpeed() float64 {
+	if slices.Contains(boostSpeeds, a.boost) {
+		return a.boost
+	}
+	return boostRate
+}
 
 // forward is a key of 前进 (→ or D by default) held: let go of before the
 // keyboard repeats it, the video goes on 5 s; held on, it plays at boostRate
@@ -590,11 +602,12 @@ func (a *app) rate() float64 {
 	return a.rateOf(a.mode)
 }
 
-// rateOf is what m's videos play at: its speed, or boostRate while → is held
-// over the mode showing, which the keys go to.
+// rateOf is what m's videos play at: its speed, or 长按倍速 while → is held
+// over the mode showing, or a finger holds the picture (touch.go), which the
+// keys go to.
 func (a *app) rateOf(m appMode) float64 {
-	if a.fwd.boosted && m == a.mode {
-		return boostRate
+	if m == a.mode && (a.fwd.boosted || a.touch.boost) {
+		return a.boostSpeed()
 	}
 	return a.speedOf(m)
 }
@@ -762,14 +775,15 @@ func (a *app) playPause(blocked, shortVideoBlocked bool) func() {
 	return nil
 }
 
-// boostBadge shows over the video while a held → plays it at boostRate.
+// boostBadge shows over the video while a held →, or a finger held still,
+// plays it at boostRate.
 func (a *app) boostBadge(c *ui.Context) {
-	if !a.fwd.boosted {
+	if !a.fwd.boosted && !a.touch.boost {
 		return
 	}
 	ui.Row(c.Key("boost")).Absolute().Top(18).Left(0).Right(0).Justify(ui.Center).PassThrough().Children(func() {
 		ui.Row(c).Height(30).PaddingX(14).Radius(15).AlignItems(ui.Center).Background(ui.RGBA(0, 0, 0, 0.55)).Children(func() {
-			ui.Text(c, tl(fmt.Sprintf("%g 倍速播放中 ▸▸", float64(boostRate)))).FontSize(13).FontWeight(600).TextColor(white)
+			ui.Text(c, tl(fmt.Sprintf("%g 倍速播放中 ▸▸", a.boostSpeed()))).FontSize(13).FontWeight(600).TextColor(white)
 		})
 	})
 }

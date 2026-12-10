@@ -1,0 +1,197 @@
+//go:build windows
+
+package app
+
+import (
+	"fmt"
+	"log"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
+)
+
+// Windows shows its touch keyboard as a program of its own: TextInputHost.exe
+// on Windows 10 and 11, whose window the system moves about and shows as a
+// text field takes the focus, and TabTip.exe before it. The framework keeps
+// none up for a window that draws its own text fields, so the app starts the
+// program as the taskbar's own keyboard button does, looks for its window to
+// know whether it stayed up, and closes it as no field has the focus.
+//
+// Its window is found by the program it belongs to, as its class is not one:
+// IPTip_Main_Window is TabTip's alone, and the keyboard of Windows 11 is a
+// window of TextInputHost.exe that shows and hides with the text focus.
+
+var user32lazy = windows.NewLazySystemDLL("user32.dll")
+
+// tabTipWindow is the class of the touch keyboard's window, TabTip.exe's own.
+const tabTipWindow = "IPTip_Main_Window"
+
+// touchScreen says whether the machine has a touch screen, where a touch
+// keyboard is of use. DY_TOUCH_KEYBOARD=1 or =0 says so instead of it.
+func touchScreen() bool {
+	switch os.Getenv("DY_TOUCH_KEYBOARD") {
+	case "1":
+		return true
+	case "0":
+		return false
+	}
+	// SM_DIGITIZER: NID_INTEGRATED_TOUCH and NID_EXTERNAL_TOUCH.
+	const smDigitizer = 94
+	n, _, _ := user32lazy.NewProc("GetSystemMetrics").Call(smDigitizer)
+	return n&(1|2) != 0
+}
+
+// keyboardPrograms are the programs whose window a touch keyboard shows in.
+var keyboardPrograms = map[string]bool{
+	"tabtip.exe":        true, // Windows 7 to 10's, and the one an app starts
+	"textinputhost.exe": true, // Windows 10 and 11's
+	"inputapp.exe":      true, // the IME's touch layout
+}
+
+// The window EnumWindows is looking for, found by enumKeyboardWindow.
+var (
+	foundWindow  uintptr
+	foundVisible bool
+)
+
+// enumKeyboardWindow is the callback of EnumWindows: it keeps the window of a
+// keyboard program, one wide and tall enough to be the keyboard itself rather
+// than a window of its program's, and stops there.
+var enumKeyboardWindow = syscall.NewCallback(func(hwnd, _ uintptr) uintptr {
+	vis, _, _ := user32lazy.NewProc("IsWindowVisible").Call(hwnd)
+	if vis == 0 {
+		return 1 // next
+	}
+	var r struct{ Left, Top, Right, Bottom int32 }
+	if ok, _, _ := user32lazy.NewProc("GetWindowRect").Call(hwnd, uintptr(unsafe.Pointer(&r))); ok == 0 {
+		return 1
+	}
+	if r.Right-r.Left < 240 || r.Bottom-r.Top < 120 {
+		return 1 // not the keyboard, which is wide and tall
+	}
+	var pid uint32
+	user32lazy.NewProc("GetWindowThreadProcessId").Call(hwnd, uintptr(unsafe.Pointer(&pid)))
+	if pid == 0 || !keyboardPrograms[strings.ToLower(filepath.Base(processImage(pid)))] {
+		return 1
+	}
+	foundWindow, foundVisible = hwnd, true
+	return 0 // found
+})
+
+// keyboardWindow finds the touch keyboard's window, 0 where it shows none.
+func keyboardWindow() uintptr {
+	foundWindow, foundVisible = 0, false
+	if r, _, _ := user32lazy.NewProc("EnumWindows").Call(enumKeyboardWindow, 0); r == 0 && !foundVisible {
+		return 0
+	}
+	if !foundVisible {
+		return 0
+	}
+	return foundWindow
+}
+
+// processImage is the program of pid, "" where it is gone.
+func processImage(pid uint32) string {
+	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+	if err != nil {
+		return ""
+	}
+	defer windows.CloseHandle(h)
+	buf := make([]uint16, windows.MAX_LONG_PATH)
+	size := uint32(len(buf))
+	if err := windows.QueryFullProcessImageName(h, 0, &buf[0], &size); err != nil {
+		return ""
+	}
+	return windows.UTF16ToString(buf[:size])
+}
+
+// tabTipPath is the touch keyboard's program, "" where the Windows at hand
+// has none.
+func tabTipPath() string {
+	for _, dir := range []string{os.Getenv("CommonProgramFiles"), os.Getenv("ProgramFiles")} {
+		if dir == "" {
+			continue
+		}
+		p := filepath.Join(dir, "microsoft shared", "ink", "TabTip.exe")
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
+	}
+	return ""
+}
+
+// shellOpen starts the program at path as the shell does, which starts Windows'
+// own signed programs that ask for elevation, as TabTip.exe does, where a
+// process creating it is refused ("The requested operation requires elevation").
+func shellOpen(path string) error {
+	verb, err := syscall.UTF16PtrFromString("open")
+	if err != nil {
+		return err
+	}
+	file, err := syscall.UTF16PtrFromString(path)
+	if err != nil {
+		return err
+	}
+	shell32 := windows.NewLazySystemDLL("shell32.dll")
+	const swShowNoActivate = 4 // it shows in front without taking the keyboard
+	r, _, callErr := shell32.NewProc("ShellExecuteW").Call(0, uintptr(unsafe.Pointer(verb)), uintptr(unsafe.Pointer(file)), 0, 0, swShowNoActivate)
+	if r <= 32 {
+		return fmt.Errorf("ShellExecuteW: %d (%v)", r, callErr)
+	}
+	return nil
+}
+
+// keyboardShown reports whether the touch keyboard shows, which on Windows 10
+// and 11 is not TabTip's window but TextInputHost's.
+func (a *app) keyboardShown() bool { return keyboardWindow() != 0 }
+
+// showSoftKeyboard starts the touch keyboard, where the machine has a touch
+// screen and the program is there, as the taskbar's keyboard button does.
+func (a *app) showSoftKeyboard() {
+	if a.win == nil || !touchScreen() || a.keyboardShown() {
+		return
+	}
+	path := tabTipPath()
+	if path == "" {
+		return
+	}
+	if err := shellOpen(path); err != nil {
+		log.Printf("touch keyboard: starting TabTip: %v", err)
+		return
+	}
+	a.softKeyboard.launched = true
+	log.Printf("touch keyboard: started for a text field a finger tapped")
+}
+
+// hideSoftKeyboard closes the touch keyboard's window it started: TabTip's
+// own IPTip_Main_Window, where the Windows at hand has it, and otherwise the
+// system's, since the field's input going does not reach the keyboard of
+// Windows 11 on its own.
+func (a *app) hideSoftKeyboard() {
+	kb := &a.softKeyboard
+	if !kb.launched {
+		return
+	}
+	kb.launched = false
+	name, err := syscall.UTF16PtrFromString(tabTipWindow)
+	if err == nil {
+		hwnd, _, _ := user32lazy.NewProc("FindWindowW").Call(uintptr(unsafe.Pointer(name)), 0)
+		if hwnd != 0 {
+			const wmClose = 0x0010
+			user32lazy.NewProc("PostMessageW").Call(hwnd, wmClose, 0, 0)
+			log.Printf("touch keyboard: no text field has the focus, closing IPTip_Main_Window")
+			return
+		}
+	}
+	if hwnd := keyboardWindow(); hwnd != 0 {
+		const wmClose = 0x0010
+		user32lazy.NewProc("PostMessageW").Call(hwnd, wmClose, 0, 0)
+		log.Printf("touch keyboard: no text field has the focus, closing window %x", hwnd)
+		return
+	}
+	log.Printf("touch keyboard: no text field has the focus, no window found")
+}

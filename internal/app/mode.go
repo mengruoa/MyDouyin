@@ -562,6 +562,10 @@ func (a *app) switchMode(next appMode) {
 	if next == a.mode {
 		return
 	}
+	// The fingers of a touch screen lose the player they were over.
+	a.setTouchBoost(false)
+	a.touch = stageTouch{}
+	a.dragging = false
 	if next == modeTikTok && a.ensureTikTokClient() == nil {
 		return
 	}

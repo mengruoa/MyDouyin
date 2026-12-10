@@ -38,4 +38,9 @@ tool github.com/egoist/mygo/cmd/mygo
 // them.
 replace github.com/beilunyang/openhongguo => github.com/margbug01/openhongguo v0.4.2-0.20261203031615-37a904767800
 
-replace github.com/egoist/mygo => github.com/margbug01/mygo v0.11.2-0.20261206153009-eeb284522d58
+// A patched MyGo, the same as margbug01/mygo
+// v0.11.2-0.20261206153009-eeb284522d58 with one addition: a precise scroll,
+// as a touch screen's fingers and a trackpad's swipes make, goes on after it
+// stops, which Windows' own touch handling never did. See
+// third_party/mygo/PATCH.md.
+replace github.com/egoist/mygo => ./third_party/mygo

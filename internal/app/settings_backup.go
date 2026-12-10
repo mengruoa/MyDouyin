@@ -559,6 +559,9 @@ func (a *app) backupSettings(c *ui.Context, group func(string, func()), row func
 		ui.Row(c.Key(key+"-wrap")).Width(230).Height(32).PaddingX(10).Radius(8).AlignItems(ui.Center).
 			Background(pal.searchTint).Border(1, onOff(c.Focused(*box), pal.focusBorder, pal.searchBorder)).Children(func() {
 			in := ui.TextInputBase(c.Key(key), text).Bind(box).Grow(1).Placeholder(tl(placeholder)).FontSize(12.5).Label(tl(label))
+			if in.Focused() {
+				a.textEditing = true // its touch keyboard (softkeyboard.go)
+			}
 			if password {
 				in.Password()
 			}

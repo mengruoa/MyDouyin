@@ -45,6 +45,7 @@ type settings struct {
 	Volume         float64       `json:"volume"`
 	PlaybackSpeed  float64       `json:"playbackSpeed"`
 	SpeedStep      float64       `json:"speedStep,omitempty"` // 调速步进 of the speed keys
+	BoostSpeed     float64       `json:"boostSpeed,omitempty"` // 长按倍速: what a finger held on the picture, or → held, plays at
 	Muted          bool          `json:"muted"`
 	AutoUpdate     bool          `json:"autoUpdate"`
 	Theme          string        `json:"theme,omitempty"` // "", "light", or "dark"
@@ -147,6 +148,7 @@ func (s settings) equal(other settings) bool {
 		s.PlaybackSpeed == other.PlaybackSpeed &&
 		maps.Equal(s.ModeSpeeds, other.ModeSpeeds) &&
 		s.SpeedStep == other.SpeedStep &&
+	s.BoostSpeed == other.BoostSpeed &&
 		s.Muted == other.Muted &&
 		s.AutoUpdate == other.AutoUpdate &&
 		s.Theme == other.Theme &&
@@ -263,6 +265,7 @@ func (a *app) loadSettings(file string) {
 	}
 	a.applyRate()
 	a.speedStep = s.SpeedStep
+	a.boost = s.BoostSpeed
 	a.setKeyBindings(resolveKeys(s.KeyBindings))
 	a.subtitlesOff = s.Subtitles != nil && !*s.Subtitles
 	a.subTranslateOff = s.SubTranslate != nil && !*s.SubTranslate
@@ -355,6 +358,7 @@ func (a *app) current() settings {
 		PlaybackSpeed:  a.playSpeed(),
 		ModeSpeeds:     a.modeSpeeds(),
 		SpeedStep:      a.playSpeedStep(),
+		BoostSpeed:     a.boostSpeed(),
 		Muted:          a.muted,
 		AutoUpdate:     a.upd.auto,
 		Theme:          a.orbit.theme,
@@ -633,6 +637,9 @@ func (a *app) settingsBody(c *ui.Context) {
 		ui.Row(c.Key(key+"-wrap")).Width(230).Height(32).PaddingX(10).Radius(8).AlignItems(ui.Center).
 			Background(pal.searchTint).Border(1, onOff(c.Focused(*box), pal.focusBorder, pal.searchBorder)).Children(func() {
 			in := ui.TextInputBase(c.Key(key), text).Bind(box).Grow(1).Placeholder(tl(placeholder)).FontSize(12.5).Label(tl(label))
+			if in.Focused() {
+				a.textEditing = true // its touch keyboard (softkeyboard.go)
+			}
 			if in.Submitted() {
 				a.reconfigureHG()
 				a.toast = "已应用红果签名配置"
@@ -703,6 +710,16 @@ func (a *app) settingsBody(c *ui.Context) {
 				label := fmt.Sprintf("%gx", a.playSpeedStep())
 				if trSelect(c.Key("speedStep"), &label, labels).Width(120).Label(tl("调速步进选择")).Changed() {
 					a.speedStep = speedSteps[slices.Index(labels, label)]
+				}
+			})
+			row("长按倍速", "触屏按住画面、或按住 → 时播放的倍速", func() {
+				labels := make([]string, len(boostSpeeds))
+				for i, speed := range boostSpeeds {
+					labels[i] = fmt.Sprintf("%gx", speed)
+				}
+				label := fmt.Sprintf("%gx", a.boostSpeed())
+				if trSelect(c.Key("boostSpeed"), &label, labels).Width(120).Label(tl("长按倍速选择")).Changed() {
+					a.boost = boostSpeeds[slices.Index(labels, label)]
 				}
 			})
 			row("字幕大小", "所有播放页的字幕，会随画面大小自动缩放；播放时也能在字幕菜单里调", func() {
@@ -1044,8 +1061,8 @@ func (a *app) settingsBody(c *ui.Context) {
 			group("海外网络代理（TikTok / YouTube 共用）", func() {
 				row("代理", "留空自动检测系统代理，支持 http:// 与 socks5://", func() {
 					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-						ui.TextInput(c.Key("proxyUrl"), &a.proxyDraft).Width(176).Height(28).
-							Placeholder(tl("自动（系统代理）")).Label(tl("海外网络代理"))
+						a.edited(ui.TextInput(c.Key("proxyUrl"), &a.proxyDraft).Width(176).Height(28).
+							Placeholder(tl("自动（系统代理）")).Label(tl("海外网络代理")))
 						if ui.Button(c.Key("proxyApply"), tl("应用")).Clicked() {
 							if err := a.applyProxySetting(a.proxyDraft); err != nil {
 								a.toast = err.Error()
@@ -1106,8 +1123,8 @@ func (a *app) settingsBody(c *ui.Context) {
 		group("海外网络（TikTok / YouTube 共用）", func() {
 			row("代理", "给 TikTok / YouTube 共用；留空自动用系统代理，支持 http:// 与 socks5://", func() {
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					ui.TextInput(c.Key("proxyUrl"), &a.proxyDraft).Width(176).Height(28).
-						Placeholder(tl("自动（系统代理）")).Label(tl("TikTok 代理"))
+					a.edited(ui.TextInput(c.Key("proxyUrl"), &a.proxyDraft).Width(176).Height(28).
+						Placeholder(tl("自动（系统代理）")).Label(tl("TikTok 代理")))
 					if ui.Button(c.Key("proxyApply"), tl("应用")).Clicked() {
 						if err := a.applyProxySetting(a.proxyDraft); err != nil {
 							a.toast = err.Error()

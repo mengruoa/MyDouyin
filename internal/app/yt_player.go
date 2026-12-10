@@ -1453,6 +1453,7 @@ func (a *app) ytStage(c *ui.Context, y *ytApp, yp *ytPlayer) {
 
 	box.Children(func() {
 		picture := ui.Box(c.Key("yt-picture")).Absolute().Top(0).Left(0).Right(0).Bottom(0).HandleInput(a.videoInput(a.ytTogglePlay))
+	a.touchUpdate(c, a.ytTouchPlayer(yp, picture))
 
 		bounds := box.Bounds()
 		now := c.Now()
@@ -1462,6 +1463,7 @@ func (a *app) ytStage(c *ui.Context, y *ytApp, yp *ytPlayer) {
 		pinned := yp.paused || yp.dragging || yp.loading || yp.errMsg != "" ||
 			yp.qualityOpen || yp.speedOpen || yp.volumeOpen || yp.subtitleOpen || overBar || overOverlay
 		wantControls, hideIn := yp.hud.want(yp.stageKey(), now, px, py, over, pinned)
+		yp.hud.visible = wantControls // what a tap toggles (touch.go)
 		if hideIn > 0 {
 			c.After(hideIn)
 		}

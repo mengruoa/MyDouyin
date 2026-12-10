@@ -1807,6 +1807,7 @@ func (a *app) rrStage(c *ui.Context, r *rrApp, rp *rrPlayer, attachFooter bool) 
 
 	box.Children(func() {
 		picture := ui.Box(c.Key("rr-picture")).Absolute().Top(0).Left(0).Right(0).Bottom(0).HandleInput(a.videoInput(a.rrTogglePlay))
+	a.touchUpdate(c, a.rrTouchPlayer(rp, picture))
 
 		bounds := box.Bounds()
 		now := c.Now()
@@ -1816,6 +1817,7 @@ func (a *app) rrStage(c *ui.Context, r *rrApp, rp *rrPlayer, attachFooter bool) 
 		pinned := rp.paused || rp.dragging || rp.loading || rp.errMsg != "" ||
 			rp.qualityOpen || rp.speedOpen || rp.volumeOpen || rp.subtitleOpen || rp.dmSettingsOpen || overBar || overOverlay
 		wantControls, hideIn := rp.hud.want(rp.stageKey(), now, px, py, over, pinned)
+		rp.hud.visible = wantControls // what a tap toggles (touch.go)
 		if hideIn > 0 {
 			c.After(hideIn)
 		}

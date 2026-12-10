@@ -1770,6 +1770,7 @@ func (a *app) biliStage(c *ui.Context, b *biliApp, bp *biliPlayer, attachFooter 
 
 	box.Children(func() {
 		picture := ui.Box(c.Key("bili-picture")).Absolute().Top(0).Left(0).Right(0).Bottom(0).HandleInput(a.videoInput(a.biliTogglePlay))
+	a.touchUpdate(c, a.biliTouchPlayer(bp, picture))
 
 		bounds := box.Bounds()
 		now := c.Now()
@@ -1779,6 +1780,7 @@ func (a *app) biliStage(c *ui.Context, b *biliApp, bp *biliPlayer, attachFooter 
 		pinned := bp.paused || bp.dragging || bp.loading || bp.errMsg != "" ||
 			bp.qualityOpen || bp.speedOpen || bp.volumeOpen || bp.dmSettingsOpen || bp.subtitleOpen || bp.coinOpen || bp.favOpen || overBar || overOverlay
 		wantControls, hideIn := bp.hud.want(bp.stageKey(), now, px, py, over, pinned)
+		bp.hud.visible = wantControls // what a tap toggles (touch.go)
 		if hideIn > 0 {
 			c.After(hideIn)
 		}

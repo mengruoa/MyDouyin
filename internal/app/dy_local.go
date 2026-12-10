@@ -871,7 +871,11 @@ func (a *app) localDialogs(c *ui.Context) {
 			ui.Text(c, tl("还没有分类")).FontSize(13).TextColor(pal.muted)
 		}
 		field := func(key string, text *string, placeholder string) ui.Element {
-			return ui.TextInput(c.Key(key), text).Grow(1).Height(32).Placeholder(tl(placeholder)).Label(tl(placeholder))
+			in := ui.TextInput(c.Key(key), text).Grow(1).Height(32).Placeholder(tl(placeholder)).Label(tl(placeholder))
+			if in.Focused() {
+				a.textEditing = true // its touch keyboard (softkeyboard.go)
+			}
+			return in
 		}
 		ui.Scroll(c.Key("local-manage-list")).Shrink(1).MinHeight(0).Gap(8).Children(func() {
 			for i, name := range l.store.Categories {

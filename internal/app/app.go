@@ -237,6 +237,13 @@ type stageHUD struct {
 	pointerY       float32
 	wasOver        bool
 	overlayHovered bool
+	// visible is whether the bar showed as the last frame built it, which a
+	// tap shows or hides (touch.go).
+	visible bool
+	// hold is until when a finger's tap asked for the bar: the pointer
+	// leaving the picture, as a finger does lifting, shows nothing away of
+	// what the tap showed.
+	hold time.Time
 }
 
 // want updates stage pointer activity for s and reports whether the HUD should
@@ -258,6 +265,9 @@ func (h *stageHUD) want(s *slot, now time.Time, px, py float32, over, pinned, cl
 		h.activeAt = time.Time{}
 	}
 	h.wasOver = over
+	if !h.hold.IsZero() && now.Before(h.hold) {
+		return true, h.hold.Sub(now)
+	}
 	if pinned {
 		return true, 0
 	}
@@ -378,6 +388,7 @@ type app struct {
 
 	speeds         [modeCount]float64 // each mode's own speed (#217); 0 plays at 1x
 	speedStep      float64            // 调速步进, one of speedSteps; 0 for the default
+	boost    float64            // 长按倍速, one of boostSpeeds; 0 for boostRate
 	keys           keyBindings        // every action's keys (shortcuts.go); zero for the defaults
 	keyOverrides   map[string]string
 	keyRec         *keyRecording // 快捷键 waiting for a key, nil otherwise
@@ -469,6 +480,15 @@ type app struct {
 	commentsW     float32 // 抖音's comments' width beside the video, as the divider left it; 0 for sideW's (#226)
 
 	stageHUD stageHUD // Stage HUD (controls, caption, rail, cursor) auto-hide state (ui.go).
+
+	touch stageTouch // the fingers over the player: gestures, and the bar a tap hides (touch.go).
+
+	softKeyboard softKeyboard // the system's on-screen keyboard for the focused text field (softkeyboard.go).
+
+	// textEditing says a text field has the focus, as the ones bound to a
+	// handle say in view, and the others as they build themselves: the touch
+	// keyboard shows over the ones that would go without it (softkeyboard.go).
+	textEditing bool
 
 	posted chan func() // what post runs, in a test without a window
 

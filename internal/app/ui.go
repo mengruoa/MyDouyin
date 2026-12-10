@@ -136,9 +136,11 @@ func (a *app) view(c *ui.Context) {
 	rrInputFocused := a.mode == modeRenren && a.rr != nil &&
 		(c.Focused(a.rr.searchBox) || c.Focused(a.rr.mobileBox) || c.Focused(a.rr.smsCodeBox))
 	tvInputFocused := a.mode == modeTVBox && a.tv != nil && a.tv.inputFocused(c)
+	hgDanmakuFocused := a.hg != nil && a.hg.player != nil && c.Focused(a.hg.player.dmBox)
 	collectFolderInput := a.collectFolders != nil && a.collectFolders.open && a.collectFolders.newOpen
 	modalOpen := a.settingsOpen || a.upd.dialogOpen || a.loginOpen || a.group.open || a.relations.open || a.picViewer.open || giftOpen || a.hgModalOpen() || a.biliModalOpen() || a.ytModalOpen() || a.rrModalOpen() || a.tvModalOpen() || a.hubUI.open || (a.dl.open || a.lv.modalOpen()) && a.isShortVideo()
-	textFocused := liveInputFocused || commentInputFocused || settingsInputFocused || hgSearchFocused || biliSearchFocused || biliPlayerInputFocused || ytSearchFocused || rrInputFocused || tvInputFocused || c.Focused(a.searchBox) || c.Focused(a.shareBox) || c.Focused(a.dmBox) || collectFolderInput || c.Focused(a.lv.catBox) || c.Focused(a.split.picker.searchBox)
+	textFocused := liveInputFocused || commentInputFocused || settingsInputFocused || hgSearchFocused || biliSearchFocused || biliPlayerInputFocused || ytSearchFocused || rrInputFocused || tvInputFocused || hgDanmakuFocused || c.Focused(a.searchBox) || c.Focused(a.shareBox) || c.Focused(a.dmBox) || collectFolderInput || c.Focused(a.lv.catBox) || c.Focused(a.split.picker.searchBox)
+	a.textEditing = textFocused // the fields bound to a handle; the others say so as they build
 	if !modalOpen && !textFocused {
 		c.OnShortcut(ui.Cmd, ui.Key1, func() { a.switchMode(modeDouyin) })
 		c.OnShortcut(ui.Cmd, ui.Key2, func() { a.switchMode(modeHongguo) })
@@ -199,8 +201,15 @@ func (a *app) view(c *ui.Context) {
 	c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyEqual, func() { a.stepZoom(1) }) // ⌘+ where + takes Shift
 	c.OnWindowShortcut(ui.Cmd, ui.KeyMinus, func() { a.stepZoom(-1) })
 	c.OnWindowShortcut(ui.Cmd, ui.Key0, func() { a.stepZoom(0) })
-	root := ui.Box(c).Fill()
+	// The root takes the focus from a press that no field of its own takes,
+	// which is a finger tapping away from the text field it typed in: the
+	// touch keyboard goes then, as Windows' own does (softkeyboard.go).
+	root := ui.Box(c).Fill().Focusable().FocusRing(false)
 	a.dragTrack.watch(root)
+	// The fingers the window saw this frame: a player's gestures take a
+	// precise scroll of theirs as one, not as the wheel's, and one on a text
+	// field asks for the touch keyboard (touch.go, softkeyboard.go).
+	a.observeTouch(root.Touches())
 	shortVideoBlocked := modalOpen || textFocused
 	if toggle := a.playPause(modalOpen || textFocused, shortVideoBlocked); toggle != nil {
 		// 播放/暂停 works wherever the focus is, as in MySpotify: on the box
@@ -289,8 +298,11 @@ func (a *app) view(c *ui.Context) {
 						ui.Text(c, tl("浏览器通行密钥登录步骤：1. 在外部浏览器登录 tiktok.com  →  2. 按 F12 打开「网络(Network)」右键任意 tiktok.com 请求选「复制为 cURL」（或用 Cookie-Editor 导出 JSON）  →  3. 点下方「从剪贴板导入」即可")).
 							FontSize(12).TextColor(pal.muted)
 						ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-							ui.TextInput(c.Key("tt-cookie-input"), &a.ttWeb.cookieDraft).Grow(1).Height(32).
+							in := ui.TextInput(c.Key("tt-cookie-input"), &a.ttWeb.cookieDraft).Grow(1).Height(32).
 								Placeholder(tl("粘贴 Copy as cURL / Cookie-Editor JSON / Cookie 请求头")).Label("TikTok Cookie")
+							if in.Focused() {
+								a.textEditing = true // its touch keyboard (softkeyboard.go)
+							}
 							if ui.Button(c.Key("tt-cookie-paste"), tl("从剪贴板导入")).Disabled(a.ttWeb.importing).Clicked() {
 								clip := mygo.Clipboard.ReadText()
 								a.ttWeb.cookieDraft = clip
@@ -469,6 +481,10 @@ func (a *app) view(c *ui.Context) {
 	if (a.isShortVideo() || a.mode == modeHongguo) && a.pip != nil { // 小窗 follows what this window plays
 		a.pip.Invalidate()
 	}
+	// Windows' touch keyboard, where the machine has a touch screen: it keeps
+	// none up for a view drawn of its own (softkeyboard_*.go), so the app shows
+	// it while a text field has the focus, which a finger tapped.
+	a.touchKeyboard(c, a.textEditing)
 }
 
 // The search field's room in the top bar, between what is at its left (back
@@ -768,6 +784,9 @@ func (a *app) historyFindField(c *ui.Context) {
 		ui.Icon(c, iconSearch).Size(13, 13).TextColor(pal.faint)
 		in := ui.TextInputBase(c.Key("history-find-in"), &a.historyFind).Grow(1).MinWidth(0).
 			Placeholder(tl("搜看过的视频：标题、作者")).FontSize(13).Label(tl("搜索观看历史"))
+		if in.Focused() {
+			a.textEditing = true // its touch keyboard (softkeyboard.go)
+		}
 		if in.Submitted() && !in.Composing() {
 			a.findInHistory(a.historyFind)
 		}
@@ -1365,6 +1384,10 @@ func (a *app) previewControls(c *ui.Context) {
 // pointer activity or switching to a video before fading out during playback.
 const controlsHideAfter = 2500 * time.Millisecond
 
+// picturePress is the mouse's press on the picture: a click plays or pauses
+// the video, a drag up or down another video. A finger's taps, drags and
+// pinches are touch.go's gestures instead (a tap shows the bar, two play or
+// pause, one finger up or down turns the sound, sideways seeks).
 type picturePress struct {
 	page  *page
 	slot  *slot
@@ -1510,32 +1533,23 @@ func (a *app) stage(c *ui.Context, p *page) {
 		box.Background(ui.Color{})
 	}
 	box.HandleInput(func(ev ui.InputEvent) bool {
-		// A sideways swipe goes through a 图文 post's pictures; up and down, the list.
-		var album *slot
-		if p.idx < len(p.list) && len(p.list[p.idx].photos()) > 1 {
-			album = p.list[p.idx]
+		if fromFinger(ev) {
+			// A finger's scroll is the gestures', not the wheel's; its press
+			// and release are the buttons' of the bar and the rail, which a
+			// handler that took them would take from them.
+			return ev.Kind == ui.InputScroll || ev.Kind == ui.InputZoom
 		}
-		sideways := album != nil && math.Abs(float64(ev.DX)) > math.Abs(float64(ev.DY))
-		if ev.Kind != ui.InputScroll || ev.Momentum || ev.DY == 0 && !sideways {
+		if ev.Kind != ui.InputScroll || ev.Momentum || ev.DY == 0 && ev.DX == 0 {
 			return false
 		}
-		// A trackpad swipe is a stream of scrolls, which may last past step's
-		// 400 ms: the ones closer than 200 ms are the same swipe, one step.
 		if ev.Precise {
-			same := ev.Time.Sub(a.swipeAt) < 200*time.Millisecond
-			a.swipeAt = ev.Time
-			if same {
-				return true
-			}
+			// A trackpad's swipe and a finger's drag make the same precise
+			// scrolls, and a finger's are the gestures': the frame after tells
+			// which they were (takeScroll).
+			a.touch.scroll = stageScroll{dx: ev.DX, dy: ev.DY, at: ev.Time, queued: true}
+			return true
 		}
-		switch {
-		case sideways:
-			a.stepPhoto(album, onOff(ev.DX > 0, 1, -1))
-		case ev.DY > 0:
-			a.step(1)
-		default:
-			a.step(-1)
-		}
+		a.stageSwipe(ev.DX, ev.DY) // a notch of the wheel: through a post's pictures, or another video
 		return true
 	})
 	box.Children(func() {
@@ -1543,9 +1557,13 @@ func (a *app) stage(c *ui.Context, p *page) {
 		picture := ui.Box(c.Key("picture")).Absolute().Top(0).Left(0).Right(0).Bottom(0)
 		if !a.pipOn {
 			picture.HandleInput(func(ev ui.InputEvent) bool {
+				if fromFinger(ev) {
+					return true // a finger's tap, drag or pinch is the gestures' (touchUpdate)
+				}
 				return a.pictureInput(p, ev)
 			})
 		}
+		a.touchUpdate(c, a.stageTouchPlayer(picture))
 		if p.idx >= len(p.list) {
 			f, text := p, "载入中…"
 			if p.from != nil { // its source fetches
@@ -1573,6 +1591,7 @@ func (a *app) stage(c *ui.Context, p *page) {
 			a.collectFolders != nil && a.collectFolders.open || a.lv.catOpen ||
 			c.Focused(a.dmBox) || overBar || overOverlay
 		wantControls, hideIn := a.stageHUD.want(s, now, px, py, over, pinned, a.clear)
+		a.stageHUD.visible = wantControls // what a tap toggles (touch.go)
 		if hideIn > 0 {
 			c.After(hideIn)
 		}
@@ -2725,6 +2744,9 @@ func wheelVolume(ev ui.InputEvent) (float64, bool) {
 // than going to another episode.
 func (a *app) videoInput(toggle func()) func(ui.InputEvent) bool {
 	return func(ev ui.InputEvent) bool {
+		if fromFinger(ev) {
+			return true // a finger's tap, drag or pinch is the gestures' (touch.go), not the mouse's
+		}
 		switch {
 		case ev.Kind == ui.InputPointerDown && ev.Button == 0:
 			return true

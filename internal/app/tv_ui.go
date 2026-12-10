@@ -585,8 +585,11 @@ func (a *app) tvSubForm(c *ui.Context, t *tvApp, key, submit string, boxes *tvSu
 				Background(onOff(focused, pal.searchFocus, pal.searchTint)).
 				Border(1, onOff(focused, pal.focusBorder, pal.searchBorder)).Children(func() {
 				const ph = "粘贴订阅链接（http:// 或 https:// 开头），也可以粘贴整段配置"
-				ui.TextAreaBase(c.Key(key+"-url"), &t.subURL).Bind(&boxes.url).Grow(1).MinWidth(0).MaxHeight(110).
+				url := ui.TextAreaBase(c.Key(key+"-url"), &t.subURL).Bind(&boxes.url).Grow(1).MinWidth(0).MaxHeight(110).
 					Placeholder(tl(ph)).FontSize(13).Label(tl(ph))
+				if url.Focused() {
+					a.textEditing = true // its touch keyboard (softkeyboard.go)
+				}
 			})
 			label := onOff(t.subSubmitting, "导入中…", submit)
 			if tvPrimaryButton(c, key+"-submit", label, 36) && !t.subSubmitting {

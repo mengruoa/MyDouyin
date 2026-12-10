@@ -50,6 +50,24 @@ type hgStageHUD struct {
 	pointerY       float32
 	wasOver        bool
 	overlayHovered bool
+	// visible is whether the bar showed as the last frame built it, which a
+	// tap shows or hides (touch.go).
+	visible bool
+	// hold is until when a finger's tap asked for the bar: the pointer
+	// leaving the picture, as a finger does lifting, shows nothing away of
+	// what the tap showed.
+	hold time.Time
+}
+
+// setShown shows the player's bar for controlsHideAfter, or hides it at once,
+// as a finger's tap asks: hidden, its buttons take no finger either, and a
+// pointer moving over the picture brings it back.
+func (h *hgStageHUD) setShown(now time.Time, show bool) {
+	if show {
+		h.activeAt, h.hold = now, now.Add(controlsHideAfter)
+		return
+	}
+	h.activeAt, h.hold = time.Time{}, time.Time{}
 }
 
 func (h *hgStageHUD) want(key string, now time.Time, px, py float32, over, pinned bool) (show bool, hideIn time.Duration) {
@@ -65,6 +83,9 @@ func (h *hgStageHUD) want(key string, now time.Time, px, py float32, over, pinne
 		h.activeAt = time.Time{}
 	}
 	h.wasOver = over
+	if !h.hold.IsZero() && now.Before(h.hold) {
+		return true, h.hold.Sub(now)
+	}
 	if pinned {
 		return true, 0
 	}
@@ -1781,21 +1802,22 @@ func (a *app) hgStage(c *ui.Context, h *hgApp, hp *hgPlayer) {
 		box.Background(ui.Color{})
 	}
 	box.HandleInput(func(ev ui.InputEvent) bool {
+		if fromFinger(ev) {
+			// A finger's scroll is the gestures', not a swipe of the feed; its
+			// press and release are the bar's buttons'.
+			return ev.Kind == ui.InputScroll || ev.Kind == ui.InputZoom
+		}
 		if ev.Kind != ui.InputScroll || ev.Momentum || ev.DY == 0 {
 			return false
 		}
 		if ev.Precise {
-			same := ev.Time.Sub(hp.swipeAt) < 200*time.Millisecond
-			hp.swipeAt = ev.Time
-			if same {
-				return true
-			}
+			// A trackpad's swipe and a finger's drag make the same precise
+			// scrolls, and a finger's are the gestures': the frame after tells
+			// which they were (takeScroll).
+			a.touch.scroll = stageScroll{dx: ev.DX, dy: ev.DY, at: ev.Time, queued: true}
+			return true
 		}
-		if ev.DY > 0 {
-			a.hgSwipe(1)
-		} else {
-			a.hgSwipe(-1)
-		}
+		a.hgSwipe(onOff(ev.DY > 0, 1, -1))
 		return true
 	})
 
@@ -1807,6 +1829,7 @@ func (a *app) hgStage(c *ui.Context, h *hgApp, hp *hgPlayer) {
 				return ev.Kind != ui.InputScroll && input(ev)
 			})
 		}
+		a.touchUpdate(c, a.hgTouchPlayer(hp, picture))
 
 		bounds := box.Bounds()
 		now := c.Now()
@@ -1819,6 +1842,7 @@ func (a *app) hgStage(c *ui.Context, h *hgApp, hp *hgPlayer) {
 			hp.qualityOpen || hp.speedOpen || hp.volumeOpen || hp.subtitleOpen || hp.dmSettingsOpen || overBar || overOverlay
 		epKey := hp.epKey(hp.epIdx)
 		wantControls, hideIn := hp.hud.want(epKey, now, px, py, over, pinned)
+		hp.hud.visible = wantControls // what a tap toggles (touch.go)
 		if hideIn > 0 {
 			c.After(hideIn)
 		}
