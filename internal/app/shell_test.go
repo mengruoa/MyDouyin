@@ -55,6 +55,40 @@ func TestTouchShellDanmakuRow(t *testing.T) {
 	}
 }
 
+// Dragging the progress line shows where it would go, as Douyin's bubble does,
+// and seeks there as the finger lifts.
+func TestTouchShellSeekBubble(t *testing.T) {
+	a, p, tt, _, _ := touchTester(t, 1)
+	p.list[0].v.Duration = time.Minute
+	a.playerShell = true
+	tt.Frame()
+	bar, ok := tt.Find("进度")
+	if !ok || bar.W <= 0 {
+		t.Fatalf("no progress line: %+v", bar)
+	}
+	tt.Press(bar.X+bar.W*0.25, bar.Y+bar.H/2)
+	tt.Frame()
+	if !a.shell.drag {
+		t.Fatal("a press on the line drags it")
+	}
+	if !tt.HasText("00:15") {
+		t.Fatalf("the bubble shows where it would go: %q", tt.Texts())
+	}
+	tt.Move(bar.X+bar.W*0.75, bar.Y+bar.H/2)
+	tt.Frame()
+	if !tt.HasText("00:45") {
+		t.Fatalf("the bubble follows the finger: %q", tt.Texts())
+	}
+	tt.Release(bar.X+bar.W*0.75, bar.Y+bar.H/2)
+	tt.Frame()
+	if a.shell.drag {
+		t.Fatal("the release ends the drag")
+	}
+	if tt.HasText("00:45") { // the bubble goes with the finger
+		t.Fatalf("the bubble goes once it is let go: %q", tt.Texts())
+	}
+}
+
 // A tap on the picture shows and hides the bar, the shell's as Douyin's.
 func TestTouchShellTapTogglesTheBar(t *testing.T) {
 	for _, shell := range []bool{false, true} {
@@ -224,5 +258,93 @@ func TestTouchShellBiliPagesAsCollection(t *testing.T) {
 	}
 	if !strings.Contains(d.Episodes[0].Title, "第一段") {
 		t.Fatalf("a page keeps its name: %q", d.Episodes[0].Title)
+	}
+}
+
+// #话题 of a caption are links: they are one run each, and tapping one is a
+// search, as Douyin's are.
+func TestTouchShellBiliTopics(t *testing.T) {
+	text := "看这个 #编程 和#音乐 还有 #a-b_c"
+	want := []string{"#编程", "#音乐", "#a-b_c"}
+	got := shellHashTags(text)
+	if len(got) != len(want) {
+		t.Fatalf("tags %v, want %v", got, want)
+	}
+	for i, w := range want {
+		if s := text[got[i][0]:got[i][1]]; s != w {
+			t.Fatalf("tag %d %q, want %q (all %v)", i, s, w, got)
+		}
+	}
+	if got := shellHashTags("no tags here"); len(got) != 0 {
+		t.Fatalf("no tags found: %v", got)
+	}
+	a, tt := newBiliPlayingApp(t, &stubBiliService{})
+	a.playerShell = true
+	bp := a.bili.player
+	bp.video.Desc = "介绍 #编程"
+	bp.detail.Tags = nil
+	tt.Frame()
+	if err := tt.Click("#编程"); err != nil {
+		t.Fatalf("the caption's #话题 takes a tap: %v", err)
+	}
+	tt.Frame()
+	if top := a.bili.top(); top == nil || top.kind != biliPageSearch || top.query != "编程" {
+		t.Fatalf("the topic searches for 编程: %+v", top)
+	}
+}
+
+// A season's episodes are listed as Douyin's 合集 are, the one playing marked,
+// and picking one opens it.
+func TestTouchShellBiliSeasonEpisodes(t *testing.T) {
+	a, tt := newBiliPlayingApp(t, &stubBiliService{})
+	a.playerShell = true
+	bp := a.bili.player
+	bp.video.BVID = "BV1cur"
+	bp.detail.Season = &bili.Season{
+		Title: "某合集",
+		Episodes: []bili.SeasonEpisode{
+			{AID: 400, BVID: "BV1e1", CID: 4001, Title: "第一集"},
+			{AID: 500, BVID: "BV1cur", CID: 5001, Title: "第二集"},
+		},
+	}
+	tt.Frame()
+	d := a.biliShell(bp)
+	if len(d.Episodes) != 2 || d.Current != 1 || d.OnEpisode == nil {
+		t.Fatalf("two episodes, the second playing: %+v (current %d)", d.Episodes, d.Current)
+	}
+	tt.Frame()
+	if err := tt.Click("合集 · 某合集"); err != nil {
+		t.Fatalf("the caption's 合集 takes a tap: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("第一集"); err != nil {
+		t.Fatalf("an episode takes a tap: %v", err)
+	}
+	tt.Frame()
+	top := a.bili.top()
+	if top == nil || top.kind != biliPagePlayer || top.video.BVID != "BV1e1" {
+		t.Fatalf("the first episode plays: %+v", top)
+	}
+}
+
+// The avatar shows the uploader's works.
+func TestTouchShellBiliWorks(t *testing.T) {
+	a, tt := newBiliPlayingApp(t, &stubBiliService{})
+	a.playerShell = true
+	a.bili.player.video.Owner = bili.Author{MID: 9, Name: "讲师甲"}
+	tt.Frame()
+	if err := tt.Click("作者"); err != nil {
+		t.Fatalf("the avatar takes a tap: %v", err)
+	}
+	tt.Frame()
+	if !a.shellWorks.open || a.shellWorks.mid != 9 {
+		t.Fatalf("the avatar shows TA 的作品: open=%v mid=%d", a.shellWorks.open, a.shellWorks.mid)
+	}
+	if err := tt.Click("关闭 TA 的作品"); err != nil {
+		t.Fatalf("the panel's × takes a tap: %v", err)
+	}
+	tt.Frame()
+	if a.shellWorks.open {
+		t.Fatal("the × puts the works away")
 	}
 }

@@ -293,6 +293,8 @@ var enText = map[string]string{
 	"番剧影视索引":     "Anime & Movies index",
 	"暂无番剧影视内容":   "No anime or movies yet",
 	"载入中…":       "Loading…",
+	"关闭 TA 的作品":   "Close their works",
+	"TA 还没有作品":    "They have no works yet",
 	"没有更多了":      "No more",
 	"第%s话":       "Episode %s",
 	// bili_player.go

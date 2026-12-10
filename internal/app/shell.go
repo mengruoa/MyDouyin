@@ -75,9 +75,7 @@ type shellChapter struct {
 type shellEpisode struct {
 	Title string
 	At    time.Duration
-}
-
-// shellData is everything the shell shows of a video this frame, which each
+}// shellData is everything the shell shows of a video this frame, which each
 // mode fills from its own state: its words, its counts, and what its buttons
 // do. A field left empty draws nothing: a mode without subtitles passes no
 // Subtitles, one without 稍后再看 passes no OnLater.
@@ -107,8 +105,10 @@ type shellData struct {
 	Subtitles []shellChoice
 	Chapters  []shellChapter
 	Episodes  []shellEpisode
-	// EpisodesName is what 合集 is called, as "合集 · 某剧".
+	// EpisodesName is what 合集 is called, as "合集 · 某剧", and Current which
+	// of Episodes is playing, -1 for none.
 	EpisodesName string
+	Current      int
 
 	// DanmakuText and DanmakuBox are the mode's field and its handle, which
 	// the touch keyboard follows (softkeyboard.go); DanmakuSettings its
@@ -116,6 +116,19 @@ type shellData struct {
 	DanmakuText         *string
 	DanmakuBox          *ui.Handle
 	DanmakuSettingsOpen *bool
+
+	// DrawAvatar draws the author's picture, from the mode's own image cache:
+	// B站's pictures are loaded with its requests' headers, Douyin's with its.
+	DrawAvatar func(c *ui.Context, size float32)
+	// Caption draws the caption's text at most lines high, its #话题 links and
+	// nothing else, as each mode writes them (desc_links.go, shell_bili.go).
+	Caption func(c *ui.Context, key string, lines int, hovered *bool) ui.Element
+	// SeekPreview is a seek a finger makes over the picture: how far it went,
+	// and whether it is going on (touch.go).
+	SeekPreview func() (frac float32, on bool)
+	// Panels draws what only this mode has over the stage, after the shell's
+	// own (MyBili's TA的作品, shell_bili.go).
+	Panels func(c *ui.Context)
 
 	OnToggle          func()
 	OnSeek            func(at time.Duration, commit bool)
@@ -189,6 +202,10 @@ func (a *app) shellStage(c *ui.Context, d shellData, w, h, alpha float32, active
 		hovered = true
 	}
 	a.shellBar(c, d, w, alpha, active)
+	a.shellEpisodesPanel(c, d)
+	if d.Panels != nil {
+		d.Panels(c)
+	}
 	return hovered
 }
 
@@ -235,8 +252,13 @@ func (a *app) shellCaption(c *ui.Context, d shellData, w, alpha float32, active 
 			if a.shell.descOpen {
 				lines = 8
 			}
-			t := ui.Text(c.Key("shell-desc"), tl(desc)).FontSize(13.5).TextColor(ui.RGBA(255, 255, 255, 0.88)).
-				TextShadow(0, 1, 2, ui.RGBA(0, 0, 0, 0.4)).MaxLines(lines)
+			var t ui.Element
+			if d.Caption != nil {
+				t = d.Caption(c, "shell-desc", lines, &hovered)
+			} else {
+				t = ui.Text(c.Key("shell-desc"), tl(desc)).FontSize(13.5).TextColor(ui.RGBA(255, 255, 255, 0.88)).
+					TextShadow(0, 1, 2, ui.RGBA(0, 0, 0, 0.4)).MaxLines(lines)
+			}
 			if !a.shell.descOpen && t.Truncated() {
 				eb := ui.ButtonBase(c.Key("shell-desc-more")).AlignSelf(ui.Start).FocusRing(false).Label(tl("展开"))
 				eb.Children(func() {
@@ -335,7 +357,11 @@ func (a *app) shellRail(c *ui.Context, d shellData, h, alpha float32, active boo
 		size := icon + 16
 		ab := ui.ButtonBase(c.Key("shell-avatar")).Size(size, size).FocusRing(false).Radius(999).Border(2, white).
 			Label(tl("作者"))
-		ab.Children(func() { a.avatar(c, vid, d.Avatar, d.Author, size) })
+		if d.DrawAvatar != nil {
+			ab.Children(func() { d.DrawAvatar(c, size) })
+		} else {
+			ab.Children(func() { a.avatar(c, vid, d.Avatar, d.Author, size) })
+		}
 		if ab.Hovered() {
 			hovered = true
 		}
@@ -512,8 +538,16 @@ func (a *app) shellProgress(c *ui.Context, d shellData) {
 	if d.Of > 0 {
 		frac = float32(max(0, min(d.At, d.Of))) / float32(d.Of)
 	}
+	// A finger dragging the picture's picture seeks too, and the line shows
+	// where it is going, as Douyin's does.
+	seeking := false
+	if d.SeekPreview != nil {
+		if f, on := d.SeekPreview(); on {
+			frac, seeking = f, true
+		}
+	}
 	if a.shell.drag {
-		frac = a.shell.dragAt
+		frac, seeking = a.shell.dragAt, true
 	}
 	bar := ui.Box(c.Key("shell-progress")).Height(20).Grow(1).Label(tl("进度")).Cursor(ui.CursorPointer)
 	if a.shell.drag && !bar.Pressed() { // the finger lifted where the bar was left behind
@@ -531,6 +565,19 @@ func (a *app) shellProgress(c *ui.Context, d shellData) {
 		p.Fill(ui.Rect{X: r.X, Y: y, W: r.W, H: 3}, ui.RGBA(255, 255, 255, 0.28), 2)
 		p.Fill(ui.Rect{X: r.X, Y: y, W: r.W * frac, H: 3}, vid.accent, 2)
 		p.Fill(ui.Rect{X: r.X + r.W*frac - 5, Y: y - 4, W: 10, H: 10}, white, 5)
+	})
+	bar.Children(func() {
+		if !seeking || d.Of <= 0 { // the time it would be at, as Douyin's bubble
+			return
+		}
+		x := a.shell.trackW * frac
+		const w = float32(56)
+		ui.Box(c.Key("shell-seek-bubble")).Absolute().Left(max(0, min(x-w/2, a.shell.trackW-w))).
+			Bottom(16).Width(w).Height(22).Radius(6).Center().PassThrough().
+			Background(ui.RGBA(0, 0, 0, 0.72)).Children(func() {
+			ui.Text(c, tl(clock(time.Duration(float64(d.Of)*float64(frac))))).FontSize(12).FontWeight(600).
+				TextColor(white).SingleLine()
+		})
 	})
 	bar.HandleInput(func(ev ui.InputEvent) bool {
 		if ev.Button != 0 || a.shell.trackW <= 0 {
@@ -626,7 +673,7 @@ func (a *app) shellEpisodesPanel(c *ui.Context, d shellData) {
 		})
 		ui.Scroll(c.Key("shell-episodes-list")).Grow(1).Children(func() {
 			for i, ep := range d.Episodes {
-				on := ep.At > 0 && ep.At == d.At
+				on := i == d.Current
 				row := ui.ButtonBase(c.Key(fmt.Sprintf("shell-ep-%d", i))).Height(34).PaddingX(12).Radius(7).
 					AlignItems(ui.Center).FocusRing(false).Label(tl(ep.Title))
 				if row.Hovered() {

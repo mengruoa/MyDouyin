@@ -1954,11 +1954,9 @@ func (a *app) stage(c *ui.Context, p *page) {
 		shelled := a.playerShell && a.shellFits(s)
 		if !a.clear { // 清屏: the video alone, the bar left to bring the rest back
 			if shelled { // the touch player shell, laid out as Douyin's (shell.go)
-				d := a.douyinShell(p, s)
-				if a.shellStage(c, d, bounds.W, bounds.H, alpha, wantControls) {
+				if a.shellStage(c, a.douyinShell(p, s), bounds.W, bounds.H, alpha, wantControls) {
 					overlayHovered = true
 				}
-				a.shellEpisodesPanel(c, d)
 			} else {
 				if a.caption(c, p, s, bounds.H, alpha, wantControls) {
 					overlayHovered = true

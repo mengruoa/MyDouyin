@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/egoist/mygo/ui"
 )
 
 // douyinShell is the touch player shell's data for a 抖音 video (shell.go): the
@@ -33,6 +35,21 @@ func (a *app) douyinShell(p *page, s *slot) shellData {
 		DanmakuText:         &a.dmText,
 		DanmakuBox:          &a.dmBox,
 		DanmakuSettingsOpen: &a.dmSettingsOpen,
+
+		// The author's picture from the feed's own cache, and the caption as
+		// Douyin writes it: its #话题 a search away, its @某人 their page's.
+		DrawAvatar: func(c *ui.Context, size float32) {
+			a.avatar(c, vid, s.v.Avatar, s.v.Author, size)
+		},
+		Caption: func(c *ui.Context, key string, lines int, hovered *bool) ui.Element {
+			return a.descTextAt(c, key, p, s, s.v.Desc, 13.5, lines, ui.RGBA(255, 255, 255, 0.88), white, hovered)
+		},
+		SeekPreview: func() (float32, bool) {
+			if !a.dragging {
+				return 0, false
+			}
+			return a.dragAt, true
+		},
 
 		OnToggle: a.toggle,
 		OnSeek: func(at time.Duration, commit bool) {

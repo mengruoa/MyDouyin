@@ -571,6 +571,8 @@ type app struct {
 	// mode draws it instead of its own player (shell.go, Settings → 播放).
 	shell       shellState
 	playerShell bool
+	// shellWorks is MyBili's TA的作品 beside the shell's stage (shell_bili.go).
+	shellWorks biliShellWorks
 
 	softKeyboard softKeyboard // the system's on-screen keyboard for the focused text field (softkeyboard.go).
 

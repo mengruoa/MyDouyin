@@ -2171,11 +2171,9 @@ func (a *app) biliStage(c *ui.Context, b *biliApp, bp *biliPlayer, attachFooter 
 		}
 
 		if a.biliShellFits(bp) { // the touch player shell, laid out as Douyin's (shell.go)
-			d := a.biliShell(bp)
-			if a.shellStage(c, d, bounds.W, bounds.H, alpha, wantControls) {
+			if a.shellStage(c, a.biliShell(bp), bounds.W, bounds.H, alpha, wantControls) {
 				bp.hud.overlayHovered = true
 			}
-			a.shellEpisodesPanel(c, d)
 			return
 		}
 		a.biliControls(c, bp, at, dur, bounds.W, alpha, wantControls)
