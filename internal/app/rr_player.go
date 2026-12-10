@@ -630,7 +630,7 @@ func (a *app) rrSeek(rp *rrPlayer, target time.Duration) {
 		target = max(0, target)
 	}
 	rp.jump(target)
-	rp.dm = dmField{}
+	rp.dm.seek(target)
 }
 
 func (a *app) rrSeekRelative(d time.Duration) {
@@ -1559,6 +1559,11 @@ func (a *app) rrPlayerView(c *ui.Context, r *rrApp, pg *rrPage) {
 	}
 	rp.drawerFull.follow(a.theater, &rp.drawerOpen)
 
+	below := a.commentsBelow && rp.drawerOpen // 互动面板位置 下方: the panel under the video (#325)
+	if a.theater && below {
+		a.theaterBelow(c, "rr-theater-below", func() { a.rrStage(c, r, rp, false) }, func() { a.rrDrawer(c, r, rp, winW-32) })
+		return
+	}
 	if a.theater {
 		ui.Row(c.Key("rr-player-row")).Grow(1).AlignItems(ui.Stretch).Children(func() {
 			a.rrStage(c, r, rp, false)
@@ -1570,7 +1575,7 @@ func (a *app) rrPlayerView(c *ui.Context, r *rrApp, pg *rrPage) {
 	}
 
 	inset := rrPageInset(winW)
-	ui.Row(c.Key("rr-player-row")).Grow(1).MinHeight(0).Padding(6, inset, 16, inset).Gap(18).AlignItems(ui.Stretch).Children(func() {
+	watchMain := func() {
 		ui.Column(c.Key("rr-watch-main")).Grow(1).MinWidth(0).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
 			a.rrWatchHeader(c, r, rp)
 			if rp.detail.AuthorityRestricted > 1 {
@@ -1580,6 +1585,15 @@ func (a *app) rrPlayerView(c *ui.Context, r *rrApp, pg *rrPage) {
 			a.rrDanmakuFooterBar(c, r, rp)
 			a.rrWatchToolbarAndDesc(c, rp, winH)
 		})
+	}
+	if below {
+		ui.Column(c.Key("rr-player-below")).Grow(1).MinHeight(0).Padding(6, inset, 16, inset).Children(func() {
+			a.belowSplit(c, "rr-below", 360, watchMain, func() { a.rrDrawer(c, r, rp, winW-2*inset) })
+		})
+		return
+	}
+	ui.Row(c.Key("rr-player-row")).Grow(1).MinHeight(0).Padding(6, inset, 16, inset).Gap(18).AlignItems(ui.Stretch).Children(func() {
+		watchMain()
 		if rp.drawerOpen {
 			a.rrDrawer(c, r, rp, sideW(winW))
 		}
@@ -1729,7 +1743,8 @@ func (a *app) rrDanmakuFooterBar(c *ui.Context, r *rrApp, rp *rrPlayer) {
 }
 
 func (a *app) rrWatchToolbarAndDesc(c *ui.Context, rp *rrPlayer, winH float32) {
-	ui.Scroll(c.Key("rr-watch-foot:"+rp.drama.ID)).MaxHeight(watchFootMaxHeight(winH, rp.descOpen)).Shrink(0).FillWidth().
+	shrink := onOff[float32](a.commentsBelow && rp.drawerOpen, 1, 0) // over the panel, it gives the video room and scrolls (#325)
+	ui.Scroll(c.Key("rr-watch-foot:"+rp.drama.ID)).MaxHeight(watchFootMaxHeight(winH, rp.descOpen)).Shrink(shrink).MinHeight(0).FillWidth().
 		AlignItems(ui.Stretch).Padding(14, 2, 0, 2).Gap(12).TrackScroll(&rp.footScroll).Children(func() {
 		intro := strings.TrimSpace(rrFirstNonEmpty(rp.detail.Intro, rp.drama.Brief))
 		var text func(int) ui.Element
@@ -1817,6 +1832,7 @@ func (a *app) rrStage(c *ui.Context, r *rrApp, rp *rrPlayer, attachFooter bool) 
 		pinned := rp.paused || rp.dragging || rp.loading || rp.errMsg != "" ||
 			rp.qualityOpen || rp.speedOpen || rp.volumeOpen || rp.subtitleOpen || rp.dmSettingsOpen || overBar || overOverlay
 		wantControls, hideIn := rp.hud.want(rp.stageKey(), now, px, py, over, pinned)
+		a.clearStage = true
 		rp.hud.visible = wantControls // what a tap toggles (touch.go)
 		if hideIn > 0 {
 			c.After(hideIn)
@@ -1850,23 +1866,13 @@ func (a *app) rrStage(c *ui.Context, r *rrApp, rp *rrPlayer, attachFooter bool) 
 		a.rrTick(rp, at, dur)
 
 		if !a.clear && !rp.playingTrailer {
-			top, height := biliPictureBand(rp.pl.vp, bounds)
+			top, height := a.danmakuBand(rp.pl.vp, bounds)
 			ui.Box(c.Key("rr-danmaku-band")).Absolute().Top(top).Left(0).Right(0).Height(height).PassThrough().Children(func() {
 				a.danmakuLayer(c, "rr-danmaku-layer", !rp.paused, func(w, h float32, late time.Duration, pt dmPointer) ([]dmFlying, time.Duration) {
-					if rp.seeking && rp.isSeeking() {
-						return nil, seekPollEvery
-					}
 					if overBar || rp.hud.overlayHovered {
 						pt = dmPointer{}
 					}
-					t := rp.at() - time.Duration(float64(late)*a.speedOf(modeRenren))
-					flying, next := flyDanmakuArea(a, &rp.dm, rp.danmaku, func(d rr.Danmaku) dy.Danmaku {
-						return dy.Danmaku{At: d.At, Text: d.Text}
-					}, t, w, h, pt)
-					if next > 0 {
-						next = time.Duration(float64(next) / a.speedOf(modeRenren))
-					}
-					return flying, next
+					return a.rrFly(rp, w, h, late, pt)
 				})
 			})
 		}
@@ -1875,6 +1881,7 @@ func (a *app) rrStage(c *ui.Context, r *rrApp, rp *rrPlayer, attachFooter bool) 
 		}
 
 		a.rrStageStatusOverlay(c, rp)
+		a.boostBadge(c)
 		a.stageIndicator(c)
 		subBottom := onOff(wantControls, float32(78), 28)
 		a.syncAndDrawAISubtitle(c, "rr", rp.aiSubSource(), at, rp.paused, false, subBottom, bounds.H)
@@ -2004,7 +2011,7 @@ func (a *app) rrControls(c *ui.Context, r *rrApp, rp *rrPlayer, at, dur time.Dur
 	hasMulti := len(rp.detail.Episodes) > 1 && !rp.playingTrailer
 	hasQuality := len(rp.pb.Qualities) > 0 || rp.pb.Quality != ""
 	winW, _ := a.roomSize(c)
-	fit := a.fitFor(c, rp.pl.vp, w, rrPlayerBarBase, sidePanel(&rp.drawerOpen, sideW(winW)))
+	fit := a.fitFor(c, rp.pl.vp, w, rrPlayerBarBase, a.drawerPanel(&rp.drawerOpen, sideW(winW)))
 	show := fitBar(w-fit.width(), rrPlayerBarBase, []float32{
 		rrPlayerBarDrawer:     61,
 		rrPlayerBarNav:        onOff(hasMulti, float32(70), 0),
@@ -2058,11 +2065,7 @@ func (a *app) rrControls(c *ui.Context, r *rrApp, rp *rrPlayer, at, dur time.Dur
 
 			if !rp.playingTrailer && show[rrPlayerBarDanmaku] && chip(c.Key("rr-dm"), "弹", !a.dmOff).Label(tl(onOff(a.dmOff, "开启弹幕", "关闭弹幕"))).Clicked() {
 				a.dmOff = !a.dmOff
-				if !a.dmOff && !rp.dmLoaded && !rp.dmLoading {
-					if sid := rp.currentEpisodeSID(); sid != "" {
-						a.rrLoadDanmaku(rp, sid)
-					}
-				}
+				a.rrEnsureDanmaku(rp)
 			}
 			if !rp.playingTrailer && show[rrPlayerBarDanmakuSet] {
 				a.danmakuSettingsButton(c, "rr-dm-set", &rp.dmSettingsOpen, func() {
@@ -2228,6 +2231,60 @@ func (a *app) rrSubtitleMenu(c *ui.Context, rp *rrPlayer) {
 	})
 }
 
+// rrFly is the bullet comments flying over rp's picture, w×h, for a frame
+// late as danmakuLayer gives it.
+func (a *app) rrFly(rp *rrPlayer, w, h float32, late time.Duration, pt dmPointer) ([]dmFlying, time.Duration) {
+	if rp.seeking && rp.isSeeking() {
+		flying, _ := flyDanmakuArea(a, &rp.dm, rp.danmaku, func(d rr.Danmaku) dy.Danmaku {
+			return dy.Danmaku{At: d.At, Text: d.Text}
+		}, rp.seekTo, w, h, dmPointer{})
+		return flying, seekPollEvery
+	}
+	rate := a.rateOf(modeRenren)
+	t := rp.at() - time.Duration(float64(late)*rate)
+	flying, next := flyDanmakuArea(a, &rp.dm, rp.danmaku, func(d rr.Danmaku) dy.Danmaku {
+		return dy.Danmaku{At: d.At, Text: d.Text}
+	}, t, w, h, pt)
+	if next > 0 {
+		next = time.Duration(float64(next) / rate)
+	}
+	return flying, next
+}
+
+// rrEnsureDanmaku loads rp's bullet comments once they are on and not
+// loaded yet.
+func (a *app) rrEnsureDanmaku(rp *rrPlayer) {
+	if a.dmOff || rp.dmLoaded || rp.dmLoading {
+		return
+	}
+	if sid := rp.currentEpisodeSID(); sid != "" {
+		a.rrLoadDanmaku(rp, sid)
+	}
+}
+
+// qualityOptions is what rp's definition menu offers: the episode's, or the
+// one it plays in.
+func (rp *rrPlayer) qualityOptions() []rr.QualityOption {
+	if len(rp.pb.Qualities) == 0 && rp.pb.Quality != "" {
+		return []rr.QualityOption{{Code: rp.pb.Quality, Label: rrPlayerActiveQualityLabel(rp.pb), CanPlay: true}}
+	}
+	return rp.pb.Qualities
+}
+
+// rrQualityText is opt as the menu lists it, marked where r's account needs
+// a login or VIP for it.
+func rrQualityText(r *rrApp, opt rr.QualityOption) string {
+	disp := rrFirstNonEmpty(opt.Label, rrPlayerQualityLabel(opt.Code), opt.Code)
+	if !opt.CanPlay {
+		if opt.CanShowLogin && !r.signedIn && !strings.Contains(disp, "登录") {
+			disp += " · 登录"
+		} else if opt.CanShowVip && !r.account.IsVIP && !strings.Contains(disp, "VIP") {
+			disp += " · VIP"
+		}
+	}
+	return disp
+}
+
 func (a *app) rrQualityMenu(c *ui.Context, r *rrApp, rp *rrPlayer) {
 	label := rrPlayerActiveQualityLabel(rp.pb)
 	btn := chip(c.Key("rr-quality"), label, rp.pb.Quality != "")
@@ -2238,22 +2295,10 @@ func (a *app) rrQualityMenu(c *ui.Context, r *rrApp, rp *rrPlayer) {
 			rp.speedOpen, rp.volumeOpen, rp.subtitleOpen, rp.dmSettingsOpen = false, false, false, false
 		}
 	}
-	opts := rp.pb.Qualities
-	if len(opts) == 0 && rp.pb.Quality != "" {
-		opts = []rr.QualityOption{{Code: rp.pb.Quality, Label: label, CanPlay: true}}
-	}
 	barMenu(c, "rr-quality-menu", btn, &rp.qualityOpen, 172, func() {
-		for _, opt := range opts {
-			disp := rrFirstNonEmpty(opt.Label, rrPlayerQualityLabel(opt.Code), opt.Code)
-			if !opt.CanPlay {
-				if opt.CanShowLogin && !r.signedIn && !strings.Contains(disp, "登录") {
-					disp += " · 登录"
-				} else if opt.CanShowVip && !r.account.IsVIP && !strings.Contains(disp, "VIP") {
-					disp += " · VIP"
-				}
-			}
+		for _, opt := range rp.qualityOptions() {
 			active := opt.Code != "" && strings.EqualFold(opt.Code, rp.pb.Quality)
-			if choice(c, disp, active).Clicked() {
+			if choice(c, rrQualityText(r, opt), active).Clicked() {
 				rp.qualityOpen = false
 				a.rrSetQuality(rp, opt)
 			}
@@ -2333,7 +2378,7 @@ func (a *app) rrVolumeButton(c *ui.Context, rp *rrPlayer) {
 
 func (a *app) rrDrawer(c *ui.Context, r *rrApp, rp *rrPlayer, width float32) {
 	rp.drawerW = width
-	ui.Column(c.Key("rr-drawer")).Width(width).MinHeight(0).Radius(12).Clip().
+	a.panelWidth(ui.Column(c.Key("rr-drawer")), width).MinHeight(0).Radius(12).Clip().
 		Background(pal.raised).Border(1, pal.cardBorder).Children(func() {
 		// Drama summary header card.
 		ui.Row(c.Key("rr-drawer-head")).Padding(12, 12, 12, 16).Gap(10).AlignItems(ui.Center).Children(func() {

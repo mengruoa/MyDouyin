@@ -730,31 +730,43 @@ func TestTVHubProviderAndOpenItem(t *testing.T) {
 	}
 }
 
-// A player picked with 选择程序, as a portable mpv detection misses, becomes
-// the one 外部播放 uses and stays after a restart; once its file is gone it
-// drops out.
-func TestTVCustomExternalPlayer(t *testing.T) {
+// #319: MyTV's 外部播放 opens the player 设置 → 通用 chose, though it was
+// chosen before MyTV opened and MyTV's own old choice says IINA.
+func TestTVUsesTheExternalPlayerSettingsChose(t *testing.T) {
 	t.Parallel()
-	svc := newFakeTVService()
-	a, _, _ := newTVTestApp(t, svc)
+	a, tt, _ := newTVTestApp(t, newFakeTVService())
+	a.ext.players, a.ext.scanned = []tvbox.ExternalPlayer{{ID: "iina", Name: "IINA"}, {ID: "mpv", Name: "mpv"}}, true
+	a.ext.id = "mpv"
+	a.ensureTV().state.ExternalPlayerID = "iina"
 	a.switchMode(modeTVBox)
-	bin := filepath.Join(t.TempDir(), "mpv.exe")
-	os.WriteFile(bin, nil, 0o755)
-	a.tvUseCustomPlayer(bin)
-	if got := a.tvHandoffLabel(); got != "用 mpv（自选） 打开" {
+	tvFrames(a, tt, 1)
+	if got := a.tvHandoffLabel(); got != "用 mpv 打开" {
 		t.Fatalf("label = %q", got)
 	}
-	if p, _ := a.tv.tvExternalPlayer(); p.Path != bin {
-		t.Fatalf("player = %+v", p)
+	if a.ext.id != "mpv" {
+		t.Fatalf("MyTV's old choice overrode 设置's: %q", a.ext.id)
 	}
-	if ps := tvbox.DetectExternalPlayers(a.tv.state.CustomPlayerPath); len(ps) == 0 || ps[0].Path != bin {
-		t.Fatalf("saved custom player not found again: %+v", ps)
+}
+
+// A player chosen in MyTV before 设置 → 通用 held the one choice carries over
+// once: 清空 in 设置 afterwards does not bring it back.
+func TestTVOldExternalPlayerChoiceCarriesOver(t *testing.T) {
+	t.Parallel()
+	a, tt, _ := newTVTestApp(t, newFakeTVService())
+	a.ext.players, a.ext.scanned = []tvbox.ExternalPlayer{{ID: "iina", Name: "IINA"}, {ID: "mpv", Name: "mpv"}}, true
+	a.ensureTV().state.ExternalPlayerID = "mpv"
+	a.switchMode(modeTVBox)
+	tvFrames(a, tt, 1)
+	if a.ext.id != "mpv" || a.tvHandoffLabel() != "用 mpv 打开" {
+		t.Fatalf("id %q, label %q", a.ext.id, a.tvHandoffLabel())
 	}
-	os.Remove(bin)
-	for _, p := range tvbox.DetectExternalPlayers(bin) {
-		if p.ID == tvbox.CustomPlayerID {
-			t.Fatalf("a deleted custom player is still listed: %+v", p)
-		}
+	if st := tvbox.NewStore(a.tvDir()).LoadState(); st.ExternalPlayerID != "" {
+		t.Fatalf("MyTV still keeps %q", st.ExternalPlayerID)
+	}
+	a.ext.id = ""
+	tvFrames(a, tt, 1)
+	if a.ext.id != "" {
+		t.Fatalf("the old choice came back: %q", a.ext.id)
 	}
 }
 
@@ -796,14 +808,14 @@ func TestTVExternalPlayerHandoff(t *testing.T) {
 	oldCopy := copyText
 	copyText = func(s string) error { copied = append(copied, s); return nil }
 	defer func() { copyText = oldCopy }()
-	a.tv.extPlayers = nil
+	a.ext.players, a.ext.scanned = nil, true
 	a.tvHandoff(tp, false)
 	if len(copied) != 1 || copied[0] != svc.play.URL {
 		t.Fatalf("copied = %v", copied)
 	}
 
-	a.tv.extPlayers = []tvbox.ExternalPlayer{{ID: "mpv", Name: "mpv"}, {ID: "iina", Name: "IINA"}}
-	a.tvSetExternalPlayer("iina")
+	a.ext.players, a.ext.scanned = []tvbox.ExternalPlayer{{ID: "mpv", Name: "mpv"}, {ID: "iina", Name: "IINA"}}, true
+	a.ext.id = "iina"
 	if a.tvHandoffLabel() != "用 IINA 打开" {
 		t.Fatalf("label = %q", a.tvHandoffLabel())
 	}
@@ -847,8 +859,10 @@ func TestTVDefaultExternalPlayer(t *testing.T) {
 	a.switchMode(modeTVBox)
 	a.tvAddSubscription("", "http://nas/t4/tok")
 	waitTV(t, a, tt, "config", func() bool { return a.tv.loaded != nil })
-	a.tv.extPlayers = []tvbox.ExternalPlayer{{ID: "iina", Name: "IINA"}}
-	tvOpenSettings(t, a, tt)
+	a.ext.players, a.ext.scanned = []tvbox.ExternalPlayer{{ID: "iina", Name: "IINA"}}, true
+	a.openSettings(settingsWatch)
+	a.settingsExtAdvOpen = true
+	tvFrames(a, tt, 1)
 	tvClickScrolled(t, a, tt, "默认使用外部播放器打开开关")
 	a.settingsOpen = false
 	if !tvbox.NewStore(a.tvDir()).LoadState().DefaultExternalPlayer {
@@ -918,7 +932,7 @@ func TestTVDefaultExternalPlayerFallback(t *testing.T) {
 	waitTV(t, a, tt, "config", func() bool { return a.tv.loaded != nil })
 	a.tvToggleDefaultExternal()
 
-	a.tv.extPlayers = nil
+	a.ext.players, a.ext.scanned = nil, true
 	a.tvOpenVod(tvbox.Vod{SiteKey: "alist", ID: "v1"})
 	waitTV(t, a, tt, "no player: built-in", func() bool { return a.tv.player != nil && a.tv.player.pl.vp != nil })
 	tp := a.tv.player
@@ -926,7 +940,7 @@ func TestTVDefaultExternalPlayerFallback(t *testing.T) {
 		t.Fatalf("texts %v ext=%d", tt.Texts(), tp.ext)
 	}
 
-	a.tv.extPlayers = []tvbox.ExternalPlayer{{ID: "mpv", Name: "mpv"}}
+	a.ext.players, a.ext.scanned = []tvbox.ExternalPlayer{{ID: "mpv", Name: "mpv"}}, true
 	a.tvPlayEpisode(0, 1, 0)
 	waitTV(t, a, tt, "launching ep2", func() bool { return tp.loading && tp.pl.vp == nil && tp.res != nil })
 	opens := len(opened.urls)
@@ -1101,7 +1115,7 @@ func TestTVRealEndToEndAlistT4Flow(t *testing.T) {
 	// Real external player handoff through media.ExposeProxy serving silent.mp4 without caller needing Referer.
 	var handedURL string
 	var handMu sync.Mutex
-	a.tv.extPlayers = []tvbox.ExternalPlayer{{ID: "iina", Name: "IINA", Path: "/Applications/IINA.app"}}
+	a.ext.players, a.ext.scanned = []tvbox.ExternalPlayer{{ID: "iina", Name: "IINA", Path: "/Applications/IINA.app"}}, true
 	a.launchExternalPlayer = func(_ tvbox.ExternalPlayer, u, _ string, _ map[string]string) error {
 		handMu.Lock()
 		handedURL = u
@@ -2542,9 +2556,7 @@ func TestTVTMDBKeyTest(t *testing.T) {
 		t.Fatal("no link to apply for a TMDB key")
 	}
 	tv.tmdbDraft, tv.tmdbEdited = " good-v4 ", true
-	if err := tt.Click("测试"); err != nil {
-		t.Fatal(err)
-	}
+	tvClickScrolled(t, a, tt, "测试")
 	ok := "✓ v4 Read Access Token 可用"
 	waitTV(t, a, tt, "key ok", func() bool { return tt.HasText(ok) })
 
@@ -2553,9 +2565,7 @@ func TestTVTMDBKeyTest(t *testing.T) {
 	if tt.HasText(ok) {
 		t.Fatal("verdict for the old key still shown")
 	}
-	if err := tt.Click("测试"); err != nil {
-		t.Fatal(err)
-	}
+	tvClickScrolled(t, a, tt, "测试")
 	waitTV(t, a, tt, "key rejected", func() bool { return tt.HasText("✗ TMDB 返回 401：Key 无效") })
 	if calls := strings.Join(svc.calls(), ","); !strings.Contains(calls, "tmdb:good-v4,") || !strings.HasSuffix(calls, "tmdb:bad") {
 		t.Fatalf("calls = %s", calls)
@@ -2715,8 +2725,8 @@ func TestTVCompanionInstallFromBanner(t *testing.T) {
 		t.Fatal(err)
 	}
 	tvFrames(a, tt, 1)
-	if !a.settingsOpen || a.settingsPage != settingsTV {
-		t.Fatalf("banner shortcut: settings=%v page=%v", a.settingsOpen, a.settingsPage)
+	if !a.settingsOpen || a.settingsPage != settingsModes || a.settingsModeGroup != modeGroupVOD || !a.settingsTVAdvOpen {
+		t.Fatalf("banner shortcut: settings=%v page=%v group=%v advOpen=%v", a.settingsOpen, a.settingsPage, a.settingsModeGroup, a.settingsTVAdvOpen)
 	}
 	waitTV(t, a, tt, "progress", func() bool { return tt.HasText("下载中 5.0 / 10.0 MB") })
 	close(svc.installGate)
@@ -2789,14 +2799,15 @@ func TestTVCompanionDownloadLinks(t *testing.T) {
 	}
 }
 
-// tvOpenSettings opens 设置 from MyTV as its gear does, which lands on the
-// MyTV page.
+// tvOpenSettings opens 设置 from MyTV as its gear does, which lands on
+// 各模式专属 → 影视剧集 with MyTV's advanced section expanded for engine/TMDB tests.
 func tvOpenSettings(t *testing.T, a *app, tt *ui.Tester) {
 	t.Helper()
 	a.settingsOpen = true
+	a.settingsTVAdvOpen = true
 	tvFrames(a, tt, 1)
-	if a.settingsPage != settingsTV {
-		t.Fatalf("设置 opened on page %v from MyTV, want MyTV", a.settingsPage)
+	if a.settingsPage != settingsModes || a.settingsModeGroup != modeGroupVOD {
+		t.Fatalf("设置 opened on page %v group %v from MyTV, want 各模式专属/影视剧集", a.settingsPage, a.settingsModeGroup)
 	}
 }
 
@@ -2949,7 +2960,7 @@ func TestTVNeedsExternalPlayerAutoHandoff(t *testing.T) {
 	a.switchMode(modeTVBox)
 	a.tvAddSubscription("", "http://nas/t4/tok")
 	waitTV(t, a, tt, "config", func() bool { return a.tv.loaded != nil })
-	a.tv.extPlayers = []tvbox.ExternalPlayer{{ID: "iina", Name: "IINA"}}
+	a.ext.players, a.ext.scanned = []tvbox.ExternalPlayer{{ID: "iina", Name: "IINA"}}, true
 
 	// With an external player available, ErrNeedsExternalPlayer hands off automatically.
 	a.tvOpenVod(tvbox.Vod{SiteKey: "alist", ID: "v1", Title: "蓝光原盘"})
@@ -2959,7 +2970,7 @@ func TestTVNeedsExternalPlayerAutoHandoff(t *testing.T) {
 	}
 
 	// Without an external player (or after switching back to built-in), it shows a clear hint instead of looping.
-	a.tv.extPlayers = nil
+	a.ext.players, a.ext.scanned = nil, true
 	a.tvUseBuiltIn(a.tv.player)
 	waitTV(t, a, tt, "error hint", func() bool { return a.tv.player.errMsg != "" })
 	if !strings.Contains(a.tv.player.errMsg, "A_TRUEHD") || !strings.Contains(a.tv.player.errMsg, "外部播放器") {
@@ -3123,8 +3134,8 @@ func TestTVManualExternalPlayerFailureKeepsPlaying(t *testing.T) {
 	a.tvOpenVod(tvbox.Vod{SiteKey: "alist", ID: "v1", Title: "测试"})
 	waitTV(t, a, tt, "playing", func() bool { return a.tv.player != nil && a.tv.player.pl.vp != nil })
 	_, _, _, fp := opened.last()
-	a.tv.extPlayers = []tvbox.ExternalPlayer{{ID: "mpv", Name: "mpv", Path: "/usr/bin/mpv"}}
-	a.tvSetExternalPlayer("mpv")
+	a.ext.players, a.ext.scanned = []tvbox.ExternalPlayer{{ID: "mpv", Name: "mpv", Path: "/usr/bin/mpv"}}, true
+	a.ext.id = "mpv"
 
 	a.tvHandoff(a.tv.player, false)
 	select {
@@ -3144,5 +3155,70 @@ func TestTVManualExternalPlayerFailureKeepsPlaying(t *testing.T) {
 
 	if a.tv.player.paused || !fp.Playing() {
 		t.Fatalf("manual handoff failure paused playback: paused=%v playing=%v", a.tv.player.paused, fp.Playing())
+	}
+}
+
+func TestTVSubscriptionCustomUserAgentAndLivePlayback(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	var mu sync.Mutex
+	wantUA := "DesktopCustomUA/1.0"
+	var seenPlaylistUAs []string
+
+	var base string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/live.m3u" {
+			mu.Lock()
+			seenPlaylistUAs = append(seenPlaylistUAs, r.Header.Get("User-Agent"))
+			expect := wantUA
+			mu.Unlock()
+			if r.Header.Get("User-Agent") != expect {
+				http.Error(w, "forbidden ua", http.StatusForbidden)
+				return
+			}
+			fmt.Fprintf(w, "#EXTM3U\n#EXTINF:-1 group-title=\"央视\",CCTV-1\n%s/live/cctv1.m3u8\n", base)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+	base = srv.URL
+
+	svc := tvbox.New(tvbox.Config{ProfileDir: t.TempDir()})
+	a, tt, opened := newTVTestApp(t, svc)
+	a.switchMode(modeTVBox)
+
+	a.tvAddSubscriptionWithUA("自定义UA直播", base+"/live.m3u", "DesktopCustomUA/1.0")
+	waitTV(t, a, tt, "config loaded with custom UA", func() bool {
+		return a.tv.loaded != nil && len(a.tv.loaded.Lives) == 1 && len(a.tv.state.Subscriptions) == 1
+	})
+	sub := a.tv.state.Subscriptions[0]
+	if sub.UserAgent != "DesktopCustomUA/1.0" {
+		t.Fatalf("persisted subscription UA = %q", sub.UserAgent)
+	}
+
+	// Open live channel and verify media.StreamOptions carries the custom User-Agent.
+	a.tvLoadLive(0)
+	waitTV(t, a, tt, "live groups loaded", func() bool { return a.tv.liveLoaded && len(a.tv.liveGroups) == 1 })
+	a.tvOpenLive(a.tv.liveGroups[0].Channels[0])
+	waitTV(t, a, tt, "live stream opened", func() bool { return a.tv.player != nil && a.tv.player.pl.vp != nil })
+	_, _, gotHdrs, _ := opened.last()
+	if got := gotHdrs["User-Agent"]; got != "DesktopCustomUA/1.0" {
+		t.Fatalf("live StreamOptions.Headers[User-Agent] = %q, want DesktopCustomUA/1.0", got)
+	}
+
+	// Update UA on existing subscription and confirm reload uses the new UA.
+	mu.Lock()
+	wantUA = "DesktopUpdatedUA/2.0"
+	mu.Unlock()
+	a.tvUpdateSubscriptionUA(sub.ID, "DesktopUpdatedUA/2.0")
+	waitTV(t, a, tt, "config reloaded with updated UA", func() bool {
+		return a.tv.loaded != nil && !a.tv.configLoading && a.tv.activeSub.UserAgent == "DesktopUpdatedUA/2.0"
+	})
+
+	mu.Lock()
+	uas := append([]string(nil), seenPlaylistUAs...)
+	mu.Unlock()
+	if len(uas) < 2 || uas[0] != "DesktopCustomUA/1.0" || uas[len(uas)-1] != "DesktopUpdatedUA/2.0" {
+		t.Fatalf("seenPlaylistUAs = %v", uas)
 	}
 }

@@ -3,6 +3,7 @@ module douyin
 go 1.27.3
 
 require (
+	github.com/MoeForge/moejs v0.1.1
 	github.com/andybalholm/brotli v1.3.0
 	github.com/beilunyang/openhongguo v0.4.1
 	github.com/coder/websocket v1.8.15
@@ -18,9 +19,11 @@ require (
 )
 
 require (
+	github.com/MoeForge/moego v0.1.0-alpha.3 // indirect
 	github.com/ProtonMail/go-crypto v1.4.1 // indirect
 	github.com/cloudflare/circl v1.6.2 // indirect
 	github.com/go-text/typesetting v0.3.5 // indirect
+	github.com/hajimehoshi/go-mp3 v0.3.4 // indirect
 	github.com/klauspost/compress v1.18.6 // indirect
 	github.com/ulikunitz/xz v0.5.15 // indirect
 	go.digitalxero.dev/rpm v0.3.4 // indirect
@@ -39,7 +42,7 @@ tool github.com/egoist/mygo/cmd/mygo
 replace github.com/beilunyang/openhongguo => github.com/margbug01/openhongguo v0.4.2-0.20261203031615-37a904767800
 
 // A patched MyGo, the same as margbug01/mygo
-// v0.11.2-0.20261206153009-eeb284522d58 with one addition: a precise scroll,
+// v0.11.2-0.20261210074536-c84a77fc3f44 with one addition: a precise scroll,
 // as a touch screen's fingers and a trackpad's swipes make, goes on after it
 // stops, which Windows' own touch handling never did. See
 // third_party/mygo/PATCH.md.

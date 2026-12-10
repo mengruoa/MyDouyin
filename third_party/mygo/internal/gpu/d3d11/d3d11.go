@@ -268,9 +268,7 @@ type texture struct {
 	w, h      int
 	gen, ver  uint64
 	lastFrame uint64
-	// source belongs to uploads of RGBA images. Holding it weakly lets
-	// an idle renderer recognize textures that cannot be used again.
-	source weak.Pointer[scene.Image]
+	source    weak.Pointer[scene.Image]
 }
 
 // canvasTexture is the texture a canvas (scene.NewCanvas) is drawn into,
@@ -1048,9 +1046,11 @@ func (r *Renderer) Render(s *scene.Scene) error {
 	} else if r.presentLater != nil {
 		r.cost.read(r.ctx)
 		if r.cost.fits() && r.lat.ready() {
-			// It shows at the next composition, and the next frame builds
-			// after that (latency.go).
-			if err := r.present(0); err != nil {
+			// With the latency object signaled, no frame is queued ahead of the
+			// display, so sync interval 1 still presents at the next VBlank
+			// while keeping FLIP_SEQUENTIAL from canceling or discarding a
+			// queued partial-present frame before scanout.
+			if err := r.present(1); err != nil {
 				return err
 			}
 			r.waitComposed()
@@ -1137,7 +1137,14 @@ func (r *Renderer) drawFrame(s *scene.Scene) (bool, error) {
 				r.pipelines.Remember()
 				return false, nil
 			}
-			part, r.redrew = &r.part, redrewPart
+			// Present1 with dirty rectangles relies on DXGI copying the
+			// complement from the previous sequential frame. Uncapped frames
+			// (sync interval 0 / ALLOW_TEARING) and resizing swap chains
+			// (oversized 3-buffer sync-0 transitions) can discard queued
+			// presents or stall cross-buffer copies, so draw those whole.
+			if !r.uncapped && !r.resizing {
+				part, r.redrew = &r.part, redrewPart
+			}
 		}
 	}
 	r.held = false
@@ -2015,11 +2022,14 @@ const sweepEvery = 120
 func (r *Renderer) TrimIdleImages() {
 	removed := false
 	for id, t := range r.images {
-		if t.chroma == nil && t.source.Value() == nil {
+		if t.source.Value() == nil {
 			freeTexture(t)
 			delete(r.images, id)
 			removed = true
 		}
+	}
+	if r.sweepShared(false) {
+		removed = true
 	}
 	if removed {
 		// Direct3D can defer destruction until more work is submitted.

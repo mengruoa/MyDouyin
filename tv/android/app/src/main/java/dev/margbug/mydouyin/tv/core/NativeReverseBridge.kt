@@ -50,11 +50,28 @@ internal enum class WebLoginSite(
     private val domain: String,
     val loginUrl: String,
     private val sessionCookies: Set<String>,
+    val cookieUrl: String = "https://www.$domain/",
 ) {
     DOUYIN(Mode.DOUYIN, "douyin.com", "https://www.douyin.com/user/self", setOf("sessionid")),
-    TIKTOK(Mode.TIKTOK, "tiktok.com", "https://www.tiktok.com/login", setOf("sessionid", "sessionid_ss", "sid_tt"));
-
-    val cookieUrl: String get() = "https://www.$domain/"
+    TIKTOK(Mode.TIKTOK, "tiktok.com", "https://www.tiktok.com/login", setOf("sessionid", "sessionid_ss", "sid_tt")),
+    FANQIE(
+        Mode.FANQIE,
+        "fanqienovel.com",
+        "https://fanqienovel.com/main/writer/login",
+        setOf(
+            "sessionid",
+            "sessionid_ss",
+            "sid_tt",
+            "sid_guard",
+            "sid_ucp_v1",
+            "ssid_ucp_v1",
+            "tt_sessionid",
+            "uid_tt",
+            "uid_tt_ss",
+        ),
+        cookieUrl = "https://fanqienovel.com/",
+    ),
+    XIMALAYA(Mode.XIMALAYA, "ximalaya.com", "https://passport.ximalaya.com/page/web/login", setOf("1&_token", "1%26_token", "_token"));
 
     fun allowsNavigation(url: String): Boolean {
         val target = url.toHttpUrlOrNull() ?: return false
@@ -219,8 +236,7 @@ class NativeReverseBridge(
     private suspend fun page(url: String, blank: Boolean): WebView {
         val view = webView ?: try {
             WebView(context).also { v ->
-                v.settings.javaScriptEnabled = true
-                v.settings.domStorageEnabled = true
+                configureReverseWebView(v)
                 v.addJavascriptInterface(object {
                     @JavascriptInterface fun done(id: String, value: String?) { pending.remove(id)?.resume(value.orEmpty()) }
                     @JavascriptInterface fun fail(id: String, message: String?) {
@@ -313,5 +329,24 @@ class NativeReverseBridge(
                 "function(v){ $JS_CALLBACK.done($key, typeof v === 'string' ? v : JSON.stringify(v === undefined ? null : v)); }," +
                 "function(e){ $JS_CALLBACK.fail($key, String(e && e.message || e)); });"
         }
+    }
+}
+
+/**
+ * Configures the hidden reverse-bridge WebView with storage and third-party cookie support so
+ * cross-origin QR sessions (e.g. creator.douyin.com <-> sso.douyin.com) work on Android 9 TV (#477).
+ */
+@SuppressLint("SetJavaScriptEnabled")
+@Suppress("DEPRECATION")
+internal fun configureReverseWebView(
+    view: WebView,
+    cookieManager: CookieManager? = runCatching { CookieManager.getInstance() }.getOrNull(),
+) {
+    view.settings.javaScriptEnabled = true
+    view.settings.domStorageEnabled = true
+    view.settings.databaseEnabled = true
+    runCatching {
+        cookieManager?.setAcceptCookie(true)
+        cookieManager?.setAcceptThirdPartyCookies(view, true)
     }
 }

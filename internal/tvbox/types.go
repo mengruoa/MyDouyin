@@ -27,6 +27,9 @@ var (
 	ErrNotSubscription = errors.New("tvbox: no sites found; expected TVBox JSON, a JSON site array, an M3U/TXT playlist, or 名称|接口地址 lines")
 	// ErrRemoteAuth is an OpenList or WebDAV server refusing the login.
 	ErrRemoteAuth = errors.New("tvbox: remote library rejected the credentials")
+	// ErrNeedInteraction is a type-3 spider waiting in vain for the user to
+	// scan a netdisk QR code or verify a page in the engine's dialog.
+	ErrNeedInteraction = errors.New("tvbox: spider needs the user to scan or verify first")
 )
 
 // SiteType identifies the TVBox site protocol type.
@@ -72,6 +75,7 @@ type Subscription struct {
 	ID        string    `json:"id"`
 	Name      string    `json:"name"`
 	URL       string    `json:"url"`
+	UserAgent string    `json:"userAgent,omitempty"`
 	AddedAt   time.Time `json:"addedAt"`
 	UpdatedAt time.Time `json:"updatedAt,omitempty"`
 }
@@ -481,6 +485,12 @@ type Service interface {
 	FetchSubtitle(ctx context.Context, track SubtitleTrack, headers map[string]string) ([]SubtitleCue, error)
 	MediaClient() *http.Client
 	LiveMediaClient() *http.Client
+}
+
+// SubscriptionLoader extends Service with per-subscription options (such as a
+// custom User-Agent) when fetching and resolving a subscription.
+type SubscriptionLoader interface {
+	LoadSubscription(ctx context.Context, sub Subscription, depotURL string) (*LoadedConfig, error)
 }
 
 // CineService extends Service with metadata discovery (Douban/TMDB), native

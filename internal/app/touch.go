@@ -585,3 +585,29 @@ func (a *app) tvTouchPlayer(tp *tvPlayer, picture ui.Element) touchPlayer {
 		setBar: tp.hud.setShown,
 	}
 }
+
+// pluginTouchPlayer is what the fingers over a plugin's player do there.
+func (a *app) pluginTouchPlayer(p *pluginApp, pl *pluginPlayer, picture ui.Element) touchPlayer {
+	return touchPlayer{
+		picture: picture,
+		span: func() (at, of time.Duration, ok bool) {
+			if pl.pl.vp == nil || pl.isLive() {
+				return 0, 0, false
+			}
+			at, of = pl.at(), pl.duration()
+			return at, of, of > 0
+		},
+		seekPreview: func(frac float32) { pl.dragging, pl.dragAt = true, frac },
+		seekEnd: func(at time.Duration, commit bool) {
+			pl.dragging = false
+			if commit {
+				a.pluginSeek(pl, at)
+				a.indicateSeek(at)
+			}
+		},
+		step:   func(d int) { a.pluginStepEpisodeFor(p, d) },
+		toggle: func() { a.pluginTogglePlayFor(p) },
+		bar:    func() bool { return pl.hud.visible },
+		setBar: pl.hud.setShown,
+	}
+}

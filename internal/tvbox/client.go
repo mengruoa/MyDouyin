@@ -181,10 +181,33 @@ func New(cfg Config) *Client {
 	c.directTr = netproxy.NewTransport(nil)
 	c.directTr.DialTLSContext = tolerantDialTLS(nil)
 	c.directTr.ForceAttemptHTTP2 = true // a custom TLS dial turns HTTP/2 off otherwise
-	c.api = &http.Client{Transport: netproxy.WithReleaseMirror(c.tr), Timeout: apiTimeout}
-	c.media = &http.Client{Transport: &mediaRoundTripper{c: c}}
-	c.liveMedia = &http.Client{Transport: &mediaRoundTripper{c: c, proxyFirst: true}}
+	c.api = &http.Client{Transport: relayTransport{c, netproxy.WithReleaseMirror(c.tr)}, Timeout: apiTimeout}
+	c.media = &http.Client{Transport: relayTransport{c, &mediaRoundTripper{c: c}}}
+	c.liveMedia = &http.Client{Transport: relayTransport{c, &mediaRoundTripper{c: c, proxyFirst: true}}}
 	return c
+}
+
+// relayTransport sends a loopback request through the external engine's
+// relay when the engine runs on another machine (companion.relayURL), and
+// everything else to next. The response keeps the request as sent, so
+// redirects and playlists resolve against the engine's loopback URL.
+type relayTransport struct {
+	c    *Client
+	next http.RoundTripper
+}
+
+func (t relayTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	u := t.c.companion().relayURL(req.URL)
+	if u == nil {
+		return t.next.RoundTrip(req)
+	}
+	out := req.Clone(req.Context())
+	out.URL, out.Host = u, ""
+	resp, err := t.next.RoundTrip(out)
+	if resp != nil {
+		resp.Request = req
+	}
+	return resp, err
 }
 
 // MediaClient returns a client without a whole-request timeout for streams.
@@ -543,6 +566,16 @@ type statusError struct {
 
 func (e *statusError) Error() string { return fmt.Sprintf("tvbox: HTTP %d from %s", e.Code, e.Host) }
 
+func responseHost(resp *http.Response, req *http.Request) string {
+	if resp != nil && resp.Request != nil && resp.Request.URL != nil && resp.Request.URL.Host != "" {
+		return resp.Request.URL.Host
+	}
+	if req != nil && req.URL != nil {
+		return req.URL.Host
+	}
+	return ""
+}
+
 // HTTPStatus is the status of the HTTP error response in err's chain, 0 when
 // err came from none.
 func HTTPStatus(err error) int {
@@ -709,14 +742,14 @@ func roundTrip(ctx context.Context, api *http.Client, method, target string, bod
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
-		return nil, "", &statusError{Code: resp.StatusCode, Host: req.URL.Host}
+		return nil, "", &statusError{Code: resp.StatusCode, Host: responseHost(resp, req)}
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
 		return nil, "", err
 	}
 	if int64(len(data)) > limit {
-		return nil, "", fmt.Errorf("tvbox: response from %s exceeds %d bytes", req.URL.Host, limit)
+		return nil, "", fmt.Errorf("tvbox: response from %s exceeds %d bytes", responseHost(resp, req), limit)
 	}
 	return decodeCharset(data, resp.Header.Get("Content-Type")), resp.Request.URL.String(), nil
 }
@@ -1224,7 +1257,7 @@ func (c *Client) fetchDwnzControl(ctx context.Context, controlURL string, header
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", nil, &statusError{Code: resp.StatusCode, Host: req.URL.Host}
+		return "", nil, &statusError{Code: resp.StatusCode, Host: responseHost(resp, req)}
 	}
 	ct := strings.ToLower(resp.Header.Get("Content-Type"))
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10+1))

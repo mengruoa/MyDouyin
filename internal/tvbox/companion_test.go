@@ -5,6 +5,9 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"debug/elf"
+	"debug/pe"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -490,22 +493,25 @@ func TestImportCompanionUsesDetectedDirectory(t *testing.T) {
 func TestParseEnginePackage(t *testing.T) {
 	t.Parallel()
 	const goodURL = "https://engine.example/客户端下载.zip?mirror=1"
+	const winAMD64URL = "https://engine.example/windows.zip"
+	const winARM64URL = "https://engine.example/windows-arm64.zip"
 	goodSum := strings.Repeat("ab", sha256.Size)
 	for _, tc := range []struct {
-		name, platform, address, hash, message string
+		name, platform, address, hash, wantURL, message string
 	}{
-		{"match", "darwin-arm64", goodURL, goodSum, ""},
-		{"other platform", "darwin-amd64", goodURL, goodSum, "暂时没有"},
-		{"no host", "darwin-arm64", "https:///engine.zip", goodSum, "下载地址无效"},
-		{"credentials", "darwin-arm64", "https://user@engine.example/file.zip", goodSum, "下载地址无效"},
-		{"local scheme", "darwin-arm64", "file:///engine.zip", goodSum, "下载地址无效"},
-		{"non-hex checksum", "darwin-arm64", goodURL, strings.Repeat("zz", sha256.Size), "校验值无效"},
+		{"match", "darwin-arm64", goodURL, goodSum, goodURL, ""},
+		{"windows arm64 fallback to amd64", "windows-arm64", goodURL, goodSum, winAMD64URL, ""},
+		{"other platform", "darwin-amd64", goodURL, goodSum, "", "暂时没有"},
+		{"no host", "darwin-arm64", "https:///engine.zip", goodSum, "", "下载地址无效"},
+		{"credentials", "darwin-arm64", "https://user@engine.example/file.zip", goodSum, "", "下载地址无效"},
+		{"local scheme", "darwin-arm64", "file:///engine.zip", goodSum, "", "下载地址无效"},
+		{"non-hex checksum", "darwin-arm64", goodURL, strings.Repeat("zz", sha256.Size), "", "校验值无效"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			manifest := fmt.Sprintf(`{"packages":{"darwin-arm64":{"url":%q,"sha256":%q},"windows-amd64":{"url":"https://engine.example/windows.zip","sha256":%q}}}`, tc.address, tc.hash, goodSum)
+			manifest := fmt.Sprintf(`{"packages":{"darwin-arm64":{"url":%q,"sha256":%q},"windows-amd64":{"url":%q,"sha256":%q}}}`, tc.address, tc.hash, winAMD64URL, goodSum)
 			p, err := parseEnginePackage([]byte(manifest), tc.platform)
 			if tc.message == "" {
-				if err != nil || p.URL != goodURL || p.SHA256 != goodSum {
+				if err != nil || p.URL != tc.wantURL || p.SHA256 != goodSum {
 					t.Fatalf("package = %+v, %v", p, err)
 				}
 			} else if err == nil || !strings.Contains(err.Error(), tc.message) {
@@ -513,6 +519,162 @@ func TestParseEnginePackage(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("windows arm64 prefers native package", func(t *testing.T) {
+		manifest := fmt.Sprintf(`{"packages":{"windows-amd64":{"url":%q,"sha256":%q},"windows-arm64":{"url":%q,"sha256":%q}}}`, winAMD64URL, goodSum, winARM64URL, goodSum)
+		p, err := parseEnginePackage([]byte(manifest), "windows-arm64")
+		if err != nil || p.URL != winARM64URL || p.SHA256 != goodSum {
+			t.Fatalf("native windows-arm64 package = %+v, %v", p, err)
+		}
+	})
+
+	t.Run("windows arm64 missing both", func(t *testing.T) {
+		manifest := fmt.Sprintf(`{"packages":{"darwin-arm64":{"url":%q,"sha256":%q}}}`, goodURL, goodSum)
+		if _, err := parseEnginePackage([]byte(manifest), "windows-arm64"); err == nil || !strings.Contains(err.Error(), "暂时没有") {
+			t.Fatalf("missing both err = %v", err)
+		}
+	})
+
+	const jvmURL = "https://engine.example/tvbox-engine-1.3.3-jvm.zip"
+	const linuxAMD64URL = "https://engine.example/tvbox-engine-1.3.3-linux-amd64.zip"
+	for _, plat := range []string{"linux-amd64", "linux-arm64"} {
+		t.Run(plat+" falls back to jvm", func(t *testing.T) {
+			manifest := fmt.Sprintf(`{"packages":{"darwin-arm64":{"url":%q,"sha256":%q},"jvm":{"url":%q,"sha256":%q}}}`, goodURL, goodSum, jvmURL, goodSum)
+			p, err := parseEnginePackage([]byte(manifest), plat)
+			if err != nil || p.URL != jvmURL || p.SHA256 != goodSum {
+				t.Fatalf("%s jvm fallback = %+v, %v", plat, p, err)
+			}
+		})
+	}
+
+	t.Run("linux prefers native package over jvm", func(t *testing.T) {
+		manifest := fmt.Sprintf(`{"packages":{"linux-amd64":{"url":%q,"sha256":%q},"jvm":{"url":%q,"sha256":%q}}}`, linuxAMD64URL, goodSum, jvmURL, goodSum)
+		p, err := parseEnginePackage([]byte(manifest), "linux-amd64")
+		if err != nil || p.URL != linuxAMD64URL || p.SHA256 != goodSum {
+			t.Fatalf("native linux-amd64 package = %+v, %v", p, err)
+		}
+	})
+
+	t.Run("linux missing native and jvm", func(t *testing.T) {
+		manifest := fmt.Sprintf(`{"packages":{"darwin-arm64":{"url":%q,"sha256":%q}}}`, goodURL, goodSum)
+		if _, err := parseEnginePackage([]byte(manifest), "linux-amd64"); err == nil || !strings.Contains(err.Error(), "暂时没有") {
+			t.Fatalf("linux missing both err = %v", err)
+		}
+	})
+}
+
+func TestEngineJavaMatchesLinuxELF(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	amd64ELF := writeMinimalELF(t, filepath.Join(dir, "amd64", "java"), elf.EM_X86_64)
+	arm64ELF := writeMinimalELF(t, filepath.Join(dir, "arm64", "java"), elf.EM_AARCH64)
+	riscvELF := writeMinimalELF(t, filepath.Join(dir, "riscv", "java"), elf.EM_RISCV)
+	badELF := writeExec(t, filepath.Join(dir, "bad", "java"), "not-an-elf")
+
+	for _, tc := range []struct {
+		name, bin, exe, goarch string
+		want                   bool
+	}{
+		{"amd64 accepts x86_64 ELF", amd64ELF, "java", "amd64", true},
+		{"amd64 rejects aarch64 ELF", arm64ELF, "java", "amd64", false},
+		{"amd64 rejects riscv ELF", riscvELF, "java", "amd64", false},
+		{"amd64 rejects non-ELF", badELF, "java", "amd64", false},
+		{"amd64 rejects windows java.exe", amd64ELF, "java.exe", "amd64", false},
+		{"arm64 accepts aarch64 ELF", arm64ELF, "java", "arm64", true},
+		{"arm64 rejects x86_64 ELF", amd64ELF, "java", "arm64", false},
+		{"arm64 rejects riscv ELF", riscvELF, "java", "arm64", false},
+		{"arm64 rejects non-ELF", badELF, "java", "arm64", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := engineJavaMatches(tc.bin, tc.exe, "linux", tc.goarch); got != tc.want {
+				t.Fatalf("engineJavaMatches(%s, %s, linux, %s) = %v, want %v", tc.bin, tc.exe, tc.goarch, got, tc.want)
+			}
+		})
+	}
+}
+
+func writeMinimalELF(t *testing.T, path string, machine elf.Machine) string {
+	t.Helper()
+	// Minimal 64-byte ELF64 little-endian header accepted by debug/elf.Open.
+	buf := make([]byte, 64)
+	copy(buf[0:4], []byte{0x7f, 'E', 'L', 'F'})
+	buf[elf.EI_CLASS] = byte(elf.ELFCLASS64)
+	buf[elf.EI_DATA] = byte(elf.ELFDATA2LSB)
+	buf[elf.EI_VERSION] = byte(elf.EV_CURRENT)
+	binary.LittleEndian.PutUint16(buf[16:18], uint16(elf.ET_EXEC))
+	binary.LittleEndian.PutUint16(buf[18:20], uint16(machine))
+	binary.LittleEndian.PutUint32(buf[20:24], uint32(elf.EV_CURRENT))
+	return writeExec(t, path, string(buf))
+}
+
+type mirrorRewriteRT struct {
+	rewriteHost string
+	status      int
+}
+
+func (m mirrorRewriteRT) RoundTrip(req *http.Request) (*http.Response, error) {
+	mirrored := req.Clone(req.Context())
+	u := *req.URL
+	u.Host = m.rewriteHost
+	mirrored.URL = &u
+	return &http.Response{
+		StatusCode: m.status,
+		Body:       io.NopCloser(strings.NewReader("not found")),
+		Request:    mirrored,
+	}, nil
+}
+
+func TestStatusErrorReportsMirroredHost(t *testing.T) {
+	t.Parallel()
+	api := &http.Client{Transport: mirrorRewriteRT{rewriteHost: "github.com", status: http.StatusNotFound}}
+	_, _, err := roundTrip(context.Background(), api, http.MethodGet, "https://dl.imclawd.tech/mydouyin/tvbox-engine.json", nil, "", nil, DefaultUserAgent, 1<<20)
+	var se *statusError
+	if !errors.As(err, &se) {
+		t.Fatalf("expected *statusError, got %v", err)
+	}
+	if se.Code != http.StatusNotFound || se.Host != "github.com" {
+		t.Fatalf("statusError = %+v, want Code=404 Host=github.com", se)
+	}
+}
+
+func TestEngineJavaMatchesWindowsPE(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	arm64PE := writeMinimalPE(t, filepath.Join(dir, "arm64", "java.exe"), pe.IMAGE_FILE_MACHINE_ARM64)
+	amd64PE := writeMinimalPE(t, filepath.Join(dir, "amd64", "java.exe"), pe.IMAGE_FILE_MACHINE_AMD64)
+	i386PE := writeMinimalPE(t, filepath.Join(dir, "i386", "java.exe"), pe.IMAGE_FILE_MACHINE_I386)
+	badPE := writeFile(t, filepath.Join(dir, "bad", "java.exe"), "not-a-pe")
+
+	for _, tc := range []struct {
+		name, bin, exe, goarch string
+		want                   bool
+	}{
+		{"arm64 accepts arm64 PE", arm64PE, "java.exe", "arm64", true},
+		{"arm64 accepts amd64 PE via Prism", amd64PE, "java.exe", "arm64", true},
+		{"arm64 rejects i386 PE", i386PE, "java.exe", "arm64", false},
+		{"arm64 rejects non-PE", badPE, "java.exe", "arm64", false},
+		{"arm64 rejects unix java name", arm64PE, "java", "arm64", false},
+		{"amd64 accepts amd64 PE", amd64PE, "java.exe", "amd64", true},
+		{"amd64 rejects arm64 PE", arm64PE, "java.exe", "amd64", false},
+		{"amd64 rejects i386 PE", i386PE, "java.exe", "amd64", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := engineJavaMatches(tc.bin, tc.exe, "windows", tc.goarch); got != tc.want {
+				t.Fatalf("engineJavaMatches(%s, %s, windows, %s) = %v, want %v", tc.bin, tc.exe, tc.goarch, got, tc.want)
+			}
+		})
+	}
+}
+
+func writeMinimalPE(t *testing.T, path string, machine uint16) string {
+	t.Helper()
+	// Minimal DOS header (>= 96 bytes for debug/pe.NewFile, e_lfanew=0x80) + PE signature + 20-byte COFF header.
+	buf := make([]byte, 0x80+4+20)
+	buf[0], buf[1] = 'M', 'Z'
+	binary.LittleEndian.PutUint32(buf[0x3c:0x40], 0x80)
+	copy(buf[0x80:0x84], []byte{'P', 'E', 0, 0})
+	binary.LittleEndian.PutUint16(buf[0x84:0x86], machine)
+	return writeFile(t, path, string(buf))
 }
 
 func TestInstallOfficialEngine(t *testing.T) {

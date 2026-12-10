@@ -3,6 +3,7 @@ package media
 import (
 	"errors"
 	"structs"
+	"sync"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
@@ -16,10 +17,11 @@ type Layer struct {
 	layer, view, mask, surface objc.ID
 	window                     uintptr
 	frame                      [8]float64
-	cover, hidden, masked      bool
+	fit                        ui.Fit
+	hidden, masked             bool
 	radius                     float32
 	turns                      int
-	gravities                  [2]objc.ID
+	gravities                  [3]objc.ID
 }
 
 type layerRect struct {
@@ -48,10 +50,10 @@ func (l *Live) NewLayer() (*Layer, error) {
 		return nil, err
 	}
 	defer purego.Dlclose(handle)
-	var gravities [2]objc.ID
+	var gravities [3]objc.ID
 	var copyPointer func(*objc.ID, uintptr, uintptr) uintptr
 	purego.RegisterLibFunc(&copyPointer, purego.RTLD_DEFAULT, "memcpy")
-	for i, name := range []string{"AVLayerVideoGravityResizeAspect", "AVLayerVideoGravityResizeAspectFill"} {
+	for i, name := range []string{"AVLayerVideoGravityResizeAspect", "AVLayerVideoGravityResizeAspectFill", "AVLayerVideoGravityResize"} {
 		address, err := purego.Dlsym(handle, name)
 		if err != nil {
 			return nil, err
@@ -100,6 +102,16 @@ func (v *Layer) Place(window uintptr, x, y, w, h float64, cover bool) error {
 
 // PlaceIn clips a full picture to its scroll viewport without changing its aspect ratio.
 func (v *Layer) PlaceIn(window uintptr, picture, clip ui.Rect, cover bool, radius float32, turns int) error {
+	fit := ui.Contain
+	if cover {
+		fit = ui.Cover
+	}
+	return v.PlaceInFit(window, picture, clip, fit, radius, turns)
+}
+
+// PlaceInFit places and clips the layer using the requested video fit mode
+// (Contain, Cover, or FillBox for stretch).
+func (v *Layer) PlaceInFit(window uintptr, picture, clip ui.Rect, fit ui.Fit, radius float32, turns int) error {
 	defer autorelease()()
 	x, y, w, h := float64(picture.X), float64(picture.Y), float64(picture.W), float64(picture.H)
 	mx, my, mw, mh := float64(clip.X-picture.X), float64(clip.Y-picture.Y), float64(clip.W), float64(clip.H)
@@ -130,8 +142,12 @@ func (v *Layer) PlaceIn(window uintptr, picture, clip ui.Rect, cover bool, radiu
 		}
 		// Give video its own view, as native WebKit embedding does. AVPlayerLayer
 		// must not mutate the same backing layer that the Metal UI renderer owns.
+		cls, err := videoHostClass()
+		if err != nil {
+			return err
+		}
 		bounds := objc.Send[layerRect](surface, sel("frame"))
-		host := objc.ID(objc.GetClass("NSView")).Send(sel("alloc")).Send(sel("initWithFrame:"), bounds)
+		host := objc.ID(cls).Send(sel("alloc")).Send(sel("initWithFrame:"), bounds)
 		if host == 0 {
 			return errors.New("media: cannot create native video host")
 		}
@@ -141,6 +157,8 @@ func (v *Layer) PlaceIn(window uintptr, picture, clip ui.Rect, cover bool, radiu
 		v.view.Send(sel("removeFromSuperview"))
 		v.view.Send(sel("release"))
 		v.surface.Send(sel("release"))
+		unregisterLayerView(v.view)
+		registerLayerView(host)
 		v.surface = surface.Send(sel("retain"))
 		v.view = host
 		parent.Send(sel("addSubview:positioned:relativeTo:"), host, int(-1), surface)
@@ -166,7 +184,7 @@ func (v *Layer) PlaceIn(window uintptr, picture, clip ui.Rect, cover bool, radiu
 		v.hidden = false
 	}
 	frame := [8]float64{x, y, w, h, mx, my, mw, mh}
-	if !moved && v.frame == frame && v.cover == cover && v.radius == radius && v.turns == turns {
+	if !moved && v.frame == frame && v.fit == fit && v.radius == radius && v.turns == turns {
 		return nil
 	}
 	transaction := objc.ID(objc.GetClass("CATransaction"))
@@ -195,13 +213,30 @@ func (v *Layer) PlaceIn(window uintptr, picture, clip ui.Rect, cover bool, radiu
 	}
 	v.layer.Send(sel("setCornerRadius:"), float64(radius))
 	gravity := v.gravities[0]
-	if cover {
+	switch fit {
+	case ui.Cover:
 		gravity = v.gravities[1]
+	case ui.FillBox:
+		gravity = v.gravities[2]
 	}
 	v.layer.Send(sel("setVideoGravity:"), gravity)
-	v.frame, v.cover, v.radius, v.turns = frame, cover, radius, turns
+	v.frame, v.fit, v.radius, v.turns = frame, fit, radius, turns
 	return nil
 }
+
+// videoHostClass is the class of the view that holds the picture: an NSView
+// the pointer goes through. The view spans the window above the web views,
+// where only the surface's holes let the pointer reach it. A plain NSView
+// answers hitTest: there, even with its picture hidden, and WebKit then takes
+// its page as covered and drops every mouse move (the click still lands), so
+// Douyin's captcha sees clicks without one move and fails as [5014][502]
+// (#363, #300).
+var videoHostClass = sync.OnceValues(func() (objc.Class, error) {
+	return objc.RegisterClass("MyDouyinVideoHostView", objc.GetClass("NSView"), nil, nil, []objc.MethodDef{{
+		Cmd: sel("hitTest:"),
+		Fn:  func(objc.ID, objc.SEL, layerPoint) objc.ID { return 0 },
+	}})
+})
 
 // dynamicRangeHigh is QuartzCore's CADynamicRangeHigh, or 0 before macOS 14.
 func dynamicRangeHigh() objc.ID {
@@ -217,6 +252,53 @@ func dynamicRangeHigh() objc.ID {
 	return **(**objc.ID)(unsafe.Pointer(&address))
 }
 
+var (
+	layerViewsMu sync.Mutex
+	layerViews   = map[objc.ID]struct{}{}
+)
+
+func registerLayerView(view objc.ID) {
+	if view == 0 {
+		return
+	}
+	layerViewsMu.Lock()
+	layerViews[view] = struct{}{}
+	layerViewsMu.Unlock()
+}
+
+func unregisterLayerView(view objc.ID) {
+	if view == 0 {
+		return
+	}
+	layerViewsMu.Lock()
+	delete(layerViews, view)
+	layerViewsMu.Unlock()
+}
+
+func needsOrderAbovePages(subviews []objc.ID, surface, myView objc.ID, layerViews map[objc.ID]struct{}) bool {
+	if surface == 0 || myView == 0 {
+		return true
+	}
+	surfaceIdx, myIdx, lastPageIdx := -1, -1, -1
+	for i, view := range subviews {
+		if view == surface {
+			surfaceIdx = i
+			break
+		}
+		if view == myView {
+			myIdx = i
+			continue
+		}
+		if _, ok := layerViews[view]; !ok {
+			lastPageIdx = i
+		}
+	}
+	if surfaceIdx < 0 || myIdx < 0 {
+		return true
+	}
+	return myIdx <= lastPageIdx
+}
+
 // Keep video above a lazily-created WebKit view but below the native UI.
 func (v *Layer) orderAbovePages() error {
 	parent := v.surface.Send(sel("superview"))
@@ -224,22 +306,31 @@ func (v *Layer) orderAbovePages() error {
 		return errors.New("media: video host detached")
 	}
 	views := parent.Send(sel("subviews"))
-	var previous objc.ID
-	for i, n := uint(0), objc.Send[uint](views, sel("count")); i < n; i++ {
+	n := objc.Send[uint](views, sel("count"))
+	var scratch [16]objc.ID
+	subviews := scratch[:0]
+	hasSurface := false
+	for i := uint(0); i < n; i++ {
 		view := views.Send(sel("objectAtIndex:"), i)
+		subviews = append(subviews, view)
 		if view == v.surface {
-			if previous == v.view {
-				return nil
-			}
-			if v.view.Send(sel("superview")) != parent {
-				v.view.Send(sel("setFrame:"), objc.Send[layerRect](v.surface, sel("frame")))
-			}
-			parent.Send(sel("addSubview:positioned:relativeTo:"), v.view, int(-1), v.surface)
-			return nil
+			hasSurface = true
 		}
-		previous = view
 	}
-	return errors.New("media: video surface detached")
+	if !hasSurface {
+		return errors.New("media: video surface detached")
+	}
+	layerViewsMu.Lock()
+	reorder := needsOrderAbovePages(subviews, v.surface, v.view, layerViews)
+	layerViewsMu.Unlock()
+	if !reorder {
+		return nil
+	}
+	if v.view.Send(sel("superview")) != parent {
+		v.view.Send(sel("setFrame:"), objc.Send[layerRect](v.surface, sel("frame")))
+	}
+	parent.Send(sel("addSubview:positioned:relativeTo:"), v.view, int(-1), v.surface)
+	return nil
 }
 
 // shortcut: MyGo 0.8.1 has no native-view handle API; fail if its surface class changes.
@@ -295,6 +386,7 @@ func (v *Layer) Close() {
 	if v.layer == 0 {
 		return
 	}
+	unregisterLayerView(v.view)
 	v.layer.Send(sel("setPlayer:"), objc.ID(0))
 	v.layer.Send(sel("removeFromSuperlayer"))
 	v.layer.Send(sel("setMask:"), objc.ID(0))

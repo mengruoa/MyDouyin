@@ -14,14 +14,37 @@ import (
 var trayPNG []byte
 
 // keepInTray decides what closing the main window does: with 关闭窗口时缩到
-// 托盘 on it pauses the video and keeps the app (true); off, or once a quit
-// is under way, the window closes and the app with it.
+// 托盘 on it keeps the app (true), the video paused unless 缩到托盘时继续播放
+// is on; off, or once a quit is under way, the window closes and the app
+// with it.
 func (a *app) keepInTray() bool {
 	if !a.closeToTray || a.quitting {
 		return false
 	}
-	a.pausePlayback()
+	a.pauseForTray()
 	return true
+}
+
+// pauseForTray pauses what plays as the window goes to the tray, unless
+// 缩到托盘时继续播放 keeps it playing, as for music (#362).
+func (a *app) pauseForTray() {
+	if !a.trayKeepsPlaying {
+		a.pausePlayback()
+	}
+	a.syncFollowAway()
+}
+
+// minimizedToTray runs as the main window is minimized: with 最小化窗口时缩
+// 到托盘 on (#362) the window goes on to the tray, as a close does with 关闭
+// 窗口时缩到托盘. 小窗 minimizes the window itself, and 老板键 and a quit
+// hide it their own way. Without a tray the window stays minimized.
+func (a *app) minimizedToTray() {
+	if !a.minimizeToTray || a.pipOn || a.bossHidden || a.quitting || a.inTray {
+		return
+	}
+	if a.hideToTray() {
+		a.pauseForTray()
+	}
 }
 
 // pausePlayback pauses the player showing, if it plays, and returns what
@@ -66,6 +89,13 @@ func (a *app) playToggle() func() {
 		if tp := a.tv.player; tp != nil && !tp.paused && !tp.finished {
 			toggle = a.tvTogglePlay
 		}
+	case a.pluginPlaying():
+		if p := a.activePlugin(); p != nil && p.player != nil && !p.player.paused && !p.player.finished {
+			toggle = a.pluginTogglePlay
+		}
+	}
+	if toggle == nil && a.xmActivelyPlaying() {
+		toggle = a.xmTogglePlay
 	}
 	return toggle
 }
@@ -89,7 +119,8 @@ const blurSettle = 150 * time.Millisecond
 // pauses what plays, with 自动小窗播放 it plays it on in 小窗, where
 // there is one. 小窗 open already, 老板键 and a quit are left alone.
 func (a *app) leftApp() {
-	if a.pipOn || a.bossHidden || a.quitting {
+	// The tray has its own say on what plays (缩到托盘时继续播放).
+	if a.pipOn || a.bossHidden || a.inTray || a.quitting {
 		return
 	}
 	switch a.blurAction {
@@ -98,12 +129,13 @@ func (a *app) leftApp() {
 			a.blurResume = a.pausePlayback()
 		}
 	case blurPip:
-		pip := a.isShortVideo() && a.cur().plays() || a.hgPlaying() // what 小窗 plays
+		pip := a.isShortVideo() && a.cur().plays() || a.hgPlaying() || a.biliPlaying() || a.biliLivePlaying() // what 小窗 plays
 		if pip && a.playToggle() != nil {
 			a.setPip(true)
 			a.blurPip = a.pipOn
 		}
 	}
+	a.syncFollowAway()
 }
 
 // cameBack undoes leftApp as the main window has the keyboard again: what
@@ -120,7 +152,7 @@ func (a *app) cameBack() {
 		a.blurPip = false
 		a.setPip(false)
 	}
-
+	a.syncFollowAway()
 }
 
 func (a *app) pauseOnScreenLock() {
@@ -132,6 +164,7 @@ func (a *app) pauseOnScreenLock() {
 	if sp, ok := a.sidePlayback(); ok && !sp.paused && sp.vp != nil && sp.vp.Playing() {
 		sp.toggle()
 	}
+	a.syncFollowAway()
 	a.syncAwake()
 	a.redraw()
 }
@@ -157,9 +190,10 @@ func (a *app) bossKey() {
 		a.redraw()
 		return
 	}
-	// Set before hiding: without a tray hideToTray shows the window again.
 	a.bossHidden, a.bossResume = true, a.pausePlayback()
-	a.hideToTray()
+	if !a.hideToTray() {
+		a.bossHidden, a.bossResume = false, nil
+	}
 }
 
 // applyBossKey takes 老板键's key system wide, as bound, in place of the
@@ -191,37 +225,111 @@ func (a *app) applyBossKey() {
 }
 
 // hideToTray hides the window, and its Dock icon, behind a tray icon whose
-// click brings them back and whose menu quits.
-func (a *app) hideToTray() {
+// click brings them back and whose menu quits, and reports whether it did:
+// without a tray nothing could bring the window back, which stays. What
+// plays there is followed as in a minimized window.
+func (a *app) hideToTray() bool {
+	if !a.makeTray() {
+		return false
+	}
 	a.setPip(false)
 	a.win.Hide()
 	mygo.App.Dock.Hide()
+	a.inTray = true
+	a.releaseIdleWebViews()
+	a.scheduleHeapTrim()
+	a.syncFollowAway()
+	return true
+}
+
+// makeTray makes the tray icon once, and reports whether there is one.
+func (a *app) makeTray() bool {
 	if a.tray != nil {
-		return
+		return true
 	}
 	tray, err := mygo.NewTray(mygo.TrayOptions{Icon: trayPNG, ToolTip: "MyDouyin"})
 	if err != nil {
 		log.Printf("douyin: tray: %v", err)
-		a.showFromTray() // without a tray nothing could bring the window back
-		return
+		return false
 	}
 	a.tray = tray
 	tray.OnClick(a.showFromTray)
 	tray.OnRightClick(func() {
-		tray.SetMenu(mygo.NewMenu([]*mygo.MenuItem{
-			{Label: tl("打开 MyDouyin"), Click: func(*mygo.MenuItem, *mygo.Window) { a.showFromTray() }},
-			mygo.Separator(),
-			{Label: tl("退出"), Click: func(*mygo.MenuItem, *mygo.Window) { a.quit() }},
-		}))
+		tray.SetMenu(mygo.NewMenu(a.trayMenuItems()))
 		defer tray.SetMenu(nil)
 		tray.PopUpMenu()
 	})
+	return true
 }
 
+func (a *app) trayMenuItems() []*mygo.MenuItem {
+	var items []*mygo.MenuItem
+	if a.xmPlaying() {
+		pl := &a.xm.player
+		title := xmFirstNonEmpty(pl.track.Title, pl.album.Title, tl("喜马拉雅"))
+		subtitle := ""
+		if pl.track.Title != "" {
+			subtitle = xmFirstNonEmpty(pl.album.Title, pl.track.Author)
+		}
+		items = append(items, &mygo.MenuItem{
+			Label:    rawStr(title),
+			Subtitle: rawStr(subtitle),
+			Disabled: true,
+		})
+		playLabel := "播放"
+		if a.xmActivelyPlaying() {
+			playLabel = "暂停"
+		}
+		items = append(items, &mygo.MenuItem{
+			Label: tl(playLabel),
+			Click: func(*mygo.MenuItem, *mygo.Window) {
+				a.xmTogglePlay()
+				a.redraw()
+			},
+		})
+		if pl.canStep(-1) {
+			items = append(items, &mygo.MenuItem{
+				Label: tl("上一集"),
+				Click: func(*mygo.MenuItem, *mygo.Window) {
+					a.xmStepTrack(-1)
+					a.redraw()
+				},
+			})
+		}
+		if pl.canStep(1) {
+			items = append(items, &mygo.MenuItem{
+				Label: tl("下一集"),
+				Click: func(*mygo.MenuItem, *mygo.Window) {
+					a.xmStepTrack(1)
+					a.redraw()
+				},
+			})
+		}
+		items = append(items, &mygo.MenuItem{
+			Label: tl("停止"),
+			Click: func(*mygo.MenuItem, *mygo.Window) {
+				a.xmStopAudio()
+				a.redraw()
+			},
+		}, mygo.Separator())
+	}
+	items = append(items,
+		&mygo.MenuItem{Label: tl("打开 MyDouyin"), Click: func(*mygo.MenuItem, *mygo.Window) { a.showFromTray() }},
+		mygo.Separator(),
+		&mygo.MenuItem{Label: tl("退出"), Click: func(*mygo.MenuItem, *mygo.Window) { a.quit() }},
+	)
+	return items
+}
+
+// showFromTray brings the window back from the tray, restored if it went
+// there minimized.
 func (a *app) showFromTray() {
-	a.bossHidden, a.bossResume = false, nil
+	a.bossHidden, a.bossResume, a.inTray = false, nil, false
 	mygo.App.Dock.Show()
 	a.win.Show()
 	a.win.Restore()
 	a.win.Focus()
+	a.awayMainOff = false
+	a.awayMainMin = a.win != nil && a.win.IsMinimized()
+	a.syncFollowAway()
 }

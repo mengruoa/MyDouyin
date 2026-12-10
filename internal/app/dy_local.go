@@ -550,7 +550,7 @@ func (a *app) localHeader(c *ui.Context) {
 				a.pickLocalFolders()
 			}
 			if len(l.store.Folders) > 0 && ui.Button(c.Key("local-folders"), tl("管理文件夹")).Clicked() {
-				a.openSettings(settingsPlay)
+				a.openModeSettings(modeDouyin)
 			}
 		})
 	})
@@ -685,7 +685,7 @@ func (a *app) localCard(c *ui.Context, p *page, i int, s *slot) ui.Element {
 
 // localCaption is over a local video in place of 抖音's: its name, its
 // folder and how often it played.
-func (a *app) localCaption(c *ui.Context, s *slot, alpha float32, active bool) bool {
+func (a *app) localCaption(c *ui.Context, s *slot, stageH, alpha float32, active bool) bool {
 	if alpha <= 0.01 && !active {
 		return false
 	}
@@ -697,6 +697,7 @@ func (a *app) localCaption(c *ui.Context, s *slot, alpha float32, active bool) b
 	}
 	shadow := ui.RGBA(0, 0, 0, 0.4)
 	st := a.lv.store.Videos[path]
+	hovered := false
 	col.Children(func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, iconFolder).Size(15, 15).TextColor(white)
@@ -712,9 +713,9 @@ func (a *app) localCaption(c *ui.Context, s *slot, alpha float32, active bool) b
 				}
 			})
 		}
-		ui.Text(c, tl(s.v.Desc)).FontSize(14).TextColor(ui.RGBA(255, 255, 255, 0.88)).MaxLines(2).TextShadow(0, 1, 2, shadow).Selectable()
+		a.captionDesc(c, a.cur(), s, s.v.Desc, true, stageH, &hovered)
 	})
-	return col.Hovered()
+	return hovered || col.Hovered()
 }
 
 // localRail is the rail beside a local video: 喜欢, 收藏 and 分类 kept here,
@@ -902,25 +903,6 @@ func (a *app) localDialogs(c *ui.Context) {
 				} else {
 					a.toast = "分类名不能为空，也不能和已有的重复"
 				}
-			}
-		})
-	})
-}
-
-// localSettings is 本地's folders, in 设置 → 播放.
-func (a *app) localSettings(c *ui.Context, group func(string, func()), row func(string, string, func())) {
-	l := &a.lv
-	group("本地视频", func() {
-		for _, dir := range l.store.Folders {
-			row(dir, "", func() {
-				if ui.Button(c.Key("local-remove:"+dir), tl("移除")).Clicked() {
-					a.removeLocalFolder(dir)
-				}
-			})
-		}
-		row("添加文件夹", "抖音左侧栏「本地」里刷这些文件夹（含子文件夹）的视频，优先放播放次数少的", func() {
-			if ui.Button(c.Key("local-settings-add"), tl("选择…")).Disabled(l.picking).Clicked() {
-				a.pickLocalFolders()
 			}
 		})
 	})

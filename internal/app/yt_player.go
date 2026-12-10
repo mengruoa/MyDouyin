@@ -319,6 +319,11 @@ type ytPlayer struct {
 	speedOpen    bool
 	volumeOpen   bool
 	subtitleOpen bool
+	audioOpen    bool
+
+	audioTracks      []yt.AudioTrack
+	wantAudioTrackID string
+	curAudioTrackID  string
 
 	drawerOpen  bool
 	drawerInit  bool
@@ -714,7 +719,7 @@ func (a *app) ytLoadPlayback(yp *ytPlayer, resume time.Duration, rejectedItag in
 	if y == nil || y.svc == nil || yp == nil || yp.video.ID == "" {
 		return
 	}
-	keepPaused := rejectedItag != 0 && yp.pl.vp != nil && yp.paused
+	keepPaused := yp.paused && (yp.pl.vp != nil || yp.loading || rejectedItag != 0)
 	pauseOnOpen := a.pauseOnOpen()
 	yp.releasePlayer()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -735,6 +740,7 @@ func (a *app) ytLoadPlayback(yp *ytPlayer, resume time.Duration, rejectedItag in
 	gen := yp.loadGen
 	videoID := yp.video.ID
 	wantH := yp.wantHeight
+	wantAudio := yp.wantAudioTrackID
 	svc := y.svc
 	allowAV1 := y.cfg.AllowAV1
 	preferH264 := y.cfg.PreferH264 || !allowAV1
@@ -805,6 +811,7 @@ func (a *app) ytLoadPlayback(yp *ytPlayer, resume time.Duration, rejectedItag in
 				yp.video.DurationText = ws.Detail.DurationText
 			}
 			yp.heights = yt.AvailableHeights(ws.Formats, allowAV1)
+			yp.audioTracks = yt.AvailableAudioTracks(ws.Formats)
 			yp.subtitles = ws.Subtitles
 			yp.status = "正在准备原生播放流…"
 			if ws.Detail.CommentsToken != "" {
@@ -856,11 +863,12 @@ func (a *app) ytLoadPlayback(yp *ytPlayer, resume time.Duration, rejectedItag in
 		}
 
 		var (
-			pl      players
-			stream  extStream
-			selH    int
-			selFPS  int
-			selItag int
+			pl         players
+			stream     extStream
+			selH       int
+			selFPS     int
+			selItag    int
+			selAudioID string
 		)
 		if ws.IsLive && ws.HLSManifestURL != "" {
 			opts := media.StreamOptions{
@@ -880,7 +888,7 @@ func (a *app) ytLoadPlayback(yp *ytPlayer, resume time.Duration, rejectedItag in
 						return f.IsVideo && (f.IsHDR || f.Itag == rejectedItag)
 					})
 				}
-				vFmt, aFmt := yt.PickFormats(formats, wantH, preferH264, ytPickAV1(allowAV1, wantH))
+				vFmt, aFmt := yt.PickFormatsWithAudio(formats, wantH, wantAudio, preferH264, ytPickAV1(allowAV1, wantH))
 				if vFmt == nil {
 					if rejectedItag != 0 {
 						err = errors.New("当前显示输出没有兼容的 SDR 视频轨")
@@ -891,6 +899,9 @@ func (a *app) ytLoadPlayback(yp *ytPlayer, resume time.Duration, rejectedItag in
 					selH, selFPS = vFmt.Res(), vFmt.FPS
 					if rejectedItag == 0 {
 						selItag = vFmt.Itag
+					}
+					if aFmt != nil {
+						selAudioID = aFmt.AudioTrackID
 					}
 					if a.prepareYTSABR == nil && !a.ytWeb.isWarm(ws.PlayerJSURL) {
 						go ytPreconnectMedia(ctx, svc, ws.ServerABRURL)
@@ -948,6 +959,7 @@ func (a *app) ytLoadPlayback(yp *ytPlayer, resume time.Duration, rejectedItag in
 			yp.streamItag = selItag
 			yp.curHeight = selH
 			yp.curFPS = selFPS
+			yp.curAudioTrackID = selAudioID
 			yp.errMsg = ""
 			yp.finished = false
 			speed := a.speedOf(modeYouTube)
@@ -1418,6 +1430,11 @@ func (a *app) ytPlayerView(c *ui.Context, y *ytApp, p *ytPage) {
 	}
 	yp.drawerFull.follow(a.theater, &yp.drawerOpen)
 
+	below := a.commentsBelow && yp.drawerOpen // 互动面板位置 下方: the panel under the video (#325)
+	if a.theater && below {
+		a.theaterBelow(c, "yt-theater-below", func() { a.ytStage(c, y, yp) }, func() { a.ytDrawer(c, y, yp, winW-32) })
+		return
+	}
 	if a.theater {
 		ui.Row(c.Key("yt-player-row")).Grow(1).AlignItems(ui.Stretch).Children(func() {
 			a.ytStage(c, y, yp)
@@ -1429,12 +1446,21 @@ func (a *app) ytPlayerView(c *ui.Context, y *ytApp, p *ytPage) {
 	}
 
 	inset := biliPageInset(winW)
-	ui.Row(c.Key("yt-player-row")).Grow(1).MinHeight(0).Padding(6, inset, 16, inset).Gap(18).AlignItems(ui.Stretch).Children(func() {
+	watchMain := func() {
 		ui.Column(c.Key("yt-watch-main")).Grow(1).MinWidth(0).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
 			a.ytWatchHeader(c, yp)
 			a.ytStage(c, y, yp)
 			a.ytWatchFoot(c, yp, winH)
 		})
+	}
+	if below {
+		ui.Column(c.Key("yt-player-below")).Grow(1).MinHeight(0).Padding(6, inset, 16, inset).Children(func() {
+			a.belowSplit(c, "yt-below", 360, watchMain, func() { a.ytDrawer(c, y, yp, winW-2*inset) })
+		})
+		return
+	}
+	ui.Row(c.Key("yt-player-row")).Grow(1).MinHeight(0).Padding(6, inset, 16, inset).Gap(18).AlignItems(ui.Stretch).Children(func() {
+		watchMain()
 		if yp.drawerOpen {
 			a.ytDrawer(c, y, yp, sideW(winW))
 		}
@@ -1461,7 +1487,7 @@ func (a *app) ytStage(c *ui.Context, y *ytApp, yp *ytPlayer) {
 		overBar := over && bounds.H > 0 && (py >= bounds.H-72 || a.overVideoRotation(px, py, bounds, rotationVODBottom))
 		overOverlay := over && !a.clear && yp.hud.overlayHovered
 		pinned := yp.paused || yp.dragging || yp.loading || yp.errMsg != "" ||
-			yp.qualityOpen || yp.speedOpen || yp.volumeOpen || yp.subtitleOpen || overBar || overOverlay
+			yp.qualityOpen || yp.speedOpen || yp.volumeOpen || yp.subtitleOpen || yp.audioOpen || overBar || overOverlay
 		wantControls, hideIn := yp.hud.want(yp.stageKey(), now, px, py, over, pinned)
 		yp.hud.visible = wantControls // what a tap toggles (touch.go)
 		if hideIn > 0 {
@@ -1582,9 +1608,10 @@ func (a *app) ytStage(c *ui.Context, y *ytApp, yp *ytPlayer) {
 			ui.Box(c.Key("yt-theater-drag")).Absolute().Top(0).Left(0).Right(0).Height(theaterDragH).DragWindow()
 		}
 
-		// Bottom playback HUD + Popovers.
-		if alpha > 0.01 && !a.clear {
-			if a.theater {
+		// Bottom playback HUD + Popovers. 清屏 hides the title, not the bar the
+		// pointer brings back, as in the other players (#318).
+		if alpha > 0.01 {
+			if a.theater && !a.clear {
 				padL, padR := a.windowButtonsInset(c, 12)
 				top := ui.Row(c.Key("yt-theater-top")).Absolute().Top(12).Left(padL).Right(padR).Gap(8).AlignItems(ui.Center).
 					Opacity(alpha).ZIndex(16)
@@ -1601,6 +1628,7 @@ func (a *app) ytStage(c *ui.Context, y *ytApp, yp *ytPlayer) {
 			a.ytControlsBar(c, yp, at, dur, alpha)
 		}
 		yp.hud.overlayHovered = a.ytStagePopovers(c, yp)
+		a.boostBadge(c)
 		a.stageIndicator(c)
 	})
 }
@@ -1694,14 +1722,22 @@ func (a *app) ytControlsBar(c *ui.Context, yp *ytPlayer, at, dur time.Duration, 
 			}
 			if ytHudPill(c, "yt-sub-btn", subLbl, subActive) {
 				yp.subtitleOpen = !yp.subtitleOpen
-				yp.qualityOpen, yp.speedOpen, yp.volumeOpen = false, false, false
+				yp.audioOpen, yp.qualityOpen, yp.speedOpen, yp.volumeOpen = false, false, false, false
+			}
+
+			// Audio track button (shown for multi-language non-live videos).
+			if !yp.isLive() && len(yp.audioTracks) >= 2 {
+				if ytHudPill(c, "yt-aud-btn", "音轨", yp.audioOpen) {
+					yp.audioOpen = !yp.audioOpen
+					yp.subtitleOpen, yp.qualityOpen, yp.speedOpen, yp.volumeOpen = false, false, false, false
+				}
 			}
 
 			// Quality button.
 			qLbl := yt.QualityLabel(yp.curHeight, yp.curFPS)
 			if ytHudPill(c, "yt-q-btn", qLbl, yp.qualityOpen) {
 				yp.qualityOpen = !yp.qualityOpen
-				yp.speedOpen, yp.volumeOpen, yp.subtitleOpen = false, false, false
+				yp.audioOpen, yp.speedOpen, yp.volumeOpen, yp.subtitleOpen = false, false, false, false
 			}
 
 			// Speed button.
@@ -1712,14 +1748,14 @@ func (a *app) ytControlsBar(c *ui.Context, yp *ytPlayer, at, dur time.Duration, 
 			}
 			if ytHudPill(c, "yt-sp-btn", sLbl, yp.speedOpen) {
 				yp.speedOpen = !yp.speedOpen
-				yp.qualityOpen, yp.volumeOpen, yp.subtitleOpen = false, false, false
+				yp.audioOpen, yp.qualityOpen, yp.volumeOpen, yp.subtitleOpen = false, false, false, false
 			}
 
 			// Volume button.
 			volIcon := onOff(a.muted || a.volume <= 0.01, iconMuted, iconVolume)
 			if iconButton(c.Key("yt-vol-btn"), volIcon, 17, white, "音量").Clicked() {
 				yp.volumeOpen = !yp.volumeOpen
-				yp.qualityOpen, yp.speedOpen, yp.subtitleOpen = false, false, false
+				yp.audioOpen, yp.qualityOpen, yp.speedOpen, yp.subtitleOpen = false, false, false, false
 			}
 
 			// Theater / Fullscreen buttons.
@@ -1895,6 +1931,36 @@ func (a *app) ytStagePopovers(c *ui.Context, yp *ytPlayer) bool {
 			a.subtitleSizeRow(c, "ytsub-size")
 		})
 	}
+	if yp.audioOpen {
+		pop := ui.Column(c.Key("yt-aud-pop")).Absolute().Right(145).Bottom(62).Width(220).Padding(6).Gap(3).Radius(10).
+			Background(ui.RGBA(20, 22, 28, 0.94)).Border(1, ui.RGBA(255, 255, 255, 0.12)).ZIndex(24)
+		if pop.Hovered() {
+			hovered = true
+		}
+		activeID := yp.wantAudioTrackID
+		if activeID == "" {
+			activeID = yp.curAudioTrackID
+		}
+		pop.Children(func() {
+			for _, tr := range yp.audioTracks {
+				on := tr.ID != "" && tr.ID == activeID
+				lbl := ytAudioTrackLabel(tr)
+				btn := ui.ButtonBase(c.Key("ytaud:" + tr.ID)).Height(28).PaddingX(10).Radius(6).
+					Justify(ui.Start).AlignItems(ui.Center).FocusRing(false).Label(tl(lbl))
+				if on {
+					btn.Background(pal.accent.Alpha(0.25))
+				} else if btn.Hovered() {
+					btn.Background(ui.RGBA(255, 255, 255, 0.10))
+				}
+				btn.Children(func() {
+					ui.Text(c, tl(lbl)).FontSize(12.5).FontWeight(onOff(on, 600, 400)).TextColor(onOff(on, pal.accent, white)).SingleLine()
+				})
+				if btn.Clicked() {
+					a.ytSetAudioTrack(tr.ID)
+				}
+			}
+		})
+	}
 	if yp.volumeOpen {
 		pop := ui.Column(c.Key("yt-vol-pop")).Absolute().Right(52).Bottom(62).Width(144).Padding(10).Gap(8).Radius(10).
 			Background(ui.RGBA(20, 22, 28, 0.94)).Border(1, ui.RGBA(255, 255, 255, 0.12)).ZIndex(24)
@@ -2006,7 +2072,8 @@ func (a *app) ytWatchHeader(c *ui.Context, yp *ytPlayer) {
 // what the video is about, then what to do with it. A long description,
 // opened, scrolls in the room watchFootMaxHeight leaves.
 func (a *app) ytWatchFoot(c *ui.Context, yp *ytPlayer, winH float32) {
-	ui.Scroll(c.Key("yt-below-stage:"+yp.video.ID)).MaxHeight(watchFootMaxHeight(winH, yp.descOpen)).Shrink(0).FillWidth().
+	shrink := onOff[float32](a.commentsBelow && yp.drawerOpen, 1, 0) // over the panel, it gives the video room and scrolls (#325)
+	ui.Scroll(c.Key("yt-below-stage:"+yp.video.ID)).MaxHeight(watchFootMaxHeight(winH, yp.descOpen)).Shrink(shrink).MinHeight(0).FillWidth().
 		AlignItems(ui.Stretch).Padding(16, 2, 0, 2).Gap(14).TrackScroll(&yp.belowScroll).Children(func() {
 		if desc := strings.TrimSpace(yp.detail.FullDescription); desc != "" {
 			watchDesc(c, "yt-desc", &yp.descOpen, &yp.belowScroll, func(lines int) ui.Element { return a.descRuns(c, desc, lines) }, nil)
@@ -2051,7 +2118,7 @@ func (a *app) ytActionPill(c *ui.Context, key, label string, active bool) bool {
 // ytDrawer is the side panel as B 站's (biliDrawer): the channel, then the
 // chapters, comments and related videos under tabs, apart by hairlines.
 func (a *app) ytDrawer(c *ui.Context, y *ytApp, yp *ytPlayer, width float32) {
-	ui.Column(c.Key("yt-drawer")).Width(width).MinHeight(0).Radius(12).Clip().
+	a.panelWidth(ui.Column(c.Key("yt-drawer")), width).MinHeight(0).Radius(12).Clip().
 		Background(pal.raised).Border(1, pal.cardBorder).Children(func() {
 		ui.Row(c.Key("yt-drawer-head")).Padding(12, 12, 12, 16).Gap(10).AlignItems(ui.Center).Children(func() {
 			name := ytFirstNonEmpty(yp.detail.Author, yp.video.Author, "YouTube 频道")
@@ -2333,6 +2400,35 @@ func (a *app) ytSetQuality(h int) {
 	yp := a.yt.player
 	yp.wantHeight = h
 	a.ytLoadWatchAndPlay(yp, yp.at())
+}
+
+// ytSetAudioTrack switches the active video's audio track and reloads playback
+// at the current position, preserving pause state.
+func (a *app) ytSetAudioTrack(trackID string) {
+	if a.yt == nil || a.yt.player == nil {
+		return
+	}
+	yp := a.yt.player
+	yp.audioOpen = false
+	if yp.wantAudioTrackID == trackID || (yp.wantAudioTrackID == "" && yp.curAudioTrackID == trackID) {
+		return
+	}
+	yp.wantAudioTrackID = trackID
+	a.ytLoadWatchAndPlay(yp, yp.at())
+}
+
+func ytAudioTrackLabel(tr yt.AudioTrack) string {
+	if tr.IsOriginal && !ytAudioHasOriginalLabel(tr.Name) {
+		return fmt.Sprintf("%s (原声)", tr.Name)
+	}
+	return tr.Name
+}
+
+func ytAudioHasOriginalLabel(name string) bool {
+	low := strings.ToLower(name)
+	return strings.Contains(low, "original") ||
+		strings.Contains(name, "原声") ||
+		strings.Contains(name, "原始")
 }
 
 // ytPickAV1 is whether a video picks among AV1 formats too: on Windows only

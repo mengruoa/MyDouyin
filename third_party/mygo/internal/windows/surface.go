@@ -732,6 +732,20 @@ func (s *surface) hideCaret() {
 	procSetTimer.Call(s.hwnd, timerCaret, uintptr(caretHold/time.Millisecond), 0)
 }
 
+// dropCaret takes the thread's caret away for good, once caretHold passed
+// since the text field's focus went (hideCaret).
+func (s *surface) dropCaret() {
+	procKillTimer.Call(s.hwnd, timerCaret)
+	if !s.caretShown {
+		return
+	}
+	procDestroyCaret.Call()
+	s.caretShown, s.caretAt = false, point{}
+	if caretLog {
+		log.Printf("mygo: caret dropped")
+	}
+}
+
 // placeIME puts the input method's composition and candidate windows at
 // the caret.
 func (s *surface) placeIME() {
@@ -869,8 +883,7 @@ func (s *surface) message(hwnd uintptr, m uint32, wp, lp uintptr) (uintptr, bool
 			return 0, true
 		}
 		if wp == timerCaret {
-			procKillTimer.Call(hwnd, timerCaret)
-			s.hideCaret()
+			s.dropCaret()
 			return 0, true
 		}
 		if wp == timerWebView {
