@@ -734,6 +734,8 @@ var enText = map[string]string{
 	"加载更多评论":     "Load more comments",
 	"已经到底了":      "You've reached the end",
 	"已经是第一个了":    "This is the first one",
+	"已经是合集第一个了":  "This is the collection's first",
+	"已经是合集最后一个了": "This is the collection's last",
 	"需要先完成验证":    "Finish the verification first",
 	"加载失败，稍后再试": "Loading failed, try again later",
 	"%s分":        "%s pts",

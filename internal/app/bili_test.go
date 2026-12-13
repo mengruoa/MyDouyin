@@ -2483,6 +2483,9 @@ func TestBiliUGCSeasonAutoNextAndStep(t *testing.T) {
 		if a.bili.player.video.BVID != "BV1pS4y1H7e9" {
 			t.Fatalf("step -1 at first episode switched to %s", a.bili.player.video.BVID)
 		}
+		if got := a.indicator.label; got != "已经是合集第一个了" {
+			t.Fatalf("a step above the 合集's first says %q, want 已经是合集第一个了", got)
+		}
 
 		// Clicking 下一集 advances to episode 2.
 		if err := tt.Click("下一集"); err != nil {
@@ -2496,6 +2499,9 @@ func TestBiliUGCSeasonAutoNextAndStep(t *testing.T) {
 		a.biliStepPart(1)
 		if a.bili.player.video.BVID != "BV1mo4y1y7x4" {
 			t.Fatalf("step +1 at last episode switched to %s", a.bili.player.video.BVID)
+		}
+		if got := a.indicator.label; got != "已经是合集最后一个了" {
+			t.Fatalf("a step past the 合集's last says %q, want 已经是合集最后一个了", got)
 		}
 
 		// Stepping backward via ↑ shortcut returns to episode 1 (verifies W/S/↑/↓ wiring).
@@ -2522,6 +2528,13 @@ func TestBiliUGCSeasonAutoNextAndStep(t *testing.T) {
 		tt.Frame()
 		if _, ok := tt.Access("下一集"); ok {
 			t.Fatal("single-episode season unexpectedly rendered 下一集 button")
+		}
+		// And a video that is in no 合集 says nothing about one.
+		a.indicator = indicator{}
+		a.biliStepPart(-1)
+		a.biliStepPart(1)
+		if got := a.indicator.label; got != "" {
+			t.Fatalf("a step in no 合集 says %q, want nothing", got)
 		}
 	})
 

@@ -963,7 +963,9 @@ func (a *app) biliStepPart(delta int) {
 		next := bp.pgcEpIdx + delta
 		if next >= 0 && next < len(bp.pgc.Episodes) {
 			a.biliPlayPGCEpisode(next)
+			return
 		}
+		a.biliStepEnd(bp, delta) // a 番剧's episodes end here
 		return
 	}
 	if len(bp.detail.Pages) > 1 {
@@ -972,17 +974,75 @@ func (a *app) biliStepPart(delta int) {
 			a.biliPlayPart(next)
 			return
 		}
+		a.biliStepAfterPages(bp, delta)
+		return
 	}
 	if bp.hasPlaylist() {
-		a.biliStepPlaylist(delta)
+		if !a.biliStepPlaylist(delta) {
+			a.biliStepEnd(bp, delta)
+		}
 		return
 	}
 	if idx := bp.seasonEpIndex(); idx >= 0 {
 		next := idx + delta
 		if next >= 0 && next < len(bp.detail.Season.Episodes) {
 			a.biliPlaySeasonEpisode(bp.detail.Season.Episodes[next])
+			return
+		}
+		a.biliStepEnd(bp, delta)
+	}
+}
+
+// biliStepAfterPages goes on past a video's first or last page, where its
+// 播放列表 or its season goes on, and says so where neither does.
+func (a *app) biliStepAfterPages(bp *biliPlayer, delta int) {
+	if bp.hasPlaylist() {
+		if !a.biliStepPlaylist(delta) {
+			a.biliStepEnd(bp, delta)
+		}
+		return
+	}
+	if idx := bp.seasonEpIndex(); idx >= 0 {
+		next := idx + delta
+		if next >= 0 && next < len(bp.detail.Season.Episodes) {
+			a.biliPlaySeasonEpisode(bp.detail.Season.Episodes[next])
+			return
 		}
 	}
+	a.biliStepEnd(bp, delta)
+}
+
+// biliStepEnd says a step had nowhere to go in a 合集, at its first or its
+// last: a swipe there would otherwise do nothing at all, as a stuck player
+// does. A video that is in no 合集 says nothing, its swipe having nothing to
+// say about a collection it is not in.
+func (a *app) biliStepEnd(bp *biliPlayer, delta int) {
+	if !biliInCollection(bp) {
+		return
+	}
+	if delta < 0 {
+		a.indicate("已经是合集第一个了", "")
+		return
+	}
+	a.indicate("已经是合集最后一个了", "")
+}
+
+// biliInCollection reports whether bp plays as one of a 合集, which the shell
+// lists as Douyin lists one: a season's episodes, a video's pages, or a
+// 播放列表's videos.
+func biliInCollection(bp *biliPlayer) bool {
+	if bp == nil {
+		return false
+	}
+	switch {
+	case bp.pgc != nil && len(bp.pgc.Episodes) > 1:
+		return true
+	case len(bp.detail.Pages) > 1:
+		return true
+	case bp.hasPlaylist():
+		return true
+	}
+	return bp.seasonEpIndex() >= 0
 }
 
 func (a *app) biliLoadStream(bp *biliPlayer, cid int64, resume time.Duration) {
