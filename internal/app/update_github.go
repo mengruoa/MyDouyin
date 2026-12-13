@@ -54,14 +54,38 @@ func updateClient() *http.Client {
 // githubUpdateCheck asks this build's repository for a version newer than the
 // one running, and returns it with what installing it does.
 func (a *app) githubUpdateCheck(ctx context.Context) (*release, error) {
+	return githubUpdateCheckAt(ctx, appVersion())
+}
+
+// githubUpdateCheckAt is githubUpdateCheck for a build whose version is
+// current, which a test names.
+func githubUpdateCheckAt(ctx context.Context, current string) (*release, error) {
 	if updateRepo == "" {
 		return nil, errors.New("没有配置更新仓库")
 	}
-	rels, err := fetchReleases(ctx)
-	if err != nil {
-		return nil, err
+	current = strings.TrimPrefix(current, "v")
+	rels, apiErr := fetchReleases(ctx)
+	if apiErr != nil {
+		// The API's quota is shared by the address, and a release is a
+		// redirect there too: the latest tag, and the asset it names by the
+		// name every build of it has.
+		tag, err := latestReleaseTag(ctx)
+		if err != nil {
+			return nil, apiErr
+		}
+		if !updateVerNewer(tag, current) {
+			return nil, nil
+		}
+		version := strings.TrimPrefix(tag, "v")
+		name := fmt.Sprintf("mydouyin-setup-%s-amd64.exe", version)
+		url := fmt.Sprintf("https://github.com/%s/releases/download/%s/%s", updateRepo, tag, name)
+		return &release{
+			Version: version,
+			install: func(ctx context.Context, progress func(done, total int64)) error {
+				return runUpdateInstaller(ctx, url, name, 0, progress)
+			},
+		}, nil
 	}
-	current := strings.TrimPrefix(appVersion(), "v")
 	var best *ghRelease
 	for i := range rels {
 		r := &rels[i]
@@ -90,6 +114,36 @@ func (a *app) githubUpdateCheck(ctx context.Context) (*release, error) {
 			return runUpdateInstaller(ctx, url, name, size, progress)
 		},
 	}, nil
+}
+
+// latestReleaseTag is the tag of the repository's latest release, from the
+// redirect GitHub answers without the API's quota.
+func latestReleaseTag(ctx context.Context) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://github.com/"+updateRepo+"/releases/latest", nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("User-Agent", "MyDouyin")
+	client := updateClient()
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	loc := resp.Header.Get("Location")
+	if loc == "" {
+		return "", fmt.Errorf("没有找到最新版本（%s）", resp.Status)
+	}
+	// https://github.com/<repo>/releases/tag/v0.4.0
+	tag := strings.TrimSpace(loc)
+	if i := strings.LastIndex(tag, "/"); i >= 0 {
+		tag = tag[i+1:]
+	}
+	if tag == "" {
+		return "", errors.New("没有找到最新版本")
+	}
+	return tag, nil
 }
 
 // fetchReleases lists the repository's releases.
