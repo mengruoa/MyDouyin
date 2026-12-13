@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -46,6 +47,7 @@ type shellState struct {
 	slideFrom, slideTo string
 	slideAt            time.Time
 	slideDir           int
+	slideSeq           int // which slide, keying its animation
 	// sideH is the stage's height, which the column and its slider sit in.
 	sideH float32
 	// locked says the player takes no finger but the lock's own.
@@ -473,30 +475,36 @@ func (a *app) shellSlide(c *ui.Context, d shellData, w, h float32) {
 	if a.shell.slideAt.IsZero() || d.CoverGet == nil || h <= 0 {
 		return
 	}
-	const slideTime = 320 * time.Millisecond
-	t := float32(min(c.Now().Sub(a.shell.slideAt), slideTime)) / float32(slideTime)
+	const slideDur = 320 * time.Millisecond
+	key := "shell-slide-" + strconv.Itoa(a.shell.slideSeq)
+	box := ui.Box(c.Key(key)).Absolute().Top(0).Left(0).Right(0).Bottom(0).Clip().PassThrough()
+	// As Douyin's slide: the engine turns the cover, a frame at a time.
+	if started := ui.Local(box, "started", func() bool { return false }); !*started {
+		box.Jump("t", 0)
+		*started = true
+	}
+	t := box.AnimateTo("t", 1, ui.Animation{Duration: slideDur, Ease: func(x float32) float32 { return 1 - (1-x)*(1-x)*(1-x) }})
 	if t >= 1 {
 		a.shell.slideAt = time.Time{}
 		return
 	}
-	c.After(16 * time.Millisecond)
-	ease := 1 - (1-t)*(1-t)*(1-t)
 	off := h * float32(onOff(a.shell.slideDir < 0, -1, 1))
-	box := ui.Box(c.Key("shell-slide")).Absolute().Top(0).Left(0).Right(0).Bottom(0).Clip().PassThrough()
-	box.Children(func() {
+	// Black behind the covers, as Douyin's slide is: between them the picture
+	// must not show through, or the step would look like a broken frame.
+	box.Background(ui.RGB(0, 0, 0)).Children(func() {
 		for _, it := range []struct {
 			url string
 			y   float32
 		}{
-			{a.shell.slideFrom, -off * ease},
-			{a.shell.slideTo, off * (1 - ease)},
+			{a.shell.slideFrom, -off * t},
+			{a.shell.slideTo, off * (1 - t)},
 		} {
+			row := ui.Box(c).Absolute().Left(0).Right(0).Top(it.y).Height(h).PassThrough()
 			if it.url == "" {
 				continue
 			}
-			row := ui.Box(c).Absolute().Left(0).Right(0).Top(it.y).Height(h).PassThrough()
 			if bmp := d.CoverGet(it.url); bmp != nil {
-				row.Children(func() { ui.Image(c, bmp).Fill().Fit(ui.Cover) })
+				row.Children(func() { ui.Image(c, bmp).Fill().Fit(ui.Contain) })
 			}
 		}
 	})

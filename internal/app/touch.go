@@ -549,7 +549,9 @@ func (a *app) biliTouchPlayer(bp *biliPlayer, picture ui.Element) touchPlayer {
 			}
 		},
 		step: func(d int) {
-			a.biliBeginSlide(bp, "", d) // the cover it goes to shows once it is known
+			if cover, ok := a.biliStepTarget(d); ok {
+				a.biliBeginSlide(bp, cover, d)
+			}
 			a.biliStepPart(d)
 		},
 		toggle: a.biliTogglePlay,

@@ -186,6 +186,9 @@ func (a *app) biliShell(bp *biliPlayer) shellData {
 		d.Current = bp.pgcEpIdx
 		pgc := bp.pgc
 		d.OnEpisode = func(i int) {
+			if i == bp.pgcEpIdx { // the one playing: nothing steps
+				return
+			}
 			next := ""
 			if i >= 0 && i < len(pgc.Episodes) {
 				next = pgc.Episodes[i].Cover
@@ -204,6 +207,9 @@ func (a *app) biliShell(bp *biliPlayer) shellData {
 		}
 		d.Current = bp.partIdx
 		d.OnEpisode = func(i int) {
+			if i == bp.partIdx { // the one playing: nothing steps
+				return
+			}
 			a.biliBeginSlide(bp, bp.video.Cover, onOff(i >= bp.partIdx, 1, -1))
 			a.biliPlayPart(i)
 		}
@@ -444,12 +450,55 @@ func (a *app) biliShellFits(bp *biliPlayer) bool {
 
 // biliBeginSlide sets the covers that slide as bp steps to another video of its
 // 合集, as Douyin's step does: from its cover, to next's where it is known.
+// Nothing slides where the step shows the same cover, as a video's pages do.
 func (a *app) biliBeginSlide(bp *biliPlayer, next string, dir int) {
 	if bp == nil {
 		return
 	}
-	a.shell.slideFrom, a.shell.slideTo = bp.video.Cover, next
+	from := bp.video.Cover
+	if next == "" || from == next {
+		return
+	}
+	a.shell.slideFrom, a.shell.slideTo = from, next
 	a.shell.slideDir, a.shell.slideAt = onOff(dir < 0, -1, 1), time.Now()
+	a.shell.slideSeq++
+}
+
+// biliStepTarget is what biliStepPart would step to, and its cover: false where
+// it steps nowhere — the first or last of a collection — which must not animate.
+func (a *app) biliStepTarget(delta int) (string, bool) {
+	if a.bili == nil || a.bili.player == nil || delta == 0 {
+		return "", false
+	}
+	bp := a.bili.player
+	if bp.pgc != nil && len(bp.pgc.Episodes) > 1 {
+		next := bp.pgcEpIdx + delta
+		if next >= 0 && next < len(bp.pgc.Episodes) {
+			return bp.pgc.Episodes[next].Cover, true
+		}
+		return "", false
+	}
+	if len(bp.detail.Pages) > 1 {
+		next := bp.partIdx + delta
+		if next >= 0 && next < len(bp.detail.Pages) {
+			return bp.video.Cover, true // a video's pages share its cover
+		}
+		return "", false
+	}
+	if pl := bp.playlist; pl != nil {
+		next := pl.pos + delta
+		if next >= 0 && next < len(pl.queue) && pl.queue[next] >= 0 && pl.queue[next] < len(pl.items) {
+			return pl.items[pl.queue[next]].Cover, true
+		}
+		return "", false
+	}
+	if idx := bp.seasonEpIndex(); idx >= 0 {
+		next := idx + delta
+		if next >= 0 && next < len(bp.detail.Season.Episodes) {
+			return bp.detail.Season.Episodes[next].Cover, true
+		}
+	}
+	return "", false
 }
 
 // biliPublished is when a B站 video was posted, as Douyin writes a date.
