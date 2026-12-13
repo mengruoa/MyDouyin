@@ -1265,6 +1265,8 @@ var enText = map[string]string{
 	"这个版本没有 Windows 安装包": "This version has no Windows installer",
 	"GitHub 返回 %s":  "GitHub returned %s",
 	"下载返回 %s":      "The download returned %s",
+	"没有找到最新版本（%s）": "No latest release found (%s)",
+	"没有找到最新版本":     "No latest release found",
 	"触屏播放器外壳": "Touch player shell",
 	"用抖音那套播放器画其他模式：简介、右侧栏、只有弹幕/画质/字幕/章节/倍速/稍后再看/音量/全屏的控制栏（实验）": "Draw every mode with Douyin's player: the caption, the side rail, and a bar of only danmaku, quality, subtitles, chapters, speed, watch later, volume and full screen (experimental)",
 	"触屏播放器外壳开关": "Touch player shell toggle",
