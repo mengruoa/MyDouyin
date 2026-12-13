@@ -53,23 +53,24 @@ func shellSliderName(s shellSlider) string {
 	return "无"
 }
 
-// touchModeName names what the fingers were doing, for the recording.
+// touchModeName names what the fingers were doing, for the recording: its
+// lines are read with the code beside them, so they say it in English.
 func touchModeName(m touchMode) string {
 	switch m {
 	case touchIdle:
-		return "无"
+		return "idle"
 	case touchTap:
-		return "点"
+		return "tap"
 	case touchSeek:
-		return "左右调进度"
+		return "seek"
 	case touchStep:
-		return "上下换视频"
+		return "step"
 	case touchPinch:
-		return "双指缩放"
+		return "pinch"
 	case touchBoost:
-		return "长按倍速"
+		return "boost"
 	case touchPhoto:
-		return "左右翻图"
+		return "photo"
 	}
 	return "?"
 }
@@ -78,15 +79,15 @@ func touchModeName(m touchMode) string {
 func touchPhaseName(p ui.TouchPhase) string {
 	switch p {
 	case ui.TouchBegan:
-		return "落"
+		return "down"
 	case ui.TouchMoved:
-		return "移"
+		return "move"
 	case ui.TouchStationary:
-		return "停"
+		return "still"
 	case ui.TouchEnded:
-		return "起"
+		return "up"
 	case ui.TouchCanceled:
-		return "取消"
+		return "cancel"
 	}
 	return "?"
 }

@@ -72,10 +72,12 @@ const (
 	shellSliderVolume
 )
 
-// closePanels hides every popover of the shell but the one at keep.
+// closePanels hides every popover of the shell, the sliders beside the column
+// with them: a tap away from them puts them all away, as it does a menu.
 func (s *shellState) closePanels() {
 	s.quality, s.subtitle, s.chapters, s.speed, s.episodes, s.more, s.volume =
 		false, false, false, false, false, false, false
+	s.slider = shellSliderNone
 }
 
 // shellChapterIcon marks the chapters of a video: the marks Douyin puts on the
@@ -99,6 +101,9 @@ var (
 // the lock a finger locked with is where the same finger lets it go.
 func (a *app) shellSide(c *ui.Context, d shellData, h, alpha float32, active bool) bool {
 	if alpha <= 0.01 && !active {
+		// The bar went on its own, and the slider goes with it: it comes back
+		// open otherwise, on a bar a later tap brings back (shell.go).
+		a.shell.slider = shellSliderNone
 		return false
 	}
 	a.shell.sideH = h
@@ -139,11 +144,11 @@ func (a *app) shellSide(c *ui.Context, d shellData, h, alpha float32, active boo
 	}
 	switch a.shell.slider {
 	case shellSliderBrightness:
-		a.shellSliderPanel(c, slots[0], "shell-brightness-slider", a.brightnessLevel(), func(v float64) {
+		a.shellSliderPanel(c, slots[0], "shell-brightness-slider", alpha, a.brightnessLevel(), func(v float64) {
 			a.brightness = v
 		})
 	case shellSliderVolume:
-		a.shellSliderPanel(c, slots[1], "shell-volume-side-slider", d.Volume, func(v float64) {
+		a.shellSliderPanel(c, slots[1], "shell-volume-side-slider", alpha, d.Volume, func(v float64) {
 			if d.OnVolume != nil {
 				d.OnVolume(v)
 			}
@@ -213,7 +218,7 @@ func (a *app) toggleSlider(s shellSlider, value float64) {
 
 // shellSliderPanel is the vertical slider beside the column, at slot: a finger
 // drags it up for more and down for less, as a phone's does (shell.go).
-func (a *app) shellSliderPanel(c *ui.Context, slot shellSideSlot, key string, value float64, set func(v float64)) {
+func (a *app) shellSliderPanel(c *ui.Context, slot shellSideSlot, key string, alpha float32, value float64, set func(v float64)) {
 	const w, hgt = float32(40), float32(168)
 	frac := a.shell.sliderAt
 	if !a.shell.sliderDragging {
@@ -223,7 +228,7 @@ func (a *app) shellSliderPanel(c *ui.Context, slot shellSideSlot, key string, va
 	top := min(max(slot.top+slot.h/2-hgt/2, 8), max(8, a.shell.sideH-hgt-8))
 	box := ui.Box(c.Key(key)).Absolute().Left(left).Top(top).Width(w).Height(hgt).
 		Radius(w / 2).Background(ui.RGBA(0, 0, 0, 0.55)).Border(1, ui.RGBA(255, 255, 255, 0.16)).
-		Label(tl("上下拖动")).Cursor(ui.CursorPointer)
+		Label(tl("上下拖动")).Cursor(ui.CursorPointer).Opacity(alpha)
 	// The fingers that landed on the slider itself, and the mouse while it
 	// presses it: a finger that began elsewhere, a swipe across the picture
 	// that passes over the slider, is not the slider's (Touches).
@@ -246,13 +251,13 @@ func (a *app) shellSliderPanel(c *ui.Context, slot shellSideSlot, key string, va
 		case ui.TouchBegan, ui.TouchMoved, ui.TouchStationary:
 			touchLogf("%s: 手指 %d %s 落点=(%.0f,%.0f) 现在=(%.0f,%.0f) 框=%.0f×%.0f",
 				key, f.ID, touchPhaseName(f.Phase), f.StartX, f.StartY, f.X, f.Y, w, hgt)
-			sliderAt(f.Y, fmt.Sprintf("手指 %d", f.ID))
+			sliderAt(f.Y, fmt.Sprintf("finger %d", f.ID))
 		}
 	}
 	if box.Pressed() {
 		_, y, _ := box.PointerPosition()
 		touchLogf("%s: 鼠标按着 y=%.0f", key, y)
-		sliderAt(y, "鼠标")
+		sliderAt(y, "mouse")
 	} else if a.shell.sliderDragging && c.Now().Sub(a.shell.sliderAt0) > 160*time.Millisecond {
 		a.shell.sliderDragging = false
 	}
@@ -917,12 +922,12 @@ func (a *app) shellProgress(c *ui.Context, d shellData) {
 		case ui.TouchBegan, ui.TouchMoved, ui.TouchStationary:
 			touchLogf("进度条: 手指 %d %s 落点=(%.0f,%.0f) 现在=(%.0f,%.0f) 框=%.0f",
 				f.ID, touchPhaseName(f.Phase), f.StartX, f.StartY, f.X, f.Y, a.shell.trackW)
-			lineAt(f.X, fmt.Sprintf("手指 %d", f.ID))
+			lineAt(f.X, fmt.Sprintf("finger %d", f.ID))
 		}
 	}
 	if bar.Pressed() && a.shell.trackW > 0 {
 		x, _, _ := bar.PointerPosition()
-		lineAt(x, "鼠标")
+		lineAt(x, "mouse")
 	} else if a.shell.drag && c.Now().Sub(a.shell.dragAt0) > 160*time.Millisecond {
 		// The hand is away: the video goes where it left the line.
 		a.shell.drag = false

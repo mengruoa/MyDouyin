@@ -119,7 +119,7 @@ func notShown(n ast.Node, lit ast.Expr) bool {
 			return name != "New"
 		}
 		switch name {
-		case "Printf", "Println", "Fprintf", "Fprintln", "logf", "Key", "Format":
+		case "Printf", "Println", "Fprintf", "Fprintln", "logf", "touchLogf", "Key", "Format":
 			return true
 		}
 	case *ast.BinaryExpr:

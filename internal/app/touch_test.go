@@ -62,6 +62,69 @@ func TestTouchOneFingerSwipeVideos(t *testing.T) {
 	}
 }
 
+// A swipe past the feed's end says so, and one above its first video says
+// that, rather than doing nothing at all.
+func TestTouchSwipePastTheFeedSaysSo(t *testing.T) {
+	a, p, tt, x, y := touchTester(t, 1)
+	a.playerShell = true
+	tt.Frame()
+	swipe := func(dy float32) {
+		tt.TouchDown(1, x, y)
+		tt.TouchMove(1, x, y+dy)
+		tt.Frame()
+		tt.TouchUp(1, x, y+dy)
+		tt.Frame()
+		tt.Advance(600 * time.Millisecond)
+		tt.Frame()
+	}
+	swipe(-120) // up: the next video, and there is none
+	if p.idx != 0 {
+		t.Fatalf("the feed moved to video %d", p.idx)
+	}
+	if got := a.indicator.label; got != "已经到底了" {
+		t.Fatalf("a swipe past the end says %q, want 已经到底了", got)
+	}
+	swipe(120) // down: the one before, and there is none
+	if got := a.indicator.label; got != "已经是第一个了" {
+		t.Fatalf("a swipe above the first says %q, want 已经是第一个了", got)
+	}
+}
+
+// A tap away from the sliders puts them away, and so does the bar going on
+// its own: neither leaves a slider open on a bar that comes back later.
+func TestTouchSliderClosesWithTheBar(t *testing.T) {
+	a, _, tt, x, y := touchTester(t, 1)
+	a.playerShell = true
+	tt.Frame()
+	if err := tt.Click("音量"); err != nil {
+		t.Fatalf("音量: %v", err)
+	}
+	tt.Frame()
+	if a.shell.slider != shellSliderVolume {
+		t.Fatal("the sound's slider did not open")
+	}
+	fingerTap(tt, x, y)
+	tt.Advance(400 * time.Millisecond)
+	tt.Frame()
+	if a.shell.slider != shellSliderNone {
+		t.Fatal("a tap away left the slider open")
+	}
+	if err := tt.Click("音量"); err != nil {
+		t.Fatalf("音量: %v", err)
+	}
+	tt.Frame()
+	if a.shell.slider != shellSliderVolume {
+		t.Fatal("the sound's slider did not open again")
+	}
+	a.shell.barHidden = true // the bar goes on its own
+	tt.Advance(time.Second)
+	tt.Frame()
+	tt.Frame()
+	if a.shell.slider != shellSliderNone {
+		t.Fatal("the bar going left the slider open")
+	}
+}
+
 // A precise scroll turns the sound as the wheel does where no finger is on
 // the screen, and a finger's drag is no wheel: the window's own fingers say
 // which, wherever the finger landed, which the picture's gesture alone does

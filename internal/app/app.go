@@ -4259,6 +4259,36 @@ func (a *app) stepVideo(p *page, d int, now time.Time) {
 	i := p.idx + d
 	if p.plays() && i >= 0 && i < len(p.list) {
 		a.moveVideo(p, i, d, now)
+		return
+	}
+	if p.plays() {
+		// Nothing to move to: say why, or the swipe reads as a player stuck.
+		a.stepNotice(p, d)
+	}
+}
+
+// stepNotice says why a step went nowhere: the top of the feed, its end, a
+// batch still on its way, one that failed, or a verification Douyin asked for
+// that no swipe can pass. The stage's top left shows it for a second, as a
+// key's own change does (stageIndicator).
+func (a *app) stepNotice(p *page, d int) {
+	if d < 0 {
+		a.indicate("已经是第一个了", "")
+		return
+	}
+	f := p
+	if f.from != nil { // the source of a feed fetches its next batch
+		f = f.from
+	}
+	switch {
+	case f.verifying || f.verifyHold:
+		a.indicate("需要先完成验证", "")
+	case f.msg != "":
+		a.indicate("加载失败，稍后再试", "")
+	case f.fetching:
+		a.indicate("正在加载…", "")
+	default:
+		a.indicate("已经到底了", "")
 	}
 }
 
