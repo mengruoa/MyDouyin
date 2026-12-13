@@ -289,8 +289,11 @@ func TestDouyinDockShortWindowScrollProtection(t *testing.T) {
 	if !ok {
 		t.Fatal("missing 本地 after scrolling dock")
 	}
-	if localRect.Y+localRect.H > 640-dockBottomClear {
-		t.Fatalf("scrolled 本地 exceeded bottom clearance: bottom=%.1f > %.1f", localRect.Y+localRect.H, 640-dockBottomClear)
+	// The embedded dock (Windows, as justream draws it) keeps dockEmbeddedClear
+	// under its last entry, the floating one dockBottomClear.
+	clear := onOff(embeddedDock, dockEmbeddedClear, float32(dockBottomClear))
+	if localRect.Y+localRect.H > 640-clear {
+		t.Fatalf("scrolled 本地 exceeded bottom clearance: bottom=%.1f > %.1f", localRect.Y+localRect.H, 640-clear)
 	}
 	if err := tt.Click("本地"); err != nil {
 		t.Fatalf("click scrolled 本地: %v", err)

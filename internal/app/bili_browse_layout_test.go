@@ -17,8 +17,9 @@ func TestBiliFeedWideLayoutAndDensityColumns(t *testing.T) {
 	if got := biliFeedInset(1920); got != 20 {
 		t.Fatalf("biliFeedInset(1920) = %v, want 20", got)
 	}
-	if got := biliFeedInset(2560); got > 40 {
-		t.Fatalf("biliFeedInset(2560) = %v, want <= 40", got)
+	// The content canvas is a dock's width wider with the embedded dock.
+	if got, limit := biliFeedInset(2560), float32(48); got > limit {
+		t.Fatalf("biliFeedInset(2560) = %v, want <= %v", got, limit)
 	}
 	// Watch pages / YouTube keep biliPageInset unchanged.
 	if got := biliPageInset(2560); got <= 400 {

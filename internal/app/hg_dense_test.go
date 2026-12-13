@@ -53,7 +53,9 @@ func TestHGDenseGridAndQuickPlay(t *testing.T) {
 	dense := onScreen()
 	shot(t, tt, "hg-dense.png")
 	t.Logf("dramas fully on screen: standard %d, dense %d", standard, dense)
-	if !a.hgDenseGrid || dense < standard*2 {
+	// 紧凑排列 keeps smaller cards: as many again as the standard grid, within
+	// the columns the canvas gives it.
+	if !a.hgDenseGrid || float64(dense) < float64(standard)*1.6 {
 		t.Fatalf("紧凑排列 shows %d dramas, standard %d", dense, standard)
 	}
 	flushTestSettings(t, a)

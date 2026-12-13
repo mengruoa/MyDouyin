@@ -13,6 +13,11 @@ import (
 // puts it away again.
 func TestDockAwayWhilePlaying(t *testing.T) {
 	t.Parallel()
+	if embeddedDock {
+		// The dock is the window's own column on Windows: 播放时隐藏侧栏 has
+		// nothing to slide, as justream leaves it.
+		t.Skip("the dock is embedded in the window")
+	}
 	a := withRoots(&app{pages: []*page{stub("推荐", 2)}, settingsFile: t.TempDir() + "/settings.json"})
 	tt := newTester(a)
 	settle := func() {

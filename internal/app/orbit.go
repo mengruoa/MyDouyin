@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"math/rand/v2"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -380,23 +381,36 @@ func (a *app) playFromOrbit(src *page, idx int) {
 }
 
 const (
-	dockLeft       = float32(16)
-	dockCollapsedW = float32(58)
-	dockExpandedW  = float32(124)
-	dockRowH       = float32(42) // a dock entry, its name beside the icon
-	dockStackedH   = float32(52) // a dock entry with its name under the icon (#151)
-	// contentLeft is where a page's content starts, right of the dock at rest;
-	// the dock, opened, goes over it.
-	contentLeft = dockLeft + dockCollapsedW + 14
+	dockLeft                = float32(16)
+	dockCollapsedW          = float32(58)
+	dockExpandedW           = float32(124)
+	dockEmbeddedW           = float32(64)
+	dockEmbeddedPad         = float32(7)
+	dockEmbeddedClear       = float32(8) // room under the last entry, as justream keeps
+	dockRowH                = float32(42) // a dock entry, its name beside the icon
+	dockStackedH            = float32(52) // a dock entry with its name under the icon (#151)
+	floatingDockContentLeft = dockLeft + dockCollapsedW + 14
 	// dockAwayLeft is where it starts while the dock is away (pageLeft), and
 	// dockEdgeW the strip along the window's left edge that brings it back.
 	dockAwayLeft = float32(16)
 	dockEdgeW    = float32(10)
+	// embeddedDock draws the dock as the window's own left column, from the bar
+	// under the title down to the window's foot, as justream draws it on
+	// Windows: a pane of the window rather than a floating pill over the page.
+	embeddedDock = runtime.GOOS == "windows"
 )
+
+// contentLeft is where a page's content starts, right of the dock at rest; the
+// dock, opened, goes over it.
+var contentLeft = onOff(embeddedDock, dockEmbeddedW+8, floatingDockContentLeft)
 
 // dockAway reports whether 播放时隐藏侧栏 has the dock out of the way: a
 // video plays, and the page takes the room the dock had (#331).
-func (a *app) dockAway() bool { return a.dockAwayWhilePlaying && a.showsPlayer() }
+func (a *app) dockAway() bool {
+	// The embedded dock is the window's own column: it stays, and the page
+	// keeps clear of it, as justream's does.
+	return !embeddedDock && a.dockAwayWhilePlaying && a.showsPlayer()
+}
 
 // pageLeft is where a page's content starts: right of the dock at rest, or
 // near the window's edge while the dock is away.
@@ -441,11 +455,25 @@ func orbitLayout(w, h float32) []orbitCardRect {
 	}
 	s := orbitScale(w, h)
 	ox, oy := (w-orbitFrameW*s)/2, (h-orbitFrameH*s)/2
+	oy = orbitTop(oy, s, orbitScatter)
 	rects := make([]orbitCardRect, 0, orbitRing)
 	for _, r := range orbitScatter {
 		rects = append(rects, orbitCardRect{ox + r.x*s, oy + r.y*s, r.w * s, r.h * s})
 	}
 	return rects
+}
+
+// orbitTop clears the bar at the window's top: the ring, centered at oy and
+// scaled by s, starts below the bar's buttons rather than under them.
+func orbitTop(oy, s float32, scatter [orbitRing]orbitCardRect) float32 {
+	minY := float32(1 << 20)
+	for _, r := range scatter {
+		minY = min(minY, r.y)
+	}
+	if oy+minY*s < topBarHeight+4 {
+		return topBarHeight + 4 - minY*s
+	}
+	return oy
 }
 
 // orbitView renders the full-canvas Orbital Home (引力场). The dock and the
@@ -1139,6 +1167,7 @@ func (a *app) topRight(c *ui.Context) {
 // the dock then as narrow as at rest.
 type dockLook struct {
 	stacked    bool
+	width      float32
 	labelAlpha float32
 }
 
@@ -1152,7 +1181,7 @@ const (
 // When the dock is taller than the safe vertical band in shorter windows,
 // its height is capped and its container becomes vertically scrollable.
 func (a *app) dockFrame(c *ui.Context, key string, winH float32, rows, divs int) (ui.Element, dockLook) {
-	look := dockLook{stacked: a.dockLabels}
+	look := dockLook{stacked: embeddedDock || a.dockLabels, width: dockCollapsedW}
 	rowH := onOff(look.stacked, dockStackedH, dockRowH)
 	estH := float32(16) + float32(rows)*rowH + float32(divs)*5
 	if children := rows + divs; children > 1 {
@@ -1163,6 +1192,15 @@ func (a *app) dockFrame(c *ui.Context, key string, winH float32, rows, divs int)
 	dockH := min(estH, maxH)
 	top := max(dockMinTop, min((winH-dockH)/2, winH-dockBottomClear-dockH))
 	var dock ui.Element
+	if embeddedDock {
+		// The window's own column: as tall as the window under the title bar,
+		// flush with its edges, scrolling when the entries outgrow it.
+		look.width = dockEmbeddedW
+		dock = ui.Scroll(c.Key(key)).Absolute().Left(0).Top(topBarHeight).Bottom(0).
+			Padding(8, dockEmbeddedPad, dockEmbeddedClear, dockEmbeddedPad).Gap(4).AlignItems(ui.Stretch).Background(pal.bg).
+			InsetShadow(-1, 0, 0, 0, pal.hairline).ScrollbarInsets(4, 1, 4, 0).ZIndex(35)
+		return dock.Width(look.width), look
+	}
 	if overflow {
 		dock = ui.Scroll(c.Key(key)).Height(dockH).ScrollbarInsets(14, 2, 14, 0)
 	} else {
@@ -1227,7 +1265,7 @@ func dockRow(c *ui.Context, key string, icon *ui.SVG, label string, on bool, act
 				size = min(size, onOff(len(w) > 10, float32(7.5), onOff(len(w) > 8, float32(8.5), size)))
 			}
 			ui.Text(c, tl(label)).FontSize(size).LineHeight(1.05).FontWeight(onOff(on, 600, 500)).TextColor(color).
-				MaxLines(2).TextAlign(ui.Center).MaxWidth(dockCollapsedW - 12)
+				MaxLines(2).TextAlign(ui.Center).MaxWidth(look.width - onOff(embeddedDock, 2*dockEmbeddedPad, 12))
 		case look.stacked:
 			ui.Text(c, tl(label)).FontSize(11).FontWeight(onOff(on, 600, 500)).TextColor(color).SingleLine()
 		case look.labelAlpha > 0.01:

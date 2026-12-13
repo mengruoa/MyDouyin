@@ -141,7 +141,7 @@ func TestModeSwitchLazyHGAndDouyinRelease(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !a.brandMenuOpen || !tt.HasText("免费短剧 · 漫剧 · 榜单") {
+	if _, ok := tt.Find("切换到 MyHongguo"); !a.brandMenuOpen || !ok {
 		t.Fatalf("brand popover did not open: open=%v texts=%q", a.brandMenuOpen, tt.Texts())
 	}
 	if err := tt.Click("切换到 MyHongguo"); err != nil {
@@ -194,7 +194,7 @@ func TestBrandMenuEscapeAndOutsideClick(t *testing.T) {
 
 	a.brandMenuOpen = true
 	tt.Frame()
-	if !tt.HasText("刷抖音 · 直播 · 精选") {
+	if _, ok := tt.Find("切换到 MyDouyin"); !ok {
 		t.Fatalf("expected brand menu visible: %q", tt.Texts())
 	}
 
@@ -627,8 +627,9 @@ func TestModeListsFollowLayout(t *testing.T) {
 	tt.Frame()
 	hgItem, okHG := tt.Find("切换到 MyHongguo")
 	dyItem, okDY := tt.Find("切换到 MyDouyin")
-	if _, bili := tt.Find("切换到 MyBili"); !okHG || !okDY || bili || hgItem.Y >= dyItem.Y {
-		t.Fatalf("menu: 红果 %v at %v, 抖音 %v at %v, B站 listed %v", okHG, hgItem.Y, okDY, dyItem.Y, bili)
+	// The grid fills a row before the next one: 红果 comes before 抖音 in it.
+	if _, bili := tt.Find("切换到 MyBili"); !okHG || !okDY || bili || hgItem.X >= dyItem.X {
+		t.Fatalf("menu: 红果 %v at %v, 抖音 %v at %v, B站 listed %v", okHG, hgItem.X, okDY, dyItem.X, bili)
 	}
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
@@ -717,39 +718,34 @@ func TestModeGroupsBrandMenuTabsAndMemory(t *testing.T) {
 		}
 	}
 
-	// Open brandMenu and verify 6 grouped entries + zero vertical jump on hover.
+	// Open brandMenu: every mode shown is a card of the grid, three to a row.
 	if err := tt.Click("切换模式"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	for _, want := range []string{"短视频", "MyHongguo", "视频社区", "影视剧集", "MyLive", "阅读听书"} {
-		if !tt.HasText(want) {
-			t.Fatalf("brandMenu missing group %q: %q", want, tt.Texts())
+	for _, m := range a.modes.shown() {
+		if _, ok := tt.Find("切换到 " + a.modeTitle(m)); !ok {
+			t.Fatalf("brandMenu missing %v: %q", m, tt.Texts())
 		}
 	}
-	hgBefore, ok := tt.Find("切换到 MyHongguo")
-	if !ok {
-		t.Fatalf("MyHongguo row missing: %q", tt.Texts())
+	// A card does not move as the pointer passes over another: the grid is laid
+	// out, not built on hover.
+	hgBefore, okHG := tt.Find("切换到 MyHongguo")
+	dyCard, okDY := tt.Find("切换到 MyDouyin")
+	if !okHG || !okDY {
+		t.Fatalf("cards missing: 红果 %v, 抖音 %v: %q", okHG, okDY, tt.Texts())
 	}
-	dyRow, ok := tt.Find("切换到 MyDouyin")
-	if !ok {
-		t.Fatalf("MyDouyin row missing: %q", tt.Texts())
-	}
-	tt.Move(dyRow.X+dyRow.W/2, dyRow.Y+dyRow.H/2)
+	tt.Move(dyCard.X+dyCard.W/2, dyCard.Y+dyCard.H/2)
 	tt.Frame()
-	hgAfter, _ := tt.Find("切换到 MyHongguo")
-	if hgAfter.Y != hgBefore.Y {
-		t.Fatalf("hovering Short Video row shifted MyHongguo Y from %v to %v", hgBefore.Y, hgAfter.Y)
-	}
-	if !tt.HasText("抖音") || !tt.HasText("TikTok") {
-		t.Fatalf("hovering Short Video row did not reveal inline segmented tabs: %q", tt.Texts())
+	if hgAfter, _ := tt.Find("切换到 MyHongguo"); hgAfter != hgBefore {
+		t.Fatalf("hovering a card moved 红果 from %+v to %+v", hgBefore, hgAfter)
 	}
 	if err := tt.Click("切换到 MyTikTok"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
 	if a.mode != modeTikTok || a.brandMenuOpen {
-		t.Fatalf("clicking TikTok inline tab: mode=%v menuOpen=%v", a.mode, a.brandMenuOpen)
+		t.Fatalf("clicking the TikTok card: mode=%v menuOpen=%v", a.mode, a.brandMenuOpen)
 	}
 
 	// Switch away to Hongguo; Cmd+1 and clicking the Short Video group must both remember TikTok.
@@ -764,7 +760,7 @@ func TestModeGroupsBrandMenuTabsAndMemory(t *testing.T) {
 		t.Fatalf("Cmd+1 did not remember TikTok: mode=%v", a.mode)
 	}
 
-	// Switch back to Hongguo, open brandMenu, and click primary of Short Video (now TikTok).
+	// Switch back to Hongguo, open brandMenu, and click Short Video (now TikTok).
 	tt.Key(ui.Cmd, ui.Key2)
 	tt.Frame()
 	a.brandMenuOpen = true
@@ -774,42 +770,27 @@ func TestModeGroupsBrandMenuTabsAndMemory(t *testing.T) {
 	}
 	tt.Frame()
 	if a.mode != modeTikTok {
-		t.Fatalf("clicking remembered Short Video group: mode=%v, want modeTikTok", a.mode)
+		t.Fatalf("clicking Short Video's mode: mode=%v, want modeTikTok", a.mode)
 	}
 
-	// Inline segmented tab switching for Bili <-> YouTube.
+	// Bili <-> YouTube, each its own card.
 	a.brandMenuOpen = true
 	tt.Frame()
-	biliRow, ok := tt.Find("切换到 MyBili")
-	if !ok {
-		t.Fatalf("MyBili row missing: %q", tt.Texts())
-	}
-	tt.Move(biliRow.X+biliRow.W/2, biliRow.Y+biliRow.H/2)
-	tt.Frame()
-	if !tt.HasText("B站") || !tt.HasText("YouTube") {
-		t.Fatalf("hovering Video row did not reveal B站/YouTube tabs: %q", tt.Texts())
-	}
 	if err := tt.Click("切换到 MyYouTube"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
 	if a.mode != modeYouTube {
-		t.Fatalf("clicking YouTube inline tab: mode=%v", a.mode)
+		t.Fatalf("clicking the YouTube card: mode=%v", a.mode)
 	}
 	a.brandMenuOpen = true
-	tt.Frame()
-	ytRow, ok := tt.Find("切换到 MyYouTube")
-	if !ok {
-		t.Fatalf("MyYouTube row missing: %q", tt.Texts())
-	}
-	tt.Move(ytRow.X+ytRow.W/2, ytRow.Y+ytRow.H/2)
 	tt.Frame()
 	if err := tt.Click("切换到 MyBili"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
 	if a.mode != modeBili {
-		t.Fatalf("clicking Bili inline tab: mode=%v", a.mode)
+		t.Fatalf("clicking the Bili card: mode=%v", a.mode)
 	}
 }
 

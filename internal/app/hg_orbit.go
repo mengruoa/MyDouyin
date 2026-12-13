@@ -90,6 +90,7 @@ func hgOrbitLayout(w, h float32) []orbitCardRect {
 	}
 	s := orbitScale(w, h)
 	ox, oy := (w-orbitFrameW*s)/2, (h-orbitFrameH*s)/2
+	oy = orbitTop(oy, s, hgOrbitScatter)
 	rects := make([]orbitCardRect, 0, hgOrbitRing)
 	for _, r := range hgOrbitScatter {
 		rects = append(rects, orbitCardRect{ox + r.x*s, oy + r.y*s, r.w * s, r.h * s})

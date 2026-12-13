@@ -680,8 +680,6 @@ type app struct {
 
 	mode                appMode
 	brandMenuOpen       bool
-	brandMenuDown       bool
-	brandMenuHover      [modeGroupCount]bool
 	brandHoverAt        time.Time               // last pointer hover over brand-cluster for quick sibling tab linger
 	groupLast           [modeGroupCount]appMode // last active mode remembered per mode group
 	groupLastSet        [modeGroupCount]bool

@@ -2009,9 +2009,17 @@ func (a *app) settingsLookBody(s *settingsUI) {
 		s.row("侧栏显示文字", "左侧栏图标下方常驻名称，宽度不变", func() {
 			ui.Switch(c.Key("dockLabels"), &a.dockLabels).Label(tl("侧栏显示文字开关"))
 		})
-		s.row("播放时隐藏侧栏", "播放视频时左侧栏收起，画面用满宽度；鼠标移到窗口左边缘时滑出", func() {
-			ui.Switch(c.Key("dockAway"), &a.dockAwayWhilePlaying).Label(tl("播放时隐藏侧栏开关"))
-		})
+		if embeddedDock {
+			// The dock is the window's own column here (justream's layout): it
+			// is always there, so there is nothing to slide away.
+			s.row("播放时隐藏侧栏", "Windows 的侧栏是窗口自己的一列，播放时也常驻", func() {
+				ui.Text(c, tl("不可用")).FontSize(12.5).TextColor(pal.muted)
+			})
+		} else {
+			s.row("播放时隐藏侧栏", "播放视频时左侧栏收起，画面用满宽度；鼠标移到窗口左边缘时滑出", func() {
+				ui.Switch(c.Key("dockAway"), &a.dockAwayWhilePlaying).Label(tl("播放时隐藏侧栏开关"))
+			})
+		}
 	})
 
 	s.group("窗口行为", func() {

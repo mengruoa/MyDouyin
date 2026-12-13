@@ -541,8 +541,10 @@ func TestDockLabelsSetting(t *testing.T) {
 	tt := newTester(a)
 	tt.Frame()
 	names := func() int { return strings.Count(strings.Join(tt.Texts(), "\n"), "精选") }
-	if n := names(); n != 1 {
-		t.Fatalf("dock at rest should name 精选 once, for its button: %d in %q", n, tt.Texts())
+	// The embedded dock (Windows, as justream draws it) names its entries
+	// always; the floating one names them once 侧栏显示文字 is on.
+	if n, want := names(), onOff(embeddedDock, 2, 1); n != want {
+		t.Fatalf("dock at rest names 精选 %d times, want %d: %q", n, want, tt.Texts())
 	}
 	rest, _ := tt.Find("精选")
 
@@ -561,9 +563,9 @@ func TestDockLabelsSetting(t *testing.T) {
 	tt.Move(600, 400)
 	tt.Frame()
 	if n := names(); n != 2 {
-		t.Fatalf("侧栏显示文字 on: 精选 should show as text under its icon: %d in %q", n, tt.Texts())
+		t.Fatalf("侧栏显示文字 on: 精选 shows as text under its icon: %d in %q", n, tt.Texts())
 	}
-	if on, _ := tt.Find("精选"); on.W > rest.W+0.5 {
+	if on, _ := tt.Find("精选"); !embeddedDock && on.W > rest.W+0.5 {
 		t.Fatalf("侧栏显示文字 widened the dock: %v, at rest %v", on.W, rest.W)
 	}
 
