@@ -62,6 +62,30 @@ func TestTouchOneFingerSwipeVideos(t *testing.T) {
 	}
 }
 
+// A precise scroll turns the sound as the wheel does where no finger is on
+// the screen, and a finger's drag is no wheel: the window's own fingers say
+// which, wherever the finger landed, which the picture's gesture alone does
+// not. A finger that landed on the bar makes no gesture of the picture, and
+// its drag used to turn the sound down as it went up.
+func TestFingerScrollIsNoWheel(t *testing.T) {
+	a, _, tt, x, y := touchTester(t, 1)
+	a.playerShell = true
+	tt.Frame()
+	if a.fingerInput(ui.InputEvent{Kind: ui.InputScroll}) {
+		t.Fatal("a precise scroll with no finger on the screen is the wheel's")
+	}
+	tt.TouchDown(1, x, y)
+	tt.Frame()
+	if !a.fingerInput(ui.InputEvent{Kind: ui.InputScroll}) {
+		t.Fatal("a precise scroll while a finger is on the screen is the finger's")
+	}
+	tt.TouchUp(1, x, y)
+	tt.Frame()
+	if a.fingerInput(ui.InputEvent{Kind: ui.InputScroll}) {
+		t.Fatal("the finger away, a precise scroll is the wheel's again")
+	}
+}
+
 // A finger that began on the picture passes over the shell's open volume
 // slider without turning the sound: the slider follows the fingers that
 // landed on it, and no others, however far they then go.

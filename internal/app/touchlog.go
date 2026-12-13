@@ -5,6 +5,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -29,7 +30,16 @@ var touchLog struct {
 	size int64
 }
 
-var touchLogOn atomic.Bool
+var touchLogOnFlag atomic.Bool
+
+// touchLogCaller names the function that asked for something, two frames up
+// the stack, for the recording.
+func touchLogCaller() string {
+	if _, file, line, ok := runtime.Caller(2); ok {
+		return fmt.Sprintf("%s:%d", filepath.Base(file), line)
+	}
+	return "?"
+}
 
 // shellSliderName names which of the shell's sliders is showing, for the
 // recording.
@@ -108,14 +118,18 @@ func touchLogStart() {
 	touchLog.mu.Lock()
 	touchLog.f, touchLog.size = f, 0
 	touchLog.mu.Unlock()
-	touchLogOn.Store(true)
+	touchLogOnFlag.Store(true)
 	log.Printf("douyin: touch log: %s", path)
 	touchLogf("启动 %s %s", appVersion(), osVersion())
 }
 
+// touchLogOn reports whether the recording goes anywhere, for a caller that
+// has something to work out before it writes.
+func touchLogOn() bool { return touchLogOnFlag.Load() }
+
 // touchLogf writes a line to the recording, where it is on.
 func touchLogf(format string, args ...any) {
-	if !touchLogOn.Load() {
+	if !touchLogOnFlag.Load() {
 		return
 	}
 	line := time.Now().Format("15:04:05.000") + " " + fmt.Sprintf(format, args...) + "\n"
@@ -127,7 +141,7 @@ func touchLogf(format string, args ...any) {
 	if touchLog.size+int64(len(line)) > touchLogMax {
 		touchLog.f.Close()
 		touchLog.f = nil
-		touchLogOn.Store(false)
+		touchLogOnFlag.Store(false)
 		return
 	}
 	n, _ := touchLog.f.WriteString(line)

@@ -1647,8 +1647,8 @@ func (a *app) loudness() float64 {
 
 // setVolume sets the sound of every video, muted or at v from 0 to 1.
 func (a *app) setVolume(v float64, muted bool) {
-	if old := a.volume; old != v || a.muted != muted {
-		touchLogf("音量 %.2f/%v → %.2f/%v", old, a.muted, v, muted)
+	if old := a.volume; (old != v || a.muted != muted) && touchLogOn() {
+		touchLogf("音量 %.2f/%v → %.2f/%v ← %s", old, a.muted, v, muted, touchLogCaller())
 	}
 	a.volume, a.muted = max(0, min(1, v)), muted
 	g := a.loudness()

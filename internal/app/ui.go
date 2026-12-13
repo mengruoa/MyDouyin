@@ -3706,6 +3706,9 @@ func (a *app) volumeButton(c *ui.Context) {
 			hover = hover || nearby(a.volumeRect, bb.X+px, bb.Y+py, 12)
 		}
 	}
+	if hover != a.volumeOpen {
+		touchLogf("顶栏音量面板 %v → %v", a.volumeOpen, hover)
+	}
 	if hover {
 		a.volumeOpen = true
 	} else {

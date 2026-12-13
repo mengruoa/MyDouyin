@@ -118,7 +118,11 @@ func (a *app) fingerInput(ev ui.InputEvent) bool {
 	}
 	switch ev.Kind {
 	case ui.InputScroll, ui.InputZoom:
-		return a.touch.on
+		// The window's own fingers say it, not only the picture's gesture: a
+		// finger that landed on the bar, the rail or a slider makes no gesture
+		// of the picture, and its drag would turn the sound as the wheel does
+		// (#the sound an up-swipe turned).
+		return a.touch.on || a.touch.fingers
 	}
 	return false
 }
@@ -164,6 +168,9 @@ type touchPlayer struct {
 // of it reads: one of them makes a precise scroll a gesture's, and one on a
 // text field asks for the touch keyboard (softkeyboard.go).
 func (a *app) observeTouch(fingers []ui.Touch) {
+	if on := len(fingers) > 0; on != a.touch.fingers {
+		touchLogf("窗口的手指 %d 根", len(fingers))
+	}
 	a.touch.fingers = len(fingers) > 0
 	for _, f := range fingers {
 		if f.Phase == ui.TouchBegan {

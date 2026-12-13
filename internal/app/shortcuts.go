@@ -1124,6 +1124,7 @@ func (a *app) resetSpeed() {
 
 // nudgeVolume turns the sound up or down by d, unmuted.
 func (a *app) nudgeVolume(d float64) {
+	touchLogf("滚轮音量 %+.3f 手势中=%v 有手指=%v", d, a.touch.on, a.touch.fingers)
 	a.setVolume(a.loudness()+d, false)
 	a.indicate("音量", fmt.Sprintf("%d%%", int(math.Round(a.loudness()*100))))
 }
