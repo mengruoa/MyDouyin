@@ -178,20 +178,18 @@ func (a *app) showSoftKeyboard() {
 		log.Printf("touch keyboard: starting TabTip: %v", err)
 		return
 	}
-	a.softKeyboard.launched = true
 	log.Printf("touch keyboard: started for a text field a finger tapped")
 }
 
-// hideSoftKeyboard closes the touch keyboard's window it started: TabTip's
-// own IPTip_Main_Window, where the Windows at hand has it, and otherwise the
-// system's, since the field's input going does not reach the keyboard of
-// Windows 11 on its own.
+// hideSoftKeyboard puts the touch keyboard away: TabTip's own window closes,
+// and the keyboard of Windows 11, a window of TextInputHost's that closes for
+// no WM_CLOSE of ours, goes by starting TabTip again, the same toggle the
+// taskbar's button uses. Hiding its window instead would leave the keyboard
+// thinking it still shows, and the next start would put it away.
 func (a *app) hideSoftKeyboard() {
-	kb := &a.softKeyboard
-	if !kb.launched {
+	if a.win == nil {
 		return
 	}
-	kb.launched = false
 	name, err := syscall.UTF16PtrFromString(tabTipWindow)
 	if err == nil {
 		hwnd, _, _ := user32lazy.NewProc("FindWindowW").Call(uintptr(unsafe.Pointer(name)), 0)
@@ -202,11 +200,16 @@ func (a *app) hideSoftKeyboard() {
 			return
 		}
 	}
-	if hwnd := keyboardWindow(); hwnd != 0 {
-		const wmClose = 0x0010
-		user32lazy.NewProc("PostMessageW").Call(hwnd, wmClose, 0, 0)
-		log.Printf("touch keyboard: no text field has the focus, closing window %x", hwnd)
+	if keyboardWindow() == 0 {
 		return
 	}
-	log.Printf("touch keyboard: no text field has the focus, no window found")
+	path := tabTipPath()
+	if path == "" {
+		return
+	}
+	if err := shellOpen(path); err != nil {
+		log.Printf("touch keyboard: hiding: %v", err)
+		return
+	}
+	log.Printf("touch keyboard: no text field has the focus, toggled it away")
 }

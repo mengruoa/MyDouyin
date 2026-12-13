@@ -99,3 +99,58 @@ func TestManualKeyboardWaitsOutFocusBlips(t *testing.T) {
 // The test's fingerTap helper lives in touch_test.go; this keeps ui imported
 // here for it, where a test of the keyboard's own uses the same helpers.
 var _ = ui.PointerTouch
+
+// A keyboard that shows is asked to go when no text field has the focus, and
+// one the user put away with its own ✕ is left alone: asking that one again
+// would show it back, because TabTip's start is a toggle.
+func TestManualKeyboardAsksOnlyAboutOneThatShows(t *testing.T) {
+	manualKeyboard = true
+	t.Cleanup(func() { manualKeyboard = false })
+	old := keyboardShownFn
+	shown := false
+	keyboardShownFn = func(*app) bool { return shown }
+	t.Cleanup(func() { keyboardShownFn = old })
+
+	a := withRoots(&app{pages: []*page{stub("推荐", 2)}})
+	tt := newTester(a)
+	tt.Frame()
+	r, ok := tt.Find("搜索")
+	if !ok {
+		t.Fatal("the search field is not there")
+	}
+	fingerTap(tt, r.X+r.W/2, r.Y+r.H/2)
+	tt.Frame()
+	if !a.softKeyboard.finger {
+		t.Fatal("a finger tapping the search field asked for no keyboard")
+	}
+
+	// The keyboard came up, and the focus then goes and stays gone: it goes.
+	shown = true
+	a.softKeyboard.readAt = time.Time{} // read the keyboard again
+	tt.Frame()
+	a.softKeyboard.started = time.Time{} // the once-per-tap guard is free again
+	tt.ClickAt(610, 350)
+	tt.Frame()
+	tt.Advance(keyboardLost + 100*time.Millisecond)
+	tt.Frame()
+	if a.softKeyboard.started.IsZero() {
+		t.Fatal("a keyboard that shows was not asked to go when the focus went")
+	}
+
+	// The user closes the keyboard itself, then the focus goes: nothing to ask.
+	shown = false
+	a.softKeyboard.readAt = time.Time{} // read the keyboard again
+	fingerTap(tt, r.X+r.W/2, r.Y+r.H/2)
+	tt.Frame()
+	shown = false
+	a.softKeyboard.readAt = time.Time{}
+	tt.Frame()
+	a.softKeyboard.started = time.Time{}
+	tt.ClickAt(610, 350)
+	tt.Frame()
+	tt.Advance(keyboardLost + 100*time.Millisecond)
+	tt.Frame()
+	if !a.softKeyboard.started.IsZero() {
+		t.Fatal("a keyboard the user put away was asked to go, which shows it again")
+	}
+}

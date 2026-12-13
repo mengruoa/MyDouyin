@@ -92,6 +92,18 @@ keyboard, so it believed one was always up and started none (and closed that
 window, not the keyboard, when the focus went). Only a window smaller than the
 screen is the keyboard now.
 
+With that fixed, the keyboard does come up, and starting TabTip.exe again is
+the toggle that puts it away (Windows 11's keyboard ignores our WM_CLOSE, and
+hiding its window would leave it thinking it still shows, so the next start
+would hide it instead). The app goes by what the keyboard actually does: it
+reads `GetGUIThreadInfo`-like window state every 200 ms, asks to show only on a
+finger's tap of a field, and asks to hide only when it sees one up and no field
+focused. One the user closed with its own ✕ is nothing to ask again, which is
+why it no longer pops back when the focus goes. `cmd/tipprobe` tries the COM
+`ITipInvocation` route; on this Windows its CLSID is registered as
+`UIHostNoLaunch Class` with no `InprocServer32`, so `CoCreateInstance` finds no
+in-process server and the toggle above is used instead.
+
 A child `EDIT` at the caret, given the keyboard, is what an editor has and the
 touch keyboard shows for. It was tried and taken back out: the engine reads the
 control taking the keyboard as the window's own focus going

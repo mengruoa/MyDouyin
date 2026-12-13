@@ -29,9 +29,11 @@ type softKeyboard struct {
 	// keyboard away once it stays lost: a frame's blip, as a field rebuilt or
 	// a menu opening, must not put away the keyboard a tap just made.
 	lostAt time.Time
-	// launched says the app started the keyboard's program
-	// (softkeyboard_windows.go).
-	launched bool
+	// shown is whether the keyboard showed as the app last read it, at readAt:
+	// the app goes by what the keyboard does, not by what it asked of it, since
+	// the user closes it with its own ✕ and the app never hears of that.
+	shown  bool
+	readAt time.Time
 }
 
 // manualKeyboard says the app starts the touch keyboard's program itself, as
@@ -39,6 +41,15 @@ type softKeyboard struct {
 // DY_TOUCH_KEYBOARD=system lets the system's own, which follows the window's
 // caret (third_party/mygo), have it.
 var manualKeyboard = os.Getenv("DY_TOUCH_KEYBOARD") != "system"
+
+// keyboardShownFn reads whether a keyboard window shows; the tests set it,
+// where there is no window of the app's to have a keyboard of its own.
+var keyboardShownFn = func(a *app) bool {
+	if a.win == nil {
+		return false
+	}
+	return a.keyboardShown()
+}
 
 const (
 	// keyboardAgain is how long after starting the keyboard the app starts it
@@ -48,6 +59,10 @@ const (
 	// keyboardLost is how long the text field has to stay unfocused before
 	// the app puts the keyboard away.
 	keyboardLost = 600 * time.Millisecond
+	// keyboardPoll is how often the app reads whether the keyboard shows: it
+	// takes a moment to come or go, and reading it every frame would count it
+	// as gone while it opens.
+	keyboardPoll = 200 * time.Millisecond
 )
 
 // touchKeyboard shows the system's on-screen keyboard as a finger taps a text
@@ -66,14 +81,21 @@ func (a *app) touchKeyboard(c *ui.Context, textFocused bool) {
 		return
 	}
 	now := c.Now()
+	shown := a.keyboardShownAt(now)
+	tapped := kb.tapped
+	if textFocused {
+		// A tap is the field's from the frame the field has the focus: the
+		// frame a finger lands in builds the field before the app knows it took
+		// the focus, so the tap waits one frame for it.
+		kb.tapped = false
+	}
 	switch {
-	case textFocused && (!kb.text || kb.tapped): // a field takes the focus, or a finger taps it
+	case textFocused && tapped: // a finger on a field asks for the keyboard
 		kb.lostAt = time.Time{}
-		if wall := time.Now(); wall.Sub(kb.started) >= keyboardAgain {
-			kb.started = wall
-			a.showSoftKeyboard()
+		if !shown { // one that shows already is not asked again, which toggles it off
+			kb.finger = true
+			a.setSoftKeyboard(true)
 		}
-		kb.finger, kb.tapped = true, false
 	case !textFocused && kb.finger: // it is up, and the focus went
 		// It stays up through a frame's blip, the focus of a field rebuilt or
 		// of a menu opening, and goes once the focus stays elsewhere.
@@ -81,15 +103,44 @@ func (a *app) touchKeyboard(c *ui.Context, textFocused bool) {
 			kb.lostAt = now
 			c.After(keyboardLost)
 		} else if now.Sub(kb.lostAt) >= keyboardLost {
-			a.hideSoftKeyboard()
-			kb.finger, kb.tapped, kb.lostAt = false, false, time.Time{}
-			kb.started = time.Time{}
+			kb.finger, kb.lostAt = false, time.Time{}
+			if shown { // one the user put away already is nothing to put away
+				a.setSoftKeyboard(false)
+			}
 		}
 	}
 	if textFocused {
 		kb.lostAt = time.Time{}
 	}
 	kb.text = textFocused
+}
+
+// keyboardShownAt reads whether the keyboard shows, at most every keyboardPoll,
+// and reports the reading since.
+func (a *app) keyboardShownAt(now time.Time) bool {
+	kb := &a.softKeyboard
+	if now.Sub(kb.readAt) < keyboardPoll {
+		return kb.shown
+	}
+	kb.readAt, kb.shown = now, keyboardShownFn(a)
+	return kb.shown
+}
+
+// setSoftKeyboard asks the keyboard to show, or to go, and asks nothing again
+// until keyboardAgain passed: a keyboard that takes a moment to come or go
+// must not be asked twice, which would undo the first ask.
+func (a *app) setSoftKeyboard(show bool) {
+	kb := &a.softKeyboard
+	if wall := time.Now(); wall.Sub(kb.started) < keyboardAgain {
+		return
+	}
+	kb.started = time.Now()
+	kb.readAt = time.Time{} // read it again next frame
+	if show {
+		a.showSoftKeyboard()
+		return
+	}
+	a.hideSoftKeyboard()
 }
 
 // edited notes that the text field in has the focus, for the touch keyboard,
