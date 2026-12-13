@@ -223,29 +223,31 @@ func (a *app) shellSliderPanel(c *ui.Context, slot shellSideSlot, key string, va
 	box := ui.Box(c.Key(key)).Absolute().Left(left).Top(top).Width(w).Height(hgt).
 		Radius(w / 2).Background(ui.RGBA(0, 0, 0, 0.55)).Border(1, ui.RGBA(255, 255, 255, 0.16)).
 		Label(tl("上下拖动")).Cursor(ui.CursorPointer)
-	// A press anywhere on it, and every move after, come as the pointer's
-	// place while the box is pressed; a finger's drag, which comes as scrolls,
-	// brings the place it is at with each one (input.go).
+	// The fingers that landed on the slider itself, and the mouse while it
+	// presses it: a finger that began elsewhere, a swipe across the picture
+	// that passes over the slider, is not the slider's (Touches).
 	box.HandleInput(func(ev ui.InputEvent) bool {
 		switch ev.Kind {
-		case ui.InputScroll:
-			// A finger cannot hover: a scroll over the slider is a hand on it.
-			v := float64(max(0, min(1, 1-ev.Y/hgt)))
-			a.shell.sliderAt, a.shell.sliderDragging = float32(v), true
-			a.shell.sliderAt0 = c.Now()
-			set(v)
-			return true
 		case ui.InputPointerDown, ui.InputPointerMove, ui.InputPointerUp:
 			return ev.Button == 0
 		}
 		return false
 	})
-	if box.Pressed() {
-		_, y, _ := box.PointerPosition()
+	sliderAt := func(y float32) {
 		v := float64(max(0, min(1, 1-y/hgt)))
-		a.shell.sliderDragging, a.shell.sliderAt = true, float32(v)
+		a.shell.sliderAt, a.shell.sliderDragging = float32(v), true
 		a.shell.sliderAt0 = c.Now()
 		set(v)
+	}
+	for _, f := range box.Touches() {
+		switch f.Phase {
+		case ui.TouchBegan, ui.TouchMoved, ui.TouchStationary:
+			sliderAt(f.Y)
+		}
+	}
+	if box.Pressed() {
+		_, y, _ := box.PointerPosition()
+		sliderAt(y)
 	} else if a.shell.sliderDragging && c.Now().Sub(a.shell.sliderAt0) > 160*time.Millisecond {
 		a.shell.sliderDragging = false
 	}
@@ -884,33 +886,35 @@ func (a *app) shellProgress(c *ui.Context, d shellData) {
 		frac, seeking = a.shell.dragAt, true
 	}
 	bar := ui.Box(c.Key("shell-progress")).Height(20).Grow(1).Label(tl("进度")).Cursor(ui.CursorPointer)
-	// A press on the line, and every move after, come as the pointer's place
-	// while the line is pressed; a finger's drag, which comes as scrolls,
-	// brings the place it is at with each one (input.go).
+	// The fingers that landed on the line itself, and the mouse while it
+	// presses it: a finger that began on the picture seeks as a gesture, and
+	// does not move the line (Touches).
 	bar.HandleInput(func(ev ui.InputEvent) bool {
 		switch ev.Kind {
-		case ui.InputScroll:
-			if a.shell.trackW <= 0 {
-				return false
-			}
-			a.shell.drag, a.shell.dragAt = true, max(0, min(1, ev.X/a.shell.trackW))
-			a.shell.dragAt0 = c.Now()
-			if d.OnSeek != nil {
-				d.OnSeek(time.Duration(float64(d.Of)*float64(a.shell.dragAt)), false)
-			}
-			return true
 		case ui.InputPointerDown, ui.InputPointerMove, ui.InputPointerUp:
 			return ev.Button == 0
 		}
 		return false
 	})
-	if bar.Pressed() && a.shell.trackW > 0 {
-		x, _, _ := bar.PointerPosition()
+	lineAt := func(x float32) {
+		if a.shell.trackW <= 0 {
+			return
+		}
 		a.shell.drag, a.shell.dragAt = true, max(0, min(1, x/a.shell.trackW))
 		a.shell.dragAt0 = c.Now()
 		if d.OnSeek != nil {
 			d.OnSeek(time.Duration(float64(d.Of)*float64(a.shell.dragAt)), false)
 		}
+	}
+	for _, f := range bar.Touches() {
+		switch f.Phase {
+		case ui.TouchBegan, ui.TouchMoved, ui.TouchStationary:
+			lineAt(f.X)
+		}
+	}
+	if bar.Pressed() && a.shell.trackW > 0 {
+		x, _, _ := bar.PointerPosition()
+		lineAt(x)
 	} else if a.shell.drag && c.Now().Sub(a.shell.dragAt0) > 160*time.Millisecond {
 		// The hand is away: the video goes where it left the line.
 		a.shell.drag = false
