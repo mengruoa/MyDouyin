@@ -17,6 +17,7 @@ import (
 var (
 	user32                 = windows.NewLazySystemDLL("user32.dll")
 	procEnumWindows        = user32.NewProc("EnumWindows")
+	procEnumChildWindows   = user32.NewProc("EnumChildWindows")
 	procIsWindowVisible    = user32.NewProc("IsWindowVisible")
 	procGetWindowRect      = user32.NewProc("GetWindowRect")
 	procGetClassNameW      = user32.NewProc("GetClassNameW")
@@ -104,6 +105,24 @@ func main() {
 		fmt.Printf("%s hwnd=%#x visible=%v size=%dx%d at %d,%d class=%q exstyle=%#x\n",
 			name, hwnd, vis != 0, r.Right-r.Left, r.Bottom-r.Top, r.Left, r.Top,
 			windows.UTF16ToString(class[:n]), ex)
+		// The keyboard may be a child of the program's top-level window, which
+		// EnumWindows does not list (Windows 11's TextInputHost hosts its
+		// keyboard in a full-screen window of its own).
+		child := syscall.NewCallback(func(chwnd, _ uintptr) uintptr {
+			var cr rect
+			procGetWindowRect.Call(chwnd, uintptr(unsafe.Pointer(&cr)))
+			cclass := make([]uint16, 256)
+			cn, _, _ := procGetClassNameW.Call(chwnd, uintptr(unsafe.Pointer(&cclass)), uintptr(len(cclass)))
+			cvis, _, _ := procIsWindowVisible.Call(chwnd)
+			cw, ch := cr.Right-cr.Left, cr.Bottom-cr.Top
+			if cw == 0 && ch == 0 {
+				return 1
+			}
+			fmt.Printf("    child hwnd=%#x visible=%v size=%dx%d at %d,%d class=%q\n",
+				chwnd, cvis != 0, cw, ch, cr.Left, cr.Top, windows.UTF16ToString(cclass[:cn]))
+			return 1
+		})
+		procEnumChildWindows.Call(hwnd, child, 0)
 		return 1
 	})
 	procEnumWindows.Call(cb, 0)

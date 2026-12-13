@@ -160,9 +160,12 @@ func shellOpen(path string) error {
 	return nil
 }
 
-// keyboardShown reports whether the touch keyboard shows, which on Windows 10
-// and 11 is not TabTip's window but TextInputHost's.
-func (a *app) keyboardShown() bool { return keyboardWindow() != 0 }
+// keyboardShown reports whether the touch keyboard shows. The WinRT InputPane
+// knows even where the keyboard has no window of its own to find: Windows 11's
+// keyboard is drawn in a full-screen host that shows whether it does or not.
+func (a *app) keyboardShown() bool {
+	return keyboardWindow() != 0
+}
 
 // dumpKeyboardWindows logs every window of the keyboard's programs, so a
 // report shows where the keyboard lives on the Windows at hand, and which of

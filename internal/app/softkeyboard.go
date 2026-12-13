@@ -116,6 +116,7 @@ func (a *app) touchKeyboard(c *ui.Context, textFocused bool) {
 		} else if now.Sub(kb.lostAt) >= keyboardLost {
 			kb.finger, kb.lostAt = false, time.Time{}
 			touchLogf("键盘: 焦点没了, shown=%v → %s", shown, onOff(shown, "请求收起", "什么也不做"))
+			dumpKeyboardWindows() // the windows as they are with the keyboard up
 			if shown { // one the user put away already is nothing to put away
 				a.setSoftKeyboard(false)
 			}
