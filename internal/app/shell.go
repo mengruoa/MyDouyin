@@ -203,6 +203,7 @@ func (a *app) shellSideButton(c *ui.Context, key string, icon *ui.SVG, label str
 // toggleSlider shows s at value, or puts the slider away as it is the one
 // showing.
 func (a *app) toggleSlider(s shellSlider, value float64) {
+	touchLogf("滑块开关 %s → %s", shellSliderName(a.shell.slider), shellSliderName(s))
 	if a.shell.slider == s {
 		a.shell.slider = shellSliderNone
 		return
@@ -233,21 +234,25 @@ func (a *app) shellSliderPanel(c *ui.Context, slot shellSideSlot, key string, va
 		}
 		return false
 	})
-	sliderAt := func(y float32) {
+	sliderAt := func(y float32, from string) {
 		v := float64(max(0, min(1, 1-y/hgt)))
 		a.shell.sliderAt, a.shell.sliderDragging = float32(v), true
 		a.shell.sliderAt0 = c.Now()
+		touchLogf("%s: %s y=%.0f → %.2f", key, from, y, v)
 		set(v)
 	}
 	for _, f := range box.Touches() {
 		switch f.Phase {
 		case ui.TouchBegan, ui.TouchMoved, ui.TouchStationary:
-			sliderAt(f.Y)
+			touchLogf("%s: 手指 %d %s 落点=(%.0f,%.0f) 现在=(%.0f,%.0f) 框=%.0f×%.0f",
+				key, f.ID, touchPhaseName(f.Phase), f.StartX, f.StartY, f.X, f.Y, w, hgt)
+			sliderAt(f.Y, fmt.Sprintf("手指 %d", f.ID))
 		}
 	}
 	if box.Pressed() {
 		_, y, _ := box.PointerPosition()
-		sliderAt(y)
+		touchLogf("%s: 鼠标按着 y=%.0f", key, y)
+		sliderAt(y, "鼠标")
 	} else if a.shell.sliderDragging && c.Now().Sub(a.shell.sliderAt0) > 160*time.Millisecond {
 		a.shell.sliderDragging = false
 	}
@@ -896,12 +901,13 @@ func (a *app) shellProgress(c *ui.Context, d shellData) {
 		}
 		return false
 	})
-	lineAt := func(x float32) {
+	lineAt := func(x float32, from string) {
 		if a.shell.trackW <= 0 {
 			return
 		}
 		a.shell.drag, a.shell.dragAt = true, max(0, min(1, x/a.shell.trackW))
 		a.shell.dragAt0 = c.Now()
+		touchLogf("进度条: %s x=%.0f → %.3f", from, x, a.shell.dragAt)
 		if d.OnSeek != nil {
 			d.OnSeek(time.Duration(float64(d.Of)*float64(a.shell.dragAt)), false)
 		}
@@ -909,12 +915,14 @@ func (a *app) shellProgress(c *ui.Context, d shellData) {
 	for _, f := range bar.Touches() {
 		switch f.Phase {
 		case ui.TouchBegan, ui.TouchMoved, ui.TouchStationary:
-			lineAt(f.X)
+			touchLogf("进度条: 手指 %d %s 落点=(%.0f,%.0f) 现在=(%.0f,%.0f) 框=%.0f",
+				f.ID, touchPhaseName(f.Phase), f.StartX, f.StartY, f.X, f.Y, a.shell.trackW)
+			lineAt(f.X, fmt.Sprintf("手指 %d", f.ID))
 		}
 	}
 	if bar.Pressed() && a.shell.trackW > 0 {
 		x, _, _ := bar.PointerPosition()
-		lineAt(x)
+		lineAt(x, "鼠标")
 	} else if a.shell.drag && c.Now().Sub(a.shell.dragAt0) > 160*time.Millisecond {
 		// The hand is away: the video goes where it left the line.
 		a.shell.drag = false
@@ -954,6 +962,7 @@ func (a *app) shellVolume(c *ui.Context, d shellData) {
 		onOff(silent, "取消静音", "音量"))
 	if b.Clicked() { // a finger opens the slider: there is no hover to
 		open := !a.shell.volume
+		touchLogf("底栏音量面板 %v → %v", a.shell.volume, open)
 		a.shell.closePanels()
 		a.shell.volume = open
 		if silent && d.OnMute != nil { // a press on the speaker brings the sound back
@@ -969,6 +978,7 @@ func (a *app) shellVolume(c *ui.Context, d shellData) {
 				}
 				if ui.Slider(c.Key("shell-volume-slider"), &v, 0, 1).Step(0.05).Width(140).
 					Label(tl("音量")).Changed() && d.OnVolume != nil {
+					touchLogf("底栏音量滑块: %.2f", v)
 					d.OnVolume(v)
 				}
 				ui.Text(c, fmt.Sprintf("%d%%", int(v*100+0.5))).FontSize(11.5).TextColor(vid.muted).Width(34)

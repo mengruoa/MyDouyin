@@ -62,6 +62,45 @@ func TestTouchOneFingerSwipeVideos(t *testing.T) {
 	}
 }
 
+// A finger that began on the picture passes over the shell's open volume
+// slider without turning the sound: the slider follows the fingers that
+// landed on it, and no others, however far they then go.
+func TestTouchSwipePassingOverTheVolumeSlider(t *testing.T) {
+	a, p, tt, _, _ := touchTester(t, 3)
+	a.playerShell = true
+	a.setVolume(0.9, false)
+	tt.Frame()
+	if err := tt.Click("音量"); err != nil {
+		t.Fatalf("音量: %v", err)
+	}
+	tt.Frame()
+	sl, ok := tt.Find("上下拖动")
+	if !ok || sl.H <= 0 {
+		t.Fatalf("the slider: %+v", sl)
+	}
+	// From the picture, clear of the slider, up and across its column: a hand
+	// going up that drifts left, as a thumb does.
+	x0, y0 := sl.X+sl.W+40, sl.Y+sl.H+40
+	x1, y1 := sl.X+sl.W/2, sl.Y+20
+	tt.TouchDown(1, x0, y0)
+	tt.Frame()
+	for i := 1; i <= 8; i++ {
+		f := float32(i) / 8
+		tt.TouchMove(1, x0+(x1-x0)*f, y0+(y1-y0)*f)
+		tt.Frame()
+	}
+	tt.TouchUp(1, x1, y1)
+	tt.Frame()
+	if a.volume != 0.9 {
+		t.Fatalf("a finger passing over the slider turned the sound to %v, want 0.9", a.volume)
+	}
+	tt.Advance(600 * time.Millisecond)
+	tt.Frame()
+	if p.idx != 1 {
+		t.Fatalf("the finger up left the feed on video %d, want 1", p.idx)
+	}
+}
+
 // Two fingers parting size the picture, and 还原屏幕 puts it back whole.
 func TestTouchPinchZooms(t *testing.T) {
 	a, _, tt, x, y := touchTester(t, 2)

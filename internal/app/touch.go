@@ -248,6 +248,7 @@ func (a *app) takeScroll(p touchPlayer) {
 		return
 	}
 	a.touch.scroll = stageScroll{}
+	touchLogf("画面滚动 dx=%.1f dy=%.1f 有手指=%v 有swipe=%v", s.dx, s.dy, a.touch.fingers, p.swipe != nil)
 	if a.touch.fingers || p.swipe == nil {
 		return // a finger made it: one finger up or down turns the sound, sideways seeks
 	}
@@ -277,6 +278,7 @@ func (a *app) touchBegin(now time.Time, fingers int, x, y float32, p touchPlayer
 	if p.span != nil {
 		g.pos, g.of, _ = p.span()
 	}
+	touchLogf("手势开始 手指=%d at=(%.0f,%.0f) 画面=%.0f×%.0f 进度=%v/%v", fingers, x, y, g.w, g.h, g.pos, g.of)
 }
 
 // touchMove goes on with the gesture: past the slop a finger moves the feed on
@@ -318,6 +320,7 @@ func (a *app) touchMove(now time.Time, fingers int, x, y, dist float32, p touchP
 		default:
 			g.mode = touchStep // one finger up or down: another video
 		}
+		touchLogf("手势判定 dx=%.0f dy=%.0f 手指=%d → %s", dx, dy, g.count, touchModeName(g.mode))
 		a.showTouchBar(p, now) // the bar shows the place or the speed a finger sets
 	}
 	switch g.mode {
@@ -346,6 +349,7 @@ func (a *app) showTouchBar(p touchPlayer, now time.Time) {
 func (a *app) touchEnd(now time.Time, p touchPlayer, canceled bool) {
 	g := &a.touch
 	mode := g.mode
+	touchLogf("手势结束 %s 位移=(%.0f,%.0f) 取消=%v", touchModeName(mode), g.x-g.x0, g.y-g.y0, canceled)
 	g.on, g.count, g.mode = false, 0, touchIdle
 	switch mode {
 		case touchBoost:
