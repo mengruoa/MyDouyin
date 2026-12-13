@@ -1813,6 +1813,14 @@ func (a *app) stage(c *ui.Context, p *page) {
 		}
 		now := c.Now()
 		px, py, over := box.PointerPosition()
+		if px != a.shell.lastPx || py != a.shell.lastPy {
+			// The pointer moving brings the bar back, as it did before a tap
+			// put it away (shell.go).
+			if !a.touch.on {
+				a.shell.barHidden = false
+			}
+			a.shell.lastPx, a.shell.lastPy = px, py
+		}
 		overBar := over && bounds.H > 0 && (py >= bounds.H-68 || a.overVideoRotation(px, py, bounds, onOff(s.v.Live != nil, rotationLiveBottom, rotationVODBottom)))
 		overOverlay := over && !a.clear && a.stageHUD.overlayHovered
 		pinned := (!a.clear && (a.keepOverlay || s.descOpen)) || a.paused || a.dragging || a.listen || a.pipOn ||
@@ -1820,6 +1828,9 @@ func (a *app) stage(c *ui.Context, p *page) {
 			a.collectFolders != nil && a.collectFolders.open || a.lv.catOpen ||
 			c.Focused(a.dmBox) || overBar || overOverlay || a.shell.anyPanel()
 		wantControls, hideIn := a.stageHUD.want(s, now, px, py, over, pinned, a.clear)
+		if a.shell.barHidden { // a tap put it away, and only a tap brings it back
+			wantControls, hideIn = false, 0
+		}
 		a.clearStage = true
 		a.stageHUD.visible = wantControls // what a tap toggles (touch.go)
 		if hideIn > 0 {
@@ -2107,6 +2118,9 @@ func (a *app) playbackStatus(c *ui.Context, s *slot) {
 
 func (s *slot) clearDanmaku() {
 	s.danmaku, s.dm = nil, dmField{}
+	// What was loaded goes with them: the next frame loads the comments the
+	// video shows again, as turning 弹幕 back on asks (loadDanmaku).
+	s.dmTo = 0
 }
 
 // caption is the author, the day and the text, over the foot of the video;

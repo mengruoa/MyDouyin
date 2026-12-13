@@ -80,6 +80,7 @@ func TestTouchShellSeekBubble(t *testing.T) {
 		t.Fatalf("the bubble follows the finger: %q", tt.Texts())
 	}
 	tt.Release(bar.X+bar.W*0.75, bar.Y+bar.H/2)
+	tt.Advance(200 * time.Millisecond) // the hand away, the video goes there
 	tt.Frame()
 	if a.shell.drag {
 		t.Fatal("the release ends the drag")

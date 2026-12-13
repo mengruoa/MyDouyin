@@ -107,9 +107,7 @@ func (a *app) biliShell(bp *biliPlayer) shellData {
 		OnFullScreen: func() { a.toggleFullScreen() },
 		OnDanmaku: func() {
 			a.dmOff = !a.dmOff
-			if !a.dmOff && !bp.dmLoaded && !bp.dmLoading {
-				bp.dmLoading = true
-			}
+			a.biliEnsureDanmaku(bp)
 		},
 		OnDanmakuSend: func() { a.biliSendDanmaku(bp) },
 		OnSpeed:       func(v float64) { a.setSpeed(a.mode, v) },

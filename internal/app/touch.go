@@ -88,9 +88,9 @@ type stageTouch struct {
 	w, h    float32 // the picture's size, which its moves are a part of
 	at      time.Time
 	pos, of time.Duration // where the video played then, and how long it is
-	// dist0 and zoom0 are what a pinch began at: the fingers' distance, and
-	// the picture's size then, which their parting multiplies.
-	dist0, zoom0 float32
+	// lastDist and lastX, lastY are where a pinch was the frame before: how far
+	// apart the fingers were, and their middle, which its moves are against.
+	lastDist, lastX, lastY float32
 
 	// wasVisible is whether the bar showed as the fingers landed, which a tap
 	// hides if it did, and shows if it did not.
@@ -175,8 +175,10 @@ func (a *app) touchUpdate(c *ui.Context, p touchPlayer) {
 	if g.pending && now.Sub(g.tapAt) >= touchTapWindow {
 		g.pending = false
 		a.shell.closePanels() // a tap away puts the shell's menus away (shell.go)
+		show := !g.pendingVisible
+		a.shell.barHidden = !show
 		if p.setBar != nil {
-			p.setBar(now, !g.pendingVisible)
+			p.setBar(now, show)
 		}
 	}
 	var down, lifted int
@@ -271,7 +273,7 @@ func (a *app) touchMove(now time.Time, fingers int, x, y, dist float32, p touchP
 		// A second finger: from here on, a pinch, from where they are.
 		g.count, g.mode = 2, touchPinch
 		g.x0, g.y0 = x, y // from where they are: no jump
-		g.dist0, g.zoom0 = dist, a.effectiveVideoZoom()
+		g.lastDist, g.lastX, g.lastY = dist, x, y
 	case fingers > g.count:
 		g.count = min(fingers, 2)
 	}
@@ -281,9 +283,7 @@ func (a *app) touchMove(now time.Time, fingers int, x, y, dist float32, p touchP
 				g.mode = touchBoost
 				a.setTouchBoost(true)
 				a.indicate("倍速", fmt.Sprintf("%gx", a.boostSpeed()))
-				if p.setBar != nil {
-					p.setBar(now, true) // the bar shows the speed a finger sets
-				}
+				a.showTouchBar(p, now) // the bar shows the speed a finger sets
 			}
 			return
 		}
@@ -291,7 +291,7 @@ func (a *app) touchMove(now time.Time, fingers int, x, y, dist float32, p touchP
 		switch {
 		case g.count >= 2:
 			g.mode = touchPinch
-			g.dist0, g.zoom0 = dist, a.effectiveVideoZoom()
+			g.lastDist, g.lastX, g.lastY = dist, x, y
 		case dx > dy && p.span != nil && g.of > 0:
 			g.mode = touchSeek
 		case dx > dy && p.photo != nil:
@@ -301,9 +301,7 @@ func (a *app) touchMove(now time.Time, fingers int, x, y, dist float32, p touchP
 		default:
 			g.mode = touchStep // one finger up or down: another video
 		}
-		if p.setBar != nil {
-			p.setBar(now, true) // the bar shows the place or the speed a finger sets
-		}
+		a.showTouchBar(p, now) // the bar shows the place or the speed a finger sets
 	}
 	switch g.mode {
 	case touchSeek:
@@ -311,19 +309,29 @@ func (a *app) touchMove(now time.Time, fingers int, x, y, dist float32, p touchP
 			p.seekPreview(g.frac())
 		}
 	case touchPinch:
-		if g.dist0 > 0 && dist > 0 {
-			a.pinchTo(g.zoom0 * dist / g.dist0)
+		if g.lastDist > 0 && dist > 0 {
+			a.pinchBy(dist/g.lastDist, x, y, g.w, g.h, x-g.lastX, y-g.lastY)
 		}
+		g.lastDist, g.lastX, g.lastY = dist, x, y
 	}
 }
 
 // touchEnd does what the fingers asked as the last of them lifts.
+// showTouchBar brings the player's bar up as a gesture asks: what a tap put
+// away comes back with it (shell.go).
+func (a *app) showTouchBar(p touchPlayer, now time.Time) {
+	a.shell.barHidden = false
+	if p.setBar != nil {
+		p.setBar(now, true)
+	}
+}
+
 func (a *app) touchEnd(now time.Time, p touchPlayer, canceled bool) {
 	g := &a.touch
 	mode := g.mode
 	g.on, g.count, g.mode = false, 0, touchIdle
 	switch mode {
-	case touchBoost:
+		case touchBoost:
 		a.setTouchBoost(false)
 	case touchSeek:
 		if p.seekEnd != nil {

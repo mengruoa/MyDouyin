@@ -2599,7 +2599,7 @@ func (a *app) pluginStage(c *ui.Context, p *pluginApp, pl *pluginPlayer, attachF
 		posterURL := pluginFirstNonEmpty(pl.detail.Card.PosterURL, pl.card.PosterURL)
 		picture.Children(func() {
 			if pl.pl.vp != nil && !isPluginAudioPlayer(pl.pl.vp) {
-				a.mainVideo.video(c, pl.pl.vp, false, ui.Element{}, radius).Fill().Fit(ui.Contain)
+				a.renderStageVideo(c, pl.pl.vp, box, radius)
 			}
 			if isAudioStage {
 				a.pluginAudioStageCard(c, p, pl, posterURL)

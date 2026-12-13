@@ -2083,12 +2083,23 @@ func (a *app) biliStage(c *ui.Context, b *biliApp, bp *biliPlayer, attachFooter 
 		bounds := box.Bounds()
 		now := c.Now()
 		px, py, over := box.PointerPosition()
+		if px != a.shell.lastPx || py != a.shell.lastPy {
+			// The pointer moving brings the bar back, as it did before a tap
+			// put it away (shell.go).
+			if !a.touch.on {
+				a.shell.barHidden = false
+			}
+			a.shell.lastPx, a.shell.lastPy = px, py
+		}
 		overBar := over && bounds.H > 0 && (py >= bounds.H-72 || a.overVideoRotation(px, py, bounds, rotationVODBottom))
 		overOverlay := over && !a.clear && bp.hud.overlayHovered
 		pinned := bp.paused || bp.dragging || (bp.loading && !a.clear) || bp.errMsg != "" ||
 			bp.qualityOpen || bp.speedOpen || bp.volumeOpen || bp.dmSettingsOpen || bp.subtitleOpen || bp.coinOpen || bp.favOpen || overBar || overOverlay ||
 			bp.sponsor.menuOpen || bp.sponsor.hovered || bp.accel.menuOpen || a.shell.anyPanel()
 		wantControls, hideIn := bp.hud.wantClear(bp.stageKey(), now, px, py, over, pinned, a.clear) // 清屏: the next part shows no bars (#330)
+		if a.shell.barHidden { // a tap put it away, and only a tap brings it back
+			wantControls, hideIn = false, 0
+		}
 		a.clearStage = true
 		bp.hud.visible = wantControls // what a tap toggles (touch.go)
 		if hideIn > 0 {
@@ -2110,7 +2121,9 @@ func (a *app) biliStage(c *ui.Context, b *biliApp, bp *biliPlayer, attachFooter 
 				return
 			}
 			if bp.pl.vp != nil {
-				a.mainVideo.video(c, bp.pl.vp, false, ui.Element{}, radius).Fill().Fit(ui.Contain)
+				// As Douyin's stage draws it: the definition's fit, and a
+				// pinch's zoom about where the fingers are (#shell).
+				a.renderStageVideo(c, bp.pl.vp, box, radius)
 			}
 			if !videoPictureReady(bp.pl.vp) && b != nil && b.img != nil && bp.video.Cover != "" {
 				ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Background(ui.RGB(0, 0, 0)).PassThrough().Children(func() {

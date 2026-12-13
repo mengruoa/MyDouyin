@@ -345,3 +345,192 @@ func TestPreciseScrollGoesOn(t *testing.T) {
 	}
 	t.Fatalf("the fling never stopped: still at %v", st.Y)
 }
+
+// A fling stops where a hand touches the content again, even with a slight
+// push the other way, as a phone's scroll views do.
+func TestPreciseScrollStopsOnAHand(t *testing.T) {
+	var st ui.ScrollState
+	tt := ui.NewTester(func(c *ui.Context) {
+		ui.Scroll(c.Key("list")).Fill().TrackScroll(&st).Children(func() {
+			ui.Column(c).Gap(6).Children(func() {
+				for i := range 60 {
+					ui.Box(c.Key(fmt.Sprint("row", i))).Height(40).Width(200)
+				}
+			})
+		})
+	}, 400, 600)
+	tt.Frame()
+	for range 5 {
+		tt.Scroll(200, 300, 0, 30)
+		tt.Advance(16 * time.Millisecond)
+	}
+	tt.Advance(100 * time.Millisecond)
+	tt.Frame()
+	for range 4 { // it is going on by itself
+		tt.Advance(16 * time.Millisecond)
+		tt.Frame()
+	}
+	going := st.Y
+	// A slight push back up: the content stops there, and does not go on.
+	tt.Scroll(200, 300, 0, -6)
+	tt.Frame()
+	stopped := st.Y
+	for range 10 {
+		tt.Advance(16 * time.Millisecond)
+		tt.Frame()
+	}
+	if st.Y != stopped {
+		t.Fatalf("a hand on the content left the fling going: %v (stopped at %v, was going at %v)", st.Y, stopped, going)
+	}
+}
+
+// A tap puts the bar away while the video is paused, which otherwise keeps it
+// up, and a tap brings it back.
+func TestTouchShellHidesTheBarWhilePaused(t *testing.T) {
+	a, _, tt, x, y := touchTester(t, 1)
+	a.playerShell = true
+	a.paused = true
+	tt.Frame()
+	if !a.stageHUD.visible {
+		t.Fatal("a paused video shows the bar")
+	}
+	fingerTap(tt, x, y)
+	tt.Advance(400 * time.Millisecond)
+	tt.Frame()
+	if a.stageHUD.visible {
+		t.Fatal("a tap put the bar away while paused")
+	}
+	fingerTap(tt, x, y)
+	tt.Advance(400 * time.Millisecond)
+	tt.Frame()
+	if !a.stageHUD.visible {
+		t.Fatal("a second tap brought it back")
+	}
+}
+
+// A finger dragging the shell's slider and its progress line moves them, as a
+// mouse does: Windows sends a finger's drag as precise scrolls, each with
+// where the finger is, which the controls follow.
+func TestTouchShellDragsWithAFinger(t *testing.T) {
+	a, p, tt, _, _ := touchTester(t, 1)
+	p.list[0].v.Duration = time.Minute
+	a.playerShell = true
+	a.setVolume(0.9, false)
+	tt.Frame()
+	if err := tt.Click("音量"); err != nil {
+		t.Fatalf("音量: %v", err)
+	}
+	tt.Frame()
+	sl, ok := tt.Find("上下拖动")
+	if !ok || sl.H <= 0 {
+		t.Fatalf("the slider: %+v", sl)
+	}
+	// A finger down near its top, dragged to its foot: the sound goes down.
+	x, y0, y1 := sl.X+sl.W/2, sl.Y+8, sl.Y+sl.H-8
+	tt.TouchDown(1, x, y0)
+	tt.Press(x, y0) // the press the finger makes
+	tt.Frame()
+	tt.TouchMove(1, x, y1)
+	tt.Scroll(x, y1, 0, 6) // a finger's drag: a precise scroll where it is
+	tt.Frame()
+	tt.TouchUp(1, x, y1)
+	tt.Release(x, y1)
+	tt.Frame()
+	if a.volume > 0.2 {
+		t.Fatalf("a finger down the volume slider left the sound at %v", a.volume)
+	}
+	a.shell.slider = shellSliderNone
+	tt.Frame()
+	// The progress line, a finger on its quarter.
+	bar, ok := tt.Find("进度")
+	if !ok || bar.W <= 0 {
+		t.Fatalf("the progress line: %+v", bar)
+	}
+	bx, by := bar.X+bar.W*0.25, bar.Y+bar.H/2
+	tt.TouchDown(1, bx, by)
+	tt.Press(bx, by)
+	tt.Frame()
+	tt.TouchMove(1, bx+bar.W*0.5, by)
+	tt.Scroll(bx+bar.W*0.5, by, 30, 0)
+	tt.Frame()
+	if !a.shell.drag {
+		t.Fatal("a finger on the line drags it")
+	}
+	tt.TouchUp(1, bx+bar.W*0.5, by)
+	tt.Release(bx+bar.W*0.5, by)
+	tt.Advance(400 * time.Millisecond) // the hand away, the video goes there
+	tt.Frame()
+	if a.shell.drag {
+		t.Fatal("the finger away ends the drag")
+	}
+}
+
+// A pinch zooms about where the fingers are, not the middle of the picture,
+// and moving them while they pinch moves the picture with them.
+func TestTouchPinchAnchorsWhereTheFingersAre(t *testing.T) {
+	a, _, tt, _, _ := touchTester(t, 1)
+	a.playerShell = true
+	a.resetVideoZoom()
+	tt.Frame()
+	w := a.pictureBounds.W
+	if w <= 0 {
+		t.Fatalf("the picture's bounds: %+v", a.pictureBounds)
+	}
+	// Two fingers left of the middle, parting to twice as far.
+	mx, my := w*0.25, float32(300)
+	tt.TouchDown(1, mx-40, my)
+	tt.TouchDown(2, mx+40, my)
+	tt.Frame()
+	tt.TouchMove(1, mx-80, my)
+	tt.TouchMove(2, mx+80, my)
+	tt.Frame()
+	if got := a.effectiveVideoZoom(); got < 1.9 || got > 2.1 {
+		t.Fatalf("parting twice as far: %v, want 2", got)
+	}
+	// The point under the fingers keeps still: the picture moved left of its
+	// middle to make room for it.
+	st := a.dyZoom()
+	// At twice the size, the anchor left of the middle pulls the picture right
+	// by about the distance from the middle to it.
+	if st.panX < w*0.1 || st.panX > w*0.45 {
+		t.Fatalf("pan at the anchor %v, want about %v", st.panX, w*0.25)
+	}
+	// The fingers go right, the same distance apart: the picture follows.
+	before := st.panX
+	tt.TouchMove(1, mx-80+60, my)
+	tt.TouchMove(2, mx+80+60, my)
+	tt.Frame()
+	if got := a.dyZoom().panX; got < before+55 || got > before+65 {
+		t.Fatalf("the picture moved %v with the fingers, want about 60", got-before)
+	}
+	tt.TouchUp(1, mx-20, my)
+	tt.TouchUp(2, mx+140, my)
+	tt.Frame()
+}
+
+// 弹幕 turned off and on again shows the video's comments again: what was
+// loaded goes with the toggle, and loads anew.
+func TestDanmakuComesBackWhenTurnedOnAgain(t *testing.T) {
+	a, p, tt, _, _ := touchTester(t, 1)
+	s := p.list[0]
+	a.playerShell = true
+	tt.Frame()
+	s.dmTo = 32 * time.Second // as though the video had loaded them
+	if err := tt.Click("弹幕"); err != nil {
+		t.Fatalf("弹幕: %v", err)
+	}
+	tt.Frame()
+	if !a.dmOff || len(s.danmaku) != 0 || s.dmTo != 0 {
+		t.Fatalf("off: dmOff=%v %d comments, loaded to %v", a.dmOff, len(s.danmaku), s.dmTo)
+	}
+	if err := tt.Click("弹幕"); err != nil {
+		t.Fatalf("弹幕 again: %v", err)
+	}
+	tt.Frame()
+	if a.dmOff {
+		t.Fatal("on again")
+	}
+	if s.dmTo >= 32*time.Second {
+		t.Fatalf("on again: still loaded to %v, so nothing loads", s.dmTo)
+	}
+}

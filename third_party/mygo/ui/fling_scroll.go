@@ -34,6 +34,11 @@ type scrollSample struct {
 // noteScroll keeps a precise scroll for the fling its stream may leave.
 func (rt *engine) noteScroll(x, y, dx, dy float32, momentum bool, now time.Time) {
 	s := &rt.scrollSample
+	// A hand on the content stops what it left going, as a phone's does: even
+	// a slight push the other way ends the fling there and then.
+	if rt.flinging.on {
+		rt.flinging = fling{}
+	}
 	if momentum {
 		// The system's own momentum, as a trackpad's: it needs no fling of
 		// ours, and ends the stream's.
@@ -44,6 +49,11 @@ func (rt *engine) noteScroll(x, y, dx, dy float32, momentum bool, now time.Time)
 	if s.on && dt > scrollPause {
 		// Another stream, not this one's end: its speed is not ours to keep.
 		s.on, s.vx, s.vy = false, 0, 0
+	}
+	if !s.on {
+		// A new stream's speed is its own: what the last one left is not the
+		// hand's, and after a fling it would start the same one again.
+		s.vx, s.vy = 0, 0
 	}
 	if s.on && dt > 0 {
 		secs := float32(dt.Seconds())

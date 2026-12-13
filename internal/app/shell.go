@@ -36,12 +36,21 @@ type shellState struct {
 	sliderAt float32
 	// sliderDragging says a finger is on the slider, whose value it holds.
 	sliderDragging bool
+	// sliderAt0 is when the hand was last on the slider, which lets go of it.
+	sliderAt0 time.Time
+	// dragAt0 is when the hand was last on the progress line, which seeks where
+	// it left it once the hand is away.
+	dragAt0 time.Time
 	// sideH is the stage's height, which the column and its slider sit in.
 	sideH float32
 	// locked says the player takes no finger but the lock's own.
 	locked bool
-	// zoomPct is the picture's size last told, which a pinch shows as it goes.
-	zoomPct int
+	// barHidden says a tap put the bar away, even while the video is paused,
+	// which otherwise keeps it up; a tap brings it back.
+	barHidden bool
+	// lastPx, lastPy are where the pointer was the frame before: one that moves
+	// brings the bar back, as it did before the tap put it away.
+	lastPx, lastPy float32
 	// trackW is the progress line's width, as it was last drawn: a finger's
 	// x comes from the box's start, and this is where that ends.
 	trackW float32
@@ -82,9 +91,16 @@ var (
 // The three slots keep their places whether or not the player is locked, so
 // the lock a finger locked with is where the same finger lets it go.
 func (a *app) shellSide(c *ui.Context, d shellData, h, alpha float32, active bool) bool {
+	if alpha <= 0.01 && !active {
+		return false
+	}
 	a.shell.sideH = h
 	slots := shellSideSlots(h)
-	col := ui.Column(c.Key("shell-side")).Absolute().Left(shellSideX).Top(slots[0].top).Width(shellSideW).Gap(shellSideGap).AlignItems(ui.Center)
+	col := ui.Column(c.Key("shell-side")).Absolute().Left(shellSideX).Top(slots[0].top).Width(shellSideW).Gap(shellSideGap).AlignItems(ui.Center).
+		Opacity(alpha)
+	if !active {
+		col.PassThrough()
+	}
 	hovered := false
 	col.Children(func() {
 		if a.shell.locked {
@@ -102,11 +118,7 @@ func (a *app) shellSide(c *ui.Context, d shellData, h, alpha float32, active boo
 		if a.shell.locked {
 			icon, label = shellUnlockIcon, "解锁"
 		}
-		b := iconButton(c.Key("shell-lock"), icon, shellSideIcon, onOff(a.shell.locked, vid.accent, white), label)
-		if b.Hovered() {
-			hovered = true
-		}
-		if b.Clicked() {
+		if a.shellSideButton(c, "shell-lock", icon, label, a.shell.locked) {
 			a.shell.locked = !a.shell.locked
 			a.shell.slider = shellSliderNone
 			if a.shell.locked { // what the fingers were doing is done
@@ -137,9 +149,9 @@ func (a *app) shellSide(c *ui.Context, d shellData, h, alpha float32, active boo
 const (
 	shellSideX     = float32(8)
 	shellSideW     = float32(40)
-	shellSideIcon  = float32(19)
-	shellSideGap   = float32(6)
-	shellSideSlotH = float32(36)
+	shellSideIcon  = float32(21)
+	shellSideGap   = float32(8)
+	shellSideSlotH = float32(38)
 )
 
 // shellSideSlot is where one of the column's buttons sits.
@@ -163,12 +175,21 @@ func shellSideSlots(h float32) [3]shellSideSlot {
 	return out
 }
 
-// shellSideButton draws one of the column's buttons and reports a tap on it.
+// shellSideButton draws one of the column's buttons in its circle, as the rail
+// draws its own, and reports a tap on it.
 func (a *app) shellSideButton(c *ui.Context, key string, icon *ui.SVG, label string, on bool) bool {
-	b := iconButton(c.Key(key), icon, shellSideIcon, onOff(on, vid.accent, white), label)
-	if on {
-		b.Background(ui.RGBA(255, 255, 255, 0.18))
+	b := ui.ButtonBase(c.Key(key)).Size(shellSideSlotH, shellSideSlotH).Radius(shellSideSlotH / 2).
+		Center().FocusRing(false).Label(tl(label))
+	bg, ink := ui.RGBA(0, 0, 0, 0.38), white
+	switch {
+	case on:
+		bg, ink = ui.RGBA(255, 255, 255, 0.9), ui.RGB(18, 20, 26)
+	case b.Hovered():
+		bg = ui.RGBA(255, 255, 255, 0.26)
 	}
+	b.Background(bg).Children(func() {
+		ui.Icon(c, icon).Size(shellSideIcon, shellSideIcon).TextColor(ink)
+	})
 	return b.Clicked()
 }
 
@@ -195,42 +216,38 @@ func (a *app) shellSliderPanel(c *ui.Context, slot shellSideSlot, key string, va
 	box := ui.Box(c.Key(key)).Absolute().Left(left).Top(top).Width(w).Height(hgt).
 		Radius(w / 2).Background(ui.RGBA(0, 0, 0, 0.55)).Border(1, ui.RGBA(255, 255, 255, 0.16)).
 		Label(tl("上下拖动")).Cursor(ui.CursorPointer)
+	// A press anywhere on it, and every move after, come as the pointer's
+	// place while the box is pressed; a finger's drag, which comes as scrolls,
+	// brings the place it is at with each one (input.go).
+	box.HandleInput(func(ev ui.InputEvent) bool {
+		switch ev.Kind {
+		case ui.InputScroll:
+			// A finger cannot hover: a scroll over the slider is a hand on it.
+			v := float64(max(0, min(1, 1-ev.Y/hgt)))
+			a.shell.sliderAt, a.shell.sliderDragging = float32(v), true
+			a.shell.sliderAt0 = c.Now()
+			set(v)
+			return true
+		case ui.InputPointerDown, ui.InputPointerMove, ui.InputPointerUp:
+			return ev.Button == 0
+		}
+		return false
+	})
+	if box.Pressed() {
+		_, y, _ := box.PointerPosition()
+		v := float64(max(0, min(1, 1-y/hgt)))
+		a.shell.sliderDragging, a.shell.sliderAt = true, float32(v)
+		a.shell.sliderAt0 = c.Now()
+		set(v)
+	} else if a.shell.sliderDragging && c.Now().Sub(a.shell.sliderAt0) > 160*time.Millisecond {
+		a.shell.sliderDragging = false
+	}
 	box.Draw(func(p *ui.Painter, r ui.Rect) {
 		track := r.W / 2
 		p.Fill(ui.Rect{X: r.X + track - 2, Y: r.Y + 12, W: 4, H: r.H - 24}, ui.RGBA(255, 255, 255, 0.25), 2)
 		fh := (r.H - 24) * frac
 		p.Fill(ui.Rect{X: r.X + track - 2, Y: r.Y + 12 + (r.H - 24) - fh, W: 4, H: fh}, vid.accent, 2)
 		p.Fill(ui.Rect{X: r.X + track - 7, Y: r.Y + 12 + (r.H-24)*(1-frac) - 7, W: 14, H: 14}, white, 7)
-	})
-	at := func(ev ui.InputEvent) float64 {
-		return float64(max(0, min(1, 1-ev.Y/hgt)))
-	}
-	box.HandleInput(func(ev ui.InputEvent) bool {
-		if ev.Button != 0 {
-			return false
-		}
-		switch ev.Kind {
-		case ui.InputPointerDown:
-			a.shell.sliderDragging = true
-			a.shell.sliderAt = float32(at(ev))
-			set(at(ev))
-			return true
-		case ui.InputPointerMove:
-			if !a.shell.sliderDragging {
-				return false
-			}
-			a.shell.sliderAt = float32(at(ev))
-			set(at(ev))
-			return true
-		case ui.InputPointerUp:
-			if !a.shell.sliderDragging {
-				return false
-			}
-			a.shell.sliderDragging = false
-			set(at(ev))
-			return true
-		}
-		return false
 	})
 }
 
@@ -792,7 +809,35 @@ func (a *app) shellProgress(c *ui.Context, d shellData) {
 		frac, seeking = a.shell.dragAt, true
 	}
 	bar := ui.Box(c.Key("shell-progress")).Height(20).Grow(1).Label(tl("进度")).Cursor(ui.CursorPointer)
-	if a.shell.drag && !bar.Pressed() { // the finger lifted where the bar was left behind
+	// A press on the line, and every move after, come as the pointer's place
+	// while the line is pressed; a finger's drag, which comes as scrolls,
+	// brings the place it is at with each one (input.go).
+	bar.HandleInput(func(ev ui.InputEvent) bool {
+		switch ev.Kind {
+		case ui.InputScroll:
+			if a.shell.trackW <= 0 {
+				return false
+			}
+			a.shell.drag, a.shell.dragAt = true, max(0, min(1, ev.X/a.shell.trackW))
+			a.shell.dragAt0 = c.Now()
+			if d.OnSeek != nil {
+				d.OnSeek(time.Duration(float64(d.Of)*float64(a.shell.dragAt)), false)
+			}
+			return true
+		case ui.InputPointerDown, ui.InputPointerMove, ui.InputPointerUp:
+			return ev.Button == 0
+		}
+		return false
+	})
+	if bar.Pressed() && a.shell.trackW > 0 {
+		x, _, _ := bar.PointerPosition()
+		a.shell.drag, a.shell.dragAt = true, max(0, min(1, x/a.shell.trackW))
+		a.shell.dragAt0 = c.Now()
+		if d.OnSeek != nil {
+			d.OnSeek(time.Duration(float64(d.Of)*float64(a.shell.dragAt)), false)
+		}
+	} else if a.shell.drag && c.Now().Sub(a.shell.dragAt0) > 160*time.Millisecond {
+		// The hand is away: the video goes where it left the line.
 		a.shell.drag = false
 		if d.OnSeek != nil && d.Of > 0 {
 			d.OnSeek(time.Duration(float64(d.Of)*float64(a.shell.dragAt)), true)
@@ -820,40 +865,6 @@ func (a *app) shellProgress(c *ui.Context, d shellData) {
 			ui.Text(c, tl(clock(time.Duration(float64(d.Of)*float64(frac))))).FontSize(12).FontWeight(600).
 				TextColor(white).SingleLine()
 		})
-	})
-	bar.HandleInput(func(ev ui.InputEvent) bool {
-		if ev.Button != 0 || a.shell.trackW <= 0 {
-			return false
-		}
-		at := func() float32 { return max(0, min(1, ev.X/a.shell.trackW)) }
-		switch ev.Kind {
-		case ui.InputPointerDown:
-			a.shell.drag, a.shell.dragAt = true, at()
-			if d.OnSeek != nil {
-				d.OnSeek(time.Duration(float64(d.Of)*float64(a.shell.dragAt)), false)
-			}
-			return true
-		case ui.InputPointerMove:
-			if !a.shell.drag {
-				return false
-			}
-			a.shell.dragAt = at()
-			if d.OnSeek != nil {
-				d.OnSeek(time.Duration(float64(d.Of)*float64(a.shell.dragAt)), false)
-			}
-			return true
-		case ui.InputPointerUp:
-			if !a.shell.drag {
-				return false
-			}
-			a.shell.dragAt = at()
-			a.shell.drag = false
-			if d.OnSeek != nil {
-				d.OnSeek(time.Duration(float64(d.Of)*float64(a.shell.dragAt)), true)
-			}
-			return true
-		}
-		return false
 	})
 }
 
@@ -936,3 +947,4 @@ func (a *app) shellEpisodesPanel(c *ui.Context, d shellData) {
 		})
 	})
 }
+

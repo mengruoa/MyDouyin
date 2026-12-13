@@ -1948,7 +1948,7 @@ func (a *app) tvStage(c *ui.Context, t *tvApp, tp *tvPlayer) {
 		}
 		picture.Children(func() {
 			if tp.pl.vp != nil {
-				a.mainVideo.video(c, tp.pl.vp, false, ui.Element{}, radius).Fill().Fit(ui.Contain)
+				a.renderStageVideo(c, tp.pl.vp, box, radius)
 			}
 			if !videoPictureReady(tp.pl.vp) && !tp.live && t.img != nil && tp.vod.CoverURL != "" {
 				ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Background(ui.RGB(0, 0, 0)).PassThrough().Children(func() {

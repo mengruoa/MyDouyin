@@ -76,15 +76,17 @@ func (a *app) setVideoZoom(z float32) {
 	a.toast = fmt.Sprintf("画面缩放：%d%%", pct)
 }
 
-// pinchTo sizes the picture as a pinch asks, without a toast: the stage shows
-// the share as it changes, as a phone's pinch does (touch.go).
-func (a *app) pinchTo(z float32) {
-	a.zoomTo(z)
-	pct := int(math.Round(float64(a.dyZoom().zoom) * 100))
-	if pct != a.shell.zoomPct {
-		a.shell.zoomPct = pct
-		a.indicate("缩放", fmt.Sprintf("%d%%", pct))
-	}
+// pinchBy sizes the picture as a pinch about (mx, my) in the stage w by h asks,
+// and moves it by (dx, dy) as the fingers go: the point of the picture under
+// the fingers stays under them, as PiliPlus' pinch does (touch.go).
+func (a *app) pinchBy(scale, mx, my, w, h, dx, dy float32) {
+	st := a.dyZoom()
+	z0 := max(a.effectiveVideoZoom(), dyZoomMin)
+	nz := max(dyZoomMin, min(dyZoomMax, z0*scale))
+	cx, cy := mx-w/2, my-h/2
+	st.panX = cx + (st.panX-cx)*(nz/z0) + dx
+	st.panY = cy + (st.panY-cy)*(nz/z0) + dy
+	a.zoomTo(nz)
 }
 
 // zoomTo sets the picture's size, 100% to 300%, and lets go of the pan it had

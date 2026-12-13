@@ -88,7 +88,9 @@ func (a *app) douyinShell(p *page, s *slot) shellData {
 		OnFullScreen: func() { a.toggleFullScreen() },
 		OnDanmaku: func() {
 			a.dmOff = !a.dmOff
-			s.clearDanmaku()
+			if a.dmOff {
+				s.clearDanmaku() // off: what flies goes, and loads again when on
+			}
 		},
 		OnDanmakuSend: func() { a.sendBullet(s) },
 		OnSpeed:       func(v float64) { a.setSpeed(a.mode, v) },

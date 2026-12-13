@@ -1845,7 +1845,7 @@ func (a *app) rrStage(c *ui.Context, r *rrApp, rp *rrPlayer, attachFooter bool) 
 
 		picture.Children(func() {
 			if rp.pl.vp != nil {
-				a.mainVideo.video(c, rp.pl.vp, false, ui.Element{}, radius).Fill().Fit(ui.Contain)
+				a.renderStageVideo(c, rp.pl.vp, box, radius)
 			}
 			if !videoPictureReady(rp.pl.vp) && r != nil && r.img != nil && rp.drama.CoverURL != "" {
 				ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Background(ui.RGB(0, 0, 0)).PassThrough().Children(func() {

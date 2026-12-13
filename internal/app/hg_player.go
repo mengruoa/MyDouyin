@@ -2139,7 +2139,7 @@ func (a *app) hgStage(c *ui.Context, h *hgApp, hp *hgPlayer) {
 				return
 			}
 			if hp.pl.vp != nil {
-				a.mainVideo.video(c, hp.pl.vp, false, ui.Element{}, radius).Fill().Fit(ui.Contain)
+				a.renderStageVideo(c, hp.pl.vp, box, radius)
 			}
 			if !videoPictureReady(hp.pl.vp) {
 				a.hgPlaybackCover(c, h, hp.coverOf(hp.epIdx))
