@@ -30,6 +30,13 @@ var user32lazy = windows.NewLazySystemDLL("user32.dll")
 // tabTipWindow is the class of the touch keyboard's window, TabTip.exe's own.
 const tabTipWindow = "IPTip_Main_Window"
 
+// smCxScreen and smCyScreen are SM_CXSCREEN and SM_CYSCREEN: the primary
+// screen, in pixels, which the keyboard is smaller than.
+const (
+	smCxScreen = 0
+	smCyScreen = 1
+)
+
 // touchScreen says whether the machine has a touch screen, where a touch
 // keyboard is of use. DY_TOUCH_KEYBOARD=1 or =0 says so instead of it.
 func touchScreen() bool {
@@ -72,6 +79,14 @@ var enumKeyboardWindow = syscall.NewCallback(func(hwnd, _ uintptr) uintptr {
 	}
 	if r.Right-r.Left < 240 || r.Bottom-r.Top < 120 {
 		return 1 // not the keyboard, which is wide and tall
+	}
+	// TextInputHost keeps a window of the whole screen up whether its keyboard
+	// shows or not, and it belongs to the same program as the keyboard: only a
+	// window smaller than the screen is the keyboard itself.
+	sx, _, _ := user32lazy.NewProc("GetSystemMetrics").Call(smCxScreen)
+	sy, _, _ := user32lazy.NewProc("GetSystemMetrics").Call(smCyScreen)
+	if int64(r.Right-r.Left) >= int64(sx) && int64(r.Bottom-r.Top) >= int64(sy) {
+		return 1 // the whole screen: TextInputHost's own, not the keyboard
 	}
 	var pid uint32
 	user32lazy.NewProc("GetWindowThreadProcessId").Call(hwnd, uintptr(unsafe.Pointer(&pid)))

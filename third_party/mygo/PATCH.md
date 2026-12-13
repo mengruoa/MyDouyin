@@ -61,6 +61,37 @@ own caret (MYGO_CARET=1 logs where it goes).
 
 ## Tried, and reverted: a native edit control behind the text field
 
+## What the caret does, measured
+
+`cmd/caretprobe` shows what Windows reports of a window's caret
+(`GetGUIThreadInfo` for the window's thread) beside what the framework put
+there, and with `MYGO_CARET=1` the framework says the same:
+
+```
+mygo: text input active=true caret=35,64 1x19        # DIPs, as the field drew it
+mygo: caret at 70,128 38 high                        # pixels, at 200% DPI
+caretprobe: thread 48140: caret 0x271960 rc=(70,128)-(71,166) flags=0x0 focus=0x271960
+```
+
+So the caret is there, at the text field, in the window's own thread, which is
+what the touch keyboard and the IME follow: the patch works. `flags` reads 0
+because the caret is hidden (`HideCaret`), the content drawing its own, and
+`GetGUIThreadInfo` still reports where it is.
+
+Whether Windows then *shows* its touch keyboard for it is another matter, and
+not the caret's: in desktop mode the touch keyboard comes by itself only with
+"show the touch keyboard when there's no keyboard attached" set, which a
+2-in-1 with its keyboard on does not have. That is why the app starts the
+keyboard's program itself (softkeyboard.go), and keeps the caret for the IME's
+composition window and for `DY_TOUCH_KEYBOARD=system`.
+
+`cmd/kbprobe` lists the windows of the keyboard's programs. It found the bug
+the app's look for the keyboard had: TextInputHost keeps a window of the whole
+screen up whether its keyboard shows or not, and the app took that for the
+keyboard, so it believed one was always up and started none (and closed that
+window, not the keyboard, when the focus went). Only a window smaller than the
+screen is the keyboard now.
+
 A child `EDIT` at the caret, given the keyboard, is what an editor has and the
 touch keyboard shows for. It was tried and taken back out: the engine reads the
 control taking the keyboard as the window's own focus going
