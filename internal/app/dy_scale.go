@@ -71,6 +71,25 @@ func (a *app) resetVideoZoom() {
 }
 
 func (a *app) setVideoZoom(z float32) {
+	a.zoomTo(z)
+	pct := int(math.Round(float64(a.dyZoom().zoom) * 100))
+	a.toast = fmt.Sprintf("画面缩放：%d%%", pct)
+}
+
+// pinchTo sizes the picture as a pinch asks, without a toast: the stage shows
+// the share as it changes, as a phone's pinch does (touch.go).
+func (a *app) pinchTo(z float32) {
+	a.zoomTo(z)
+	pct := int(math.Round(float64(a.dyZoom().zoom) * 100))
+	if pct != a.shell.zoomPct {
+		a.shell.zoomPct = pct
+		a.indicate("缩放", fmt.Sprintf("%d%%", pct))
+	}
+}
+
+// zoomTo sets the picture's size, 100% to 300%, and lets go of the pan it had
+// as the picture comes back whole.
+func (a *app) zoomTo(z float32) {
 	st := a.dyZoom()
 	z = max(dyZoomMin, min(dyZoomMax, z))
 	if z <= 1.01 {
@@ -81,8 +100,6 @@ func (a *app) setVideoZoom(z float32) {
 		}
 	}
 	st.zoom = float32(math.Round(float64(z)*100) / 100)
-	pct := int(math.Round(float64(st.zoom) * 100))
-	a.toast = fmt.Sprintf("画面缩放：%d%%", pct)
 }
 
 // handleVideoZoomInput intercepts Ctrl/Cmd+Wheel and trackpad pinch gestures

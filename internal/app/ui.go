@@ -1736,6 +1736,11 @@ func (a *app) stage(c *ui.Context, p *page) {
 		box.Background(ui.Color{})
 	}
 	box.HandleInput(func(ev ui.InputEvent) bool {
+		if a.shell.locked {
+			// Locked, the stage's own gestures wait; the lock is a child of it,
+			// and takes its own press (shell.go).
+			return ev.Kind == ui.InputScroll || ev.Kind == ui.InputZoom
+		}
 		if fromFinger(ev) {
 			// A finger's scroll is the gestures', not the wheel's; its press
 			// and release are the buttons' of the bar and the rail, which a
@@ -1775,6 +1780,9 @@ func (a *app) stage(c *ui.Context, p *page) {
 		picture := ui.Box(c.Key("picture")).Absolute().Top(0).Left(0).Right(0).Bottom(0)
 		if !a.pipOn {
 			picture.HandleInput(func(ev ui.InputEvent) bool {
+				if a.shell.locked {
+					return true // locked, the player takes no press but the lock's own (shell.go)
+				}
 				if fromFinger(ev) {
 					return true // a finger's tap, drag or pinch is the gestures' (touchUpdate)
 				}
@@ -3314,6 +3322,9 @@ func wheelVolume(ev ui.InputEvent) (float64, bool) {
 // than going to another episode.
 func (a *app) videoInput(toggle func()) func(ui.InputEvent) bool {
 	return func(ev ui.InputEvent) bool {
+		if a.shell.locked {
+			return true // locked, the player takes no press but the lock's own (shell.go)
+		}
 		if fromFinger(ev) {
 			return true // a finger's tap, drag or pinch is the gestures' (touch.go), not the mouse's
 		}

@@ -348,3 +348,86 @@ func TestTouchShellBiliWorks(t *testing.T) {
 		t.Fatal("the × puts the works away")
 	}
 }
+
+// The stage's left column: 亮度 and 音量 each open a vertical slider that a
+// finger drags, and 锁定 takes every other finger away until it is let go.
+func TestTouchShellSideSlidersAndLock(t *testing.T) {
+	a, _, tt, _, _ := touchTester(t, 1)
+	a.playerShell = true
+	a.brightness = 0
+	a.setVolume(0.5, false)
+	tt.Frame()
+
+	// 亮度: its slider shows, and dragging it down dims the picture.
+	if err := tt.Click("亮度"); err != nil {
+		t.Fatalf("亮度 takes a finger: %v; %q", err, tt.Texts())
+	}
+	tt.Frame()
+	if a.shell.slider != shellSliderBrightness {
+		t.Fatalf("亮度's slider: %v", a.shell.slider)
+	}
+	sl, ok := tt.Find("上下拖动")
+	if !ok || sl.H <= 0 {
+		t.Fatalf("the slider's box: %+v", sl)
+	}
+	tt.Press(sl.X+sl.W/2, sl.Y+10)
+	tt.Frame()
+	tt.Move(sl.X+sl.W/2, sl.Y+sl.H-10)
+	tt.Frame()
+	tt.Release(sl.X+sl.W/2, sl.Y+sl.H-10)
+	tt.Frame()
+	if a.brightness >= 0.99 {
+		t.Fatalf("dragging the slider down left the brightness at %v", a.brightness)
+	}
+	if _, ok := tt.Find("亮度遮罩"); !ok {
+		t.Fatalf("a dimmed picture shows its veil: %q", tt.Texts())
+	}
+
+	// 音量: its slider sets the sound.
+	if err := tt.Click("音量"); err != nil {
+		t.Fatalf("音量 takes a finger: %v; %q", err, tt.Texts())
+	}
+	tt.Frame()
+	if a.shell.slider != shellSliderVolume {
+		t.Fatalf("音量's slider: %v", a.shell.slider)
+	}
+	sl, _ = tt.Find("上下拖动")
+	tt.Press(sl.X+sl.W/2, sl.Y+10)
+	tt.Frame()
+	tt.Move(sl.X+sl.W/2, sl.Y+sl.H*0.8)
+	tt.Frame()
+	tt.Release(sl.X+sl.W/2, sl.Y+sl.H*0.8)
+	tt.Frame()
+	if a.volume >= 0.5 {
+		t.Fatalf("dragging the volume slider down left the sound at %v", a.volume)
+	}
+
+	// 锁定: the bar goes, and no finger of the picture does anything.
+	if err := tt.Click("锁定播放器"); err != nil {
+		t.Fatalf("锁定 takes a finger: %v; %q", err, tt.Texts())
+	}
+	tt.Frame()
+	if !a.shell.locked {
+		t.Fatal("the lock did not lock")
+	}
+	if tt.HasText("弹幕") || tt.HasText("@作者") {
+		t.Fatalf("locked, the bar and caption go: %q", tt.Texts())
+	}
+	paused := a.paused
+	fingerTap(tt, 600, 350)
+	tt.Advance(400 * time.Millisecond)
+	tt.Frame()
+	if a.paused != paused {
+		t.Fatal("locked, a tap on the picture still played or paused it")
+	}
+	if err := tt.Click("解锁"); err != nil {
+		t.Fatalf("解锁 takes a finger: %v; %q", err, tt.Texts())
+	}
+	tt.Frame()
+	if a.shell.locked {
+		t.Fatal("the lock did not let go")
+	}
+	if !tt.HasText("@作者") {
+		t.Fatalf("unlocked, the caption comes back: %q", tt.Texts())
+	}
+}

@@ -12,12 +12,15 @@ import (
 // and 2-in-1s, which report a finger's moves and pressure; a platform that
 // reports none, as macOS's, never sees one):
 //
-//	one finger up or down      turns the sound up or down
+//	one finger up or down      the next video, or the one before, in a feed
 //	one finger left or right   takes the video back or on, from where it plays
-//	two fingers up or down     the next video, or the one before, in a feed
+//	two fingers pinching       zooms the picture in or out, 100% to 300%
 //	a finger held still        plays at 长按倍速 until it lifts (长按倍速)
 //	a tap                      shows the player's bar, or hides it
 //	two taps                   plays or pauses the video
+//
+// The sound and the brightness are the shell's own sliders at the stage's left
+// (shell.go), not gestures: a finger up or down is the feed's now.
 //
 // MyGo hands a finger the mouse's events as well, a tap clicking and a drag
 // scrolling, which the player reads as the mouse's (a click plays or pauses,
@@ -51,9 +54,9 @@ type touchMode uint8
 const (
 	touchIdle touchMode = iota
 	touchTap            // down, not yet moved past the slop nor held
-	touchVolume         // one finger up or down: the sound
 	touchSeek           // one finger left or right: where it plays
-	touchStep           // two fingers up or down: another video
+	touchStep           // one finger up or down: another video
+	touchPinch          // two fingers closing or parting: the picture's size
 	touchBoost          // held still: boostRate until it lifts
 	touchPhoto          // one finger left or right: a 图文 post's pictures
 )
@@ -84,8 +87,10 @@ type stageTouch struct {
 	x, y    float32 // where it is now
 	w, h    float32 // the picture's size, which its moves are a part of
 	at      time.Time
-	vol     float64       // the sound as the gesture began
 	pos, of time.Duration // where the video played then, and how long it is
+	// dist0 and zoom0 are what a pinch began at: the fingers' distance, and
+	// the picture's size then, which their parting multiplies.
+	dist0, zoom0 float32
 
 	// wasVisible is whether the bar showed as the fingers landed, which a tap
 	// hides if it did, and shows if it did not.
@@ -157,6 +162,15 @@ func (a *app) touchUpdate(c *ui.Context, p touchPlayer) {
 	g := &a.touch
 	now := c.Now()
 	a.takeScroll(p)
+	// Locked, the player takes no finger but the lock's own (shell.go): the
+	// gestures wait for it to be let go.
+	if a.shell.locked {
+		if g.boost {
+			a.setTouchBoost(false)
+		}
+		g.on, g.count, g.mode, g.pending = false, 0, touchIdle, false
+		return
+	}
 	// A tap alone shows the bar, or hides it, once another cannot make it two.
 	if g.pending && now.Sub(g.tapAt) >= touchTapWindow {
 		g.pending = false
@@ -168,9 +182,15 @@ func (a *app) touchUpdate(c *ui.Context, p touchPlayer) {
 	var down, lifted int
 	var canceled bool
 	var sx, sy, lx, ly float32
+	var first, second ui.Touch // the first two fingers, whose parting is a pinch
 	for _, f := range p.picture.Touches() {
 		switch f.Phase {
 		case ui.TouchBegan, ui.TouchMoved, ui.TouchStationary:
+			if down == 0 {
+				first = f
+			} else if down == 1 {
+				second = f
+			}
 			down++
 			sx, sy = sx+f.X, sy+f.Y
 		case ui.TouchEnded:
@@ -182,11 +202,15 @@ func (a *app) touchUpdate(c *ui.Context, p touchPlayer) {
 			lx, ly = lx+f.X, ly+f.Y
 		}
 	}
+	var dist float32
+	if down >= 2 {
+		dist = float32(math.Hypot(float64(second.X-first.X), float64(second.Y-first.Y)))
+	}
 	switch {
 	case down > 0 && !g.on:
 		a.touchBegin(now, down, sx/float32(down), sy/float32(down), p)
 	case down > 0:
-		a.touchMove(now, down, sx/float32(down), sy/float32(down), p)
+		a.touchMove(now, down, sx/float32(down), sy/float32(down), dist, p)
 	case g.on && lifted > 0:
 		g.x, g.y = lx/float32(lifted), ly/float32(lifted)
 		a.touchEnd(now, p, canceled)
@@ -231,23 +255,23 @@ func (a *app) touchBegin(now time.Time, fingers int, x, y float32, p touchPlayer
 	if b := p.picture.Bounds(); b.W > 0 && b.H > 0 {
 		g.w, g.h = b.W, b.H
 	}
-	g.vol = a.loudness()
 	if p.span != nil {
 		g.pos, g.of, _ = p.span()
 	}
 }
 
-// touchMove goes on with the gesture: past the slop a finger turns the sound
-// or the place, two move the feed, and one held still plays it faster.
-func (a *app) touchMove(now time.Time, fingers int, x, y float32, p touchPlayer) {
+// touchMove goes on with the gesture: past the slop a finger moves the feed on
+// or the place, two close or part to size the picture, and one held still plays
+// it faster. dist is how far the first two fingers are apart, 0 with one.
+func (a *app) touchMove(now time.Time, fingers int, x, y, dist float32, p touchPlayer) {
 	g := &a.touch
 	g.x, g.y = x, y
 	switch {
 	case g.count == 1 && fingers >= 2:
-		// A second finger: from here on, the feed, and the sound left as it
-		// was.
-		g.count, g.mode = 2, touchStep
+		// A second finger: from here on, a pinch, from where they are.
+		g.count, g.mode = 2, touchPinch
 		g.x0, g.y0 = x, y // from where they are: no jump
+		g.dist0, g.zoom0 = dist, a.effectiveVideoZoom()
 	case fingers > g.count:
 		g.count = min(fingers, 2)
 	}
@@ -258,18 +282,16 @@ func (a *app) touchMove(now time.Time, fingers int, x, y float32, p touchPlayer)
 				a.setTouchBoost(true)
 				a.indicate("倍速", fmt.Sprintf("%gx", a.boostSpeed()))
 				if p.setBar != nil {
-					p.setBar(now, true)
+					p.setBar(now, true) // the bar shows the speed a finger sets
 				}
-				if p.setBar != nil {
-			p.setBar(now, true) // the bar shows the sound, the place or the speed a finger sets
-		}
 			}
 			return
 		}
 		dx, dy := math.Abs(float64(x-g.x0)), math.Abs(float64(y-g.y0))
 		switch {
 		case g.count >= 2:
-			g.mode = touchStep
+			g.mode = touchPinch
+			g.dist0, g.zoom0 = dist, a.effectiveVideoZoom()
 		case dx > dy && p.span != nil && g.of > 0:
 			g.mode = touchSeek
 		case dx > dy && p.photo != nil:
@@ -277,18 +299,20 @@ func (a *app) touchMove(now time.Time, fingers int, x, y float32, p touchPlayer)
 		case dx > dy:
 			g.mode = touchIdle // nothing goes sideways here
 		default:
-			g.mode = touchVolume
+			g.mode = touchStep // one finger up or down: another video
 		}
 		if p.setBar != nil {
-			p.setBar(now, true) // the bar shows the sound, the place or the speed a finger sets
+			p.setBar(now, true) // the bar shows the place or the speed a finger sets
 		}
 	}
 	switch g.mode {
-	case touchVolume:
-		a.touchSound(g.vol - float64(y-g.y0)/math.Max(float64(g.h), 1))
 	case touchSeek:
 		if p.seekPreview != nil {
 			p.seekPreview(g.frac())
+		}
+	case touchPinch:
+		if g.dist0 > 0 && dist > 0 {
+			a.pinchTo(g.zoom0 * dist / g.dist0)
 		}
 	}
 }
@@ -310,6 +334,11 @@ func (a *app) touchEnd(now time.Time, p touchPlayer, canceled bool) {
 		if !canceled && p.step != nil && math.Abs(float64(g.y-g.y0)) >= touchSwipe {
 			// Fingers going up move the feed on, as the wheel's do.
 			p.step(onOff(g.y < g.y0, 1, -1))
+		}
+	case touchPinch:
+		// A pinch back to nothing shows the picture whole again.
+		if !canceled && a.effectiveVideoZoom() <= 1.05 {
+			a.resetVideoZoom()
 		}
 	case touchPhoto:
 		if !canceled && p.photo != nil && math.Abs(float64(g.x-g.x0)) >= touchSwipe {

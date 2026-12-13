@@ -571,6 +571,9 @@ type app struct {
 	// mode draws it instead of its own player (shell.go, Settings → 播放).
 	shell       shellState
 	playerShell bool
+	// brightness is the picture's share of it, 0.2 to 1, which the shell's own
+	// slider sets and a veil over the picture stands in for (shell.go).
+	brightness float64
 	// shellWorks is MyBili's TA的作品 beside the shell's stage (shell_bili.go).
 	shellWorks biliShellWorks
 

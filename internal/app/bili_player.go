@@ -3432,6 +3432,9 @@ const biliRightDoubleWait = 500 * time.Millisecond
 func (a *app) biliPictureInput(bp *biliPlayer) func(ui.InputEvent) bool {
 	left := a.videoInput(a.biliTogglePlay)
 	return func(ev ui.InputEvent) bool {
+		if a.shell.locked {
+			return true // locked, the player takes no press but the lock's own (shell.go)
+		}
 		if fromFinger(ev) { // a finger's gestures are touch.go's (touch.go)
 			return true
 		}

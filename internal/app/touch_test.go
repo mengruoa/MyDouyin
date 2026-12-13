@@ -32,60 +32,64 @@ func fingerTap(tt *ui.Tester, x, y float32) {
 	tt.UsePointer(ui.PointerMouse, 0)
 }
 
-// Two fingers going up move the feed on, and down back: one finger turns the
-// sound there instead.
-func TestTouchTwoFingersSwipeVideos(t *testing.T) {
+// One finger going up moves the feed on, and down back; two fingers parting
+// size the picture instead.
+func TestTouchOneFingerSwipeVideos(t *testing.T) {
 	a, p, tt, x, y := touchTester(t, 3)
 	a.setVolume(0.5, false)
 	swipe := func(dy float32) {
 		tt.TouchDown(1, x, y)
-		tt.TouchDown(2, x+40, y)
-		tt.Frame()
 		tt.TouchMove(1, x, y+dy)
-		tt.TouchMove(2, x+40, y+dy)
 		tt.Frame()
 		tt.TouchUp(1, x, y+dy)
-		tt.TouchUp(2, x+40, y+dy)
 		tt.Frame()
 		tt.Advance(600 * time.Millisecond) // step's own pause between videos
 		tt.Frame()
 	}
 	swipe(-100)
 	if p.idx != 1 {
-		t.Fatalf("two fingers up: video %d, want 1", p.idx)
+		t.Fatalf("a finger up: video %d, want 1", p.idx)
 	}
 	swipe(100)
 	if p.idx != 0 {
-		t.Fatalf("two fingers down: video %d, want 0", p.idx)
+		t.Fatalf("a finger down: video %d, want 0", p.idx)
 	}
 	if a.volume != 0.5 {
-		t.Fatalf("two fingers turned the sound to %v, want 0.5", a.volume)
+		t.Fatalf("a finger turned the sound to %v, want 0.5", a.volume)
+	}
+	if p.idx != 0 {
+		t.Fatalf("the feed ended on video %d", p.idx)
 	}
 }
 
-// One finger going up or down turns the sound, and does not move the feed.
-func TestTouchOneFingerVolume(t *testing.T) {
-	a, p, tt, x, y := touchTester(t, 3)
-	a.setVolume(0.5, false)
-	tt.TouchDown(1, x, y)
+// Two fingers parting size the picture, and 还原屏幕 puts it back whole.
+func TestTouchPinchZooms(t *testing.T) {
+	a, _, tt, x, y := touchTester(t, 2)
+	a.playerShell = true
+	a.resetVideoZoom()
 	tt.Frame()
-	tt.TouchMove(1, x, y-140) // up: louder
+	// Farther apart: the picture grows.
+	tt.TouchDown(1, x-40, y)
+	tt.TouchDown(2, x+40, y)
 	tt.Frame()
-	if a.volume <= 0.5 {
-		t.Fatalf("a finger up: the sound is %v, want more than 0.5", a.volume)
+	tt.TouchMove(1, x-90, y)
+	tt.TouchMove(2, x+90, y)
+	tt.Frame()
+	if got := a.effectiveVideoZoom(); got <= 1.05 {
+		t.Fatalf("two fingers parting: the picture at %v, want more than 1", got)
 	}
-	if a.indicator.label != "音量" {
-		t.Fatalf("a finger up: the indicator says %q", a.indicator.label)
-	}
-	tt.TouchMove(1, x, y+280) // down: quieter than it began
+	tt.TouchUp(1, x-90, y)
+	tt.TouchUp(2, x+90, y)
 	tt.Frame()
-	if a.volume >= 0.5 {
-		t.Fatalf("a finger down: the sound is %v, want less than 0.5", a.volume)
+	if !a.hasCustomZoom() {
+		t.Fatal("the pinch left the picture sized")
 	}
-	tt.TouchUp(1, x, y+280)
+	if err := tt.Click("还原屏幕"); err != nil {
+		t.Fatalf("还原屏幕 takes a finger: %v; %q", err, tt.Texts())
+	}
 	tt.Frame()
-	if p.idx != 0 {
-		t.Fatalf("one finger moved the feed to video %d", p.idx)
+	if a.hasCustomZoom() {
+		t.Fatalf("还原屏幕 left the picture at %v", a.effectiveVideoZoom())
 	}
 }
 
@@ -232,7 +236,8 @@ func TestTouchBarButtonTakesAFinger(t *testing.T) {
 }
 
 // A finger's drag makes the precise scrolls a trackpad's swipe does, and is a
-// gesture's: one finger up turns the sound, and the feed stays.
+// gesture's: one finger up moves the feed on once, and the scrolls it makes do
+// not move it again.
 func TestTouchFingerScrollDoesNotStep(t *testing.T) {
 	a, p, tt, x, y := touchTester(t, 3)
 	a.setVolume(0.5, false)
@@ -245,14 +250,14 @@ func TestTouchFingerScrollDoesNotStep(t *testing.T) {
 	tt.Frame()
 	tt.Advance(600 * time.Millisecond)
 	tt.Frame()
-	if p.idx != 0 {
-		t.Fatalf("a finger's drag moved the feed to video %d", p.idx)
-	}
-	if a.volume <= 0.5 {
-		t.Fatalf("a finger's drag turned the sound to %v, want more than 0.5", a.volume)
-	}
 	tt.TouchUp(1, x, y-60)
 	tt.Frame()
+	if p.idx != 1 {
+		t.Fatalf("a finger's drag moved the feed to video %d, want 1", p.idx)
+	}
+	if a.volume != 0.5 {
+		t.Fatalf("a finger's drag turned the sound to %v, want 0.5", a.volume)
+	}
 }
 
 // A trackpad's swipe still moves the feed, with no finger on the screen.
@@ -268,7 +273,7 @@ func TestTrackpadSwipeStillSteps(t *testing.T) {
 	}
 }
 
-// The mouse's wheel still moves the feed, and a finger's drag does not.
+// A finger's drag and the mouse's wheel both move the feed on, once each.
 func TestTouchDoesNotScrollTheFeed(t *testing.T) {
 	a, p, tt, x, y := touchTester(t, 3)
 	tt.TouchDown(1, x, y)
@@ -277,17 +282,20 @@ func TestTouchDoesNotScrollTheFeed(t *testing.T) {
 	tt.Frame()
 	tt.TouchUp(1, x, y-60)
 	tt.Frame()
-	if p.idx != 0 {
-		t.Fatalf("one finger moved the feed to video %d", p.idx)
-	}
-	tt.Wheel(x, y, 0, 40)
+	tt.Advance(600 * time.Millisecond)
 	tt.Frame()
 	if p.idx != 1 {
-		t.Fatalf("the mouse's wheel moved the feed to video %d, want 1", p.idx)
+		t.Fatalf("one finger moved the feed to video %d, want 1", p.idx)
 	}
-	// The finger turned the sound, as one finger up does; the wheel did not.
+	a.lastNav = time.Time{} // step's own pause between videos, which is the wall's
+	tt.Wheel(x, y, 0, 40)
+	tt.Frame()
+	if p.idx != 2 {
+		t.Fatalf("the mouse's wheel moved the feed to video %d, want 2", p.idx)
+	}
+	// Neither left the video playing faster.
 	if a.touch.boost {
-		t.Fatal("the mouse's wheel left the video boosted")
+		t.Fatal("the gestures left the video boosted")
 	}
 }
 

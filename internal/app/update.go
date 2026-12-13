@@ -3,27 +3,24 @@ package app
 import (
 	"context"
 	"fmt"
-	"net/http"
 	"os"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
-	mygonetproxy "github.com/egoist/mygo/netproxy"
 	"github.com/egoist/mygo/ui"
 
 	"douyin/internal/hub"
-	"douyin/internal/netproxy"
 )
 
-// MyDouyin updates itself with MyGo's signed updates: mygo build signs each
-// release's archive and manifest with the key whose public half mygo.json
-// holds, and they go up with the GitHub release. The app reads the latest
-// release's manifest at launch and every few hours, unless the settings
+// MyDouyin updates itself from its own repository's releases (update_github.go):
+// this fork's builds cannot be signed with the upstream app's key, so the check
+// reads the GitHub releases of updateRepo instead of the signed feed. The app
+// reads the latest release at launch and every few hours, unless the settings
 // turn that off, and when asked there; a newer version shows as a compact pill
 // in the top-right bar, and clicking it opens the release notes and install
-// dialog. A build of go build, which has no key, never checks.
+// dialog. A development build never checks.
 //
 // Installing leaves the running app as it is: the new version runs once the
 // app relaunches. So the download goes on behind the video once the dialog
@@ -63,17 +60,10 @@ type updates struct {
 // watchUpdates checks for a newer version now and every updateEvery, when
 // the build can update itself.
 func (a *app) watchUpdates() {
-	if !mygo.Updater.Enabled() || strings.Contains(appVersion(), "-dev") {
+	if updateRepo == "" || strings.Contains(appVersion(), "-dev") {
 		return
 	}
-	mygo.Updater.SetHTTPClient(&http.Client{Transport: netproxy.WithReleaseMirror(mygonetproxy.Transport().Clone())})
-	a.upd.check = func(ctx context.Context) (*release, error) {
-		u, err := mygo.Updater.Check(ctx)
-		if err != nil || u == nil {
-			return nil, err
-		}
-		return &release{Version: u.Version, Notes: strings.TrimSpace(u.Notes), install: u.Install}, nil
-	}
+	a.upd.check = a.githubUpdateCheck
 	go func() {
 		for {
 			a.post(func() {

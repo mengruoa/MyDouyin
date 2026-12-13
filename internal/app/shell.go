@@ -30,10 +30,31 @@ type shellState struct {
 	descOpen bool
 	drag     bool
 	dragAt   float32
+	// slider is which of the sliders at the stage's left shows — the
+	// brightness, the sound — and sliderAt where a finger dragged it.
+	slider   shellSlider
+	sliderAt float32
+	// sliderDragging says a finger is on the slider, whose value it holds.
+	sliderDragging bool
+	// sideH is the stage's height, which the column and its slider sit in.
+	sideH float32
+	// locked says the player takes no finger but the lock's own.
+	locked bool
+	// zoomPct is the picture's size last told, which a pinch shows as it goes.
+	zoomPct int
 	// trackW is the progress line's width, as it was last drawn: a finger's
 	// x comes from the box's start, and this is where that ends.
 	trackW float32
 }
+
+// shellSlider is one of the two sliders at the stage's left (shell.go).
+type shellSlider uint8
+
+const (
+	shellSliderNone shellSlider = iota
+	shellSliderBrightness
+	shellSliderVolume
+)
 
 // closePanels hides every popover of the shell but the one at keep.
 func (s *shellState) closePanels() {
@@ -44,6 +65,194 @@ func (s *shellState) closePanels() {
 // shellChapterIcon marks the chapters of a video: the marks Douyin puts on the
 // progress bar, as a list.
 var shellChapterIcon = strokeIcon(`<path d="M4 6h10"/><path d="M4 12h7"/><path d="M4 18h10"/><path d="m17 9 4 3-4 3z"/>`)
+
+// The stage's left column: the brightness, the sound, and the lock.
+var (
+	shellSunIcon = strokeIcon(`<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2"/><path d="M12 19.5v2"/>` +
+		`<path d="M2.5 12h2"/><path d="M19.5 12h2"/><path d="m5.2 5.2 1.4 1.4"/><path d="m17.4 17.4 1.4 1.4"/>` +
+		`<path d="m5.2 18.8 1.4-1.4"/><path d="m17.4 6.6 1.4-1.4"/>`)
+	shellLockIcon = strokeIcon(`<rect x="5" y="10.5" width="14" height="10" rx="2.5"/>` +
+		`<path d="M8.5 10.5V7a3.5 3.5 0 0 1 7 0v3.5"/>`)
+	shellUnlockIcon = strokeIcon(`<rect x="5" y="10.5" width="14" height="10" rx="2.5"/>` +
+		`<path d="M8.5 10.5V7a3.5 3.5 0 0 1 6.6-1.6"/>`)
+)
+
+// shellSide is the column at the stage's left — the brightness, the sound and
+// the lock — and the slider one of the first two opens beside it (shell.go).
+// The three slots keep their places whether or not the player is locked, so
+// the lock a finger locked with is where the same finger lets it go.
+func (a *app) shellSide(c *ui.Context, d shellData, h, alpha float32, active bool) bool {
+	a.shell.sideH = h
+	slots := shellSideSlots(h)
+	col := ui.Column(c.Key("shell-side")).Absolute().Left(shellSideX).Top(slots[0].top).Width(shellSideW).Gap(shellSideGap).AlignItems(ui.Center)
+	hovered := false
+	col.Children(func() {
+		if a.shell.locked {
+			ui.Box(c).Size(shellSideIcon+8, shellSideIcon+8)
+			ui.Box(c).Size(shellSideIcon+8, shellSideIcon+8)
+		} else {
+			if b := a.shellSideButton(c, "shell-brightness", shellSunIcon, "亮度", a.shell.slider == shellSliderBrightness); b {
+				a.toggleSlider(shellSliderBrightness, a.brightnessLevel())
+			}
+			if b := a.shellSideButton(c, "shell-volume-side", iconVolume, "音量", a.shell.slider == shellSliderVolume); b {
+				a.toggleSlider(shellSliderVolume, d.Volume)
+			}
+		}
+		icon, label := shellLockIcon, "锁定播放器"
+		if a.shell.locked {
+			icon, label = shellUnlockIcon, "解锁"
+		}
+		b := iconButton(c.Key("shell-lock"), icon, shellSideIcon, onOff(a.shell.locked, vid.accent, white), label)
+		if b.Hovered() {
+			hovered = true
+		}
+		if b.Clicked() {
+			a.shell.locked = !a.shell.locked
+			a.shell.slider = shellSliderNone
+			if a.shell.locked { // what the fingers were doing is done
+				a.setTouchBoost(false)
+				a.touch = stageTouch{}
+			}
+		}
+	})
+	if a.shell.locked { // the lock takes the sliders with the rest
+		return hovered
+	}
+	switch a.shell.slider {
+	case shellSliderBrightness:
+		a.shellSliderPanel(c, slots[0], "shell-brightness-slider", a.brightnessLevel(), func(v float64) {
+			a.brightness = v
+		})
+	case shellSliderVolume:
+		a.shellSliderPanel(c, slots[1], "shell-volume-side-slider", d.Volume, func(v float64) {
+			if d.OnVolume != nil {
+				d.OnVolume(v)
+			}
+		})
+	}
+	return hovered
+}
+
+// shellSide layout: three 36-point buttons, 6 apart, centered down the stage.
+const (
+	shellSideX     = float32(8)
+	shellSideW     = float32(40)
+	shellSideIcon  = float32(19)
+	shellSideGap   = float32(6)
+	shellSideSlotH = float32(36)
+)
+
+// shellSideSlot is where one of the column's buttons sits.
+type shellSideSlot struct{ x, top, w, h float32 }
+
+// shellSideSlots returns where the column's three buttons sit, in the order
+// 亮度, 音量, 锁定, for a stage h high.
+func shellSideSlots(h float32) [3]shellSideSlot {
+	const n = 3
+	total := float32(n)*shellSideSlotH + float32(n-1)*shellSideGap
+	top := (h - total) / 2
+	var out [3]shellSideSlot
+	for i := range out {
+		out[i] = shellSideSlot{
+			x:   shellSideX,
+			top: top + float32(i)*(shellSideSlotH+shellSideGap),
+			w:   shellSideW,
+			h:   shellSideSlotH,
+		}
+	}
+	return out
+}
+
+// shellSideButton draws one of the column's buttons and reports a tap on it.
+func (a *app) shellSideButton(c *ui.Context, key string, icon *ui.SVG, label string, on bool) bool {
+	b := iconButton(c.Key(key), icon, shellSideIcon, onOff(on, vid.accent, white), label)
+	if on {
+		b.Background(ui.RGBA(255, 255, 255, 0.18))
+	}
+	return b.Clicked()
+}
+
+// toggleSlider shows s at value, or puts the slider away as it is the one
+// showing.
+func (a *app) toggleSlider(s shellSlider, value float64) {
+	if a.shell.slider == s {
+		a.shell.slider = shellSliderNone
+		return
+	}
+	a.shell.slider, a.shell.sliderAt = s, float32(max(0, min(1, value)))
+}
+
+// shellSliderPanel is the vertical slider beside the column, at slot: a finger
+// drags it up for more and down for less, as a phone's does (shell.go).
+func (a *app) shellSliderPanel(c *ui.Context, slot shellSideSlot, key string, value float64, set func(v float64)) {
+	const w, hgt = float32(40), float32(168)
+	frac := a.shell.sliderAt
+	if !a.shell.sliderDragging {
+		frac = float32(max(0, min(1, value)))
+	}
+	left := slot.x + slot.w + 6
+	top := min(max(slot.top+slot.h/2-hgt/2, 8), max(8, a.shell.sideH-hgt-8))
+	box := ui.Box(c.Key(key)).Absolute().Left(left).Top(top).Width(w).Height(hgt).
+		Radius(w / 2).Background(ui.RGBA(0, 0, 0, 0.55)).Border(1, ui.RGBA(255, 255, 255, 0.16)).
+		Label(tl("上下拖动")).Cursor(ui.CursorPointer)
+	box.Draw(func(p *ui.Painter, r ui.Rect) {
+		track := r.W / 2
+		p.Fill(ui.Rect{X: r.X + track - 2, Y: r.Y + 12, W: 4, H: r.H - 24}, ui.RGBA(255, 255, 255, 0.25), 2)
+		fh := (r.H - 24) * frac
+		p.Fill(ui.Rect{X: r.X + track - 2, Y: r.Y + 12 + (r.H - 24) - fh, W: 4, H: fh}, vid.accent, 2)
+		p.Fill(ui.Rect{X: r.X + track - 7, Y: r.Y + 12 + (r.H-24)*(1-frac) - 7, W: 14, H: 14}, white, 7)
+	})
+	at := func(ev ui.InputEvent) float64 {
+		return float64(max(0, min(1, 1-ev.Y/hgt)))
+	}
+	box.HandleInput(func(ev ui.InputEvent) bool {
+		if ev.Button != 0 {
+			return false
+		}
+		switch ev.Kind {
+		case ui.InputPointerDown:
+			a.shell.sliderDragging = true
+			a.shell.sliderAt = float32(at(ev))
+			set(at(ev))
+			return true
+		case ui.InputPointerMove:
+			if !a.shell.sliderDragging {
+				return false
+			}
+			a.shell.sliderAt = float32(at(ev))
+			set(at(ev))
+			return true
+		case ui.InputPointerUp:
+			if !a.shell.sliderDragging {
+				return false
+			}
+			a.shell.sliderDragging = false
+			set(at(ev))
+			return true
+		}
+		return false
+	})
+}
+
+// shellZoomReset puts the picture back whole after a pinch, at the stage's
+// foot, as PiliPlus does (shell.go).
+func (a *app) shellZoomReset(c *ui.Context) {
+	if !a.hasCustomZoom() {
+		return
+	}
+	ui.Row(c.Key("shell-zoom-row")).Absolute().Left(0).Right(0).Bottom(52).Justify(ui.Center).PassThrough().Children(func() {
+		b := ui.ButtonBase(c.Key("shell-zoom-reset")).Height(32).PaddingX(14).Gap(7).Radius(999).
+			AlignItems(ui.Center).FocusRing(false).Background(ui.RGBA(0, 0, 0, 0.62)).
+			Border(1, ui.RGBA(255, 255, 255, 0.18)).Label(tl("还原屏幕"))
+		b.Children(func() {
+			ui.Icon(c, iconShrink).Size(15, 15).TextColor(white)
+			ui.Text(c, tl("还原屏幕")).FontSize(12.5).FontWeight(600).TextColor(white).SingleLine()
+		})
+		if b.Clicked() {
+			a.resetVideoZoom()
+		}
+	})
+}
 
 // anyPanel tells that one of the shell's popovers is open, which keeps the bar
 // up as the mode's own popovers do.
@@ -194,7 +403,17 @@ func shellTopics(tags []string) string {
 // taking no pointer while it is not active, and reports whether the pointer is
 // over one of its own overlays.
 func (a *app) shellStage(c *ui.Context, d shellData, w, h, alpha float32, active bool) bool {
+	a.shellVeil(c)
+	if a.shell.locked {
+		// Locked, the player takes no finger but the lock's own: the caption,
+		// the rail and the bar go, and the gestures wait (touch.go).
+		a.shellSide(c, d, h, alpha, active)
+		return false
+	}
 	hovered := false
+	if a.shellSide(c, d, h, alpha, active) {
+		hovered = true
+	}
 	if a.shellRail(c, d, h, alpha, active) {
 		hovered = true
 	}
@@ -206,7 +425,30 @@ func (a *app) shellStage(c *ui.Context, d shellData, w, h, alpha float32, active
 	if d.Panels != nil {
 		d.Panels(c)
 	}
+	a.shellZoomReset(c)
 	return hovered
+}
+
+// shellVeil dims the picture as the brightness slider says: the video's own
+// brightness is the dimming a screen's backlight cannot be asked for, so a
+// black veil over the picture stands in for it (shell.go).
+func (a *app) shellVeil(c *ui.Context) {
+	dim := 1 - a.brightnessLevel()
+	if dim <= 0.004 {
+		return
+	}
+	ui.Box(c.Key("shell-dim")).Absolute().Top(0).Left(0).Right(0).Bottom(0).
+		Background(ui.RGBA(0, 0, 0, float32(dim))).PassThrough().Label(tl("亮度遮罩"))
+}
+
+// brightnessLevel is the picture's brightness, 1 until the slider says less,
+// and never below brightnessLeast, past which the picture is not seen.
+func (a *app) brightnessLevel() float64 {
+	const brightnessLeast = 0.2
+	if a.brightness <= 0 {
+		return 1
+	}
+	return max(brightnessLeast, min(1, a.brightness))
 }
 
 // shellCaption is the caption at the stage's foot left: @人名 · 日期, B站's
