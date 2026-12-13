@@ -174,6 +174,9 @@ func (a *app) observeTouch(fingers []ui.Touch) {
 	a.touch.fingers = len(fingers) > 0
 	for _, f := range fingers {
 		if f.Phase == ui.TouchBegan {
+			// Whether a field had the focus as the finger landed tells a tap
+			// that takes it from one that takes the focus away.
+			a.softKeyboard.tapWasEditing = a.textEditing
 			a.softKeyboard.tapped = true
 			return
 		}

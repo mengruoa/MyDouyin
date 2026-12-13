@@ -12,3 +12,6 @@ func (a *app) hideSoftKeyboard() {}
 
 // keyboardShown reports no keyboard, where the system has none of its own.
 func (a *app) keyboardShown() bool { return false }
+
+// dumpKeyboardWindows logs nothing where the system has no touch keyboard.
+func dumpKeyboardWindows() {}

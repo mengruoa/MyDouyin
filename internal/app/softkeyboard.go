@@ -21,6 +21,10 @@ import (
 type softKeyboard struct {
 	text   bool // a text field has the focus
 	tapped bool // a finger tapped one, which shows the keyboard
+	// tapWasEditing is whether a text field had the focus when the finger
+	// landed: a tap that takes a field's focus asks for the keyboard, and a
+	// tap that takes the focus away — the blur itself — must not.
+	tapWasEditing bool
 	finger bool // a finger showed it, which shows it again as the window returns
 	// started is when the app last started the keyboard's program: starting it
 	// again toggles it, so one it started twice goes at once.
@@ -83,18 +87,25 @@ func (a *app) touchKeyboard(c *ui.Context, textFocused bool) {
 	now := c.Now()
 	shown := a.keyboardShownAt(now)
 	tapped := kb.tapped
+	wasEditing := kb.tapWasEditing
 	if textFocused {
 		// A tap is the field's from the frame the field has the focus: the
 		// frame a finger lands in builds the field before the app knows it took
 		// the focus, so the tap waits one frame for it.
-		kb.tapped = false
+		kb.tapped, kb.tapWasEditing = false, false
 	}
 	switch {
-	case textFocused && tapped: // a finger on a field asks for the keyboard
+	case textFocused && tapped && !wasEditing:
+		// A finger taking a field's focus asks for the keyboard; one that takes
+		// the focus away — the blur itself — does not, or putting the keyboard
+		// away would show it.
 		kb.lostAt = time.Time{}
 		if !shown { // one that shows already is not asked again, which toggles it off
 			kb.finger = true
+			touchLogf("键盘: 手指点了文本框, shown=%v → 请求弹出", shown)
 			a.setSoftKeyboard(true)
+		} else {
+			touchLogf("键盘: 手指点了文本框, 已弹着 → 不动")
 		}
 	case !textFocused && kb.finger: // it is up, and the focus went
 		// It stays up through a frame's blip, the focus of a field rebuilt or
@@ -104,6 +115,7 @@ func (a *app) touchKeyboard(c *ui.Context, textFocused bool) {
 			c.After(keyboardLost)
 		} else if now.Sub(kb.lostAt) >= keyboardLost {
 			kb.finger, kb.lostAt = false, time.Time{}
+			touchLogf("键盘: 焦点没了, shown=%v → %s", shown, onOff(shown, "请求收起", "什么也不做"))
 			if shown { // one the user put away already is nothing to put away
 				a.setSoftKeyboard(false)
 			}
@@ -122,7 +134,12 @@ func (a *app) keyboardShownAt(now time.Time) bool {
 	if now.Sub(kb.readAt) < keyboardPoll {
 		return kb.shown
 	}
-	kb.readAt, kb.shown = now, keyboardShownFn(a)
+	up := keyboardShownFn(a)
+	if up != kb.shown {
+		touchLogf("键盘: shown %v → %v", kb.shown, up)
+		dumpKeyboardWindows()
+	}
+	kb.readAt, kb.shown = now, up
 	return kb.shown
 }
 

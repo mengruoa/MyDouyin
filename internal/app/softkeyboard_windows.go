@@ -164,6 +164,52 @@ func shellOpen(path string) error {
 // and 11 is not TabTip's window but TextInputHost's.
 func (a *app) keyboardShown() bool { return keyboardWindow() != 0 }
 
+// dumpKeyboardWindows logs every window of the keyboard's programs, so a
+// report shows where the keyboard lives on the Windows at hand, and which of
+// them the app's look for it takes.
+func dumpKeyboardWindows() {
+	if !touchLogOn() {
+		return
+	}
+	sx, _, _ := user32lazy.NewProc("GetSystemMetrics").Call(smCxScreen)
+	sy, _, _ := user32lazy.NewProc("GetSystemMetrics").Call(smCyScreen)
+	type win struct {
+		hwnd           uintptr
+		vis            bool
+		r              struct{ Left, Top, Right, Bottom int32 }
+		class, program string
+		isKb           bool
+	}
+	var wins []win
+	cb := syscall.NewCallback(func(hwnd, _ uintptr) uintptr {
+		var pid uint32
+		user32lazy.NewProc("GetWindowThreadProcessId").Call(hwnd, uintptr(unsafe.Pointer(&pid)))
+		name := strings.ToLower(filepath.Base(processImage(pid)))
+		if !keyboardPrograms[name] {
+			return 1
+		}
+		w := win{hwnd: hwnd, program: name}
+		v, _, _ := user32lazy.NewProc("IsWindowVisible").Call(hwnd)
+		w.vis = v != 0
+		user32lazy.NewProc("GetWindowRect").Call(hwnd, uintptr(unsafe.Pointer(&w.r)))
+		class := make([]uint16, 256)
+		n, _, _ := user32lazy.NewProc("GetClassNameW").Call(hwnd, uintptr(unsafe.Pointer(&class[0])), uintptr(len(class)))
+		w.class = syscall.UTF16ToString(class[:n])
+		wd, ht := w.r.Right-w.r.Left, w.r.Bottom-w.r.Top
+		w.isKb = w.vis && wd >= 240 && ht >= 120 && !(int64(wd) >= int64(sx) && int64(ht) >= int64(sy))
+		wins = append(wins, w)
+		return 1
+	})
+	user32lazy.NewProc("EnumWindows").Call(cb, 0)
+	for _, w := range wins {
+		touchLogf("键盘窗口: %s %#x visible=%v %dx%d at %d,%d class=%q 是键盘=%v",
+			w.program, w.hwnd, w.vis, w.r.Right-w.r.Left, w.r.Bottom-w.r.Top, w.r.Left, w.r.Top, w.class, w.isKb)
+	}
+	if len(wins) == 0 {
+		touchLogf("键盘窗口: 没有键盘程序的窗口")
+	}
+}
+
 // showSoftKeyboard starts the touch keyboard, where the machine has a touch
 // screen and the program is there, as the taskbar's keyboard button does.
 func (a *app) showSoftKeyboard() {
@@ -178,6 +224,7 @@ func (a *app) showSoftKeyboard() {
 		log.Printf("touch keyboard: starting TabTip: %v", err)
 		return
 	}
+	touchLogf("键盘: 启动 TabTip")
 	log.Printf("touch keyboard: started for a text field a finger tapped")
 }
 
@@ -196,11 +243,14 @@ func (a *app) hideSoftKeyboard() {
 		if hwnd != 0 {
 			const wmClose = 0x0010
 			user32lazy.NewProc("PostMessageW").Call(hwnd, wmClose, 0, 0)
+			touchLogf("键盘: WM_CLOSE IPTip %#x", hwnd)
 			log.Printf("touch keyboard: no text field has the focus, closing IPTip_Main_Window")
 			return
 		}
 	}
-	if keyboardWindow() == 0 {
+	hwnd := keyboardWindow()
+	if hwnd == 0 {
+		touchLogf("键盘: 没找到键盘窗口")
 		return
 	}
 	path := tabTipPath()
@@ -211,5 +261,6 @@ func (a *app) hideSoftKeyboard() {
 		log.Printf("touch keyboard: hiding: %v", err)
 		return
 	}
+	touchLogf("键盘: 再次启动 TabTip 以收起 (窗口 %#x)", hwnd)
 	log.Printf("touch keyboard: no text field has the focus, toggled it away")
 }
