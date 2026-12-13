@@ -54,6 +54,7 @@ type settings struct {
 	SpeedStep             float64       `json:"speedStep,omitempty"` // 调速步进 of the speed keys
 	BoostSpeed            float64       `json:"boostSpeed,omitempty"` // 长按倍速: what a finger held on the picture, or → held, plays at
 	PlayerShell           bool          `json:"playerShell,omitempty"` // 触屏播放器外壳: Douyin's player drawn over every mode (shell.go)
+	PlayEnd               string        `json:"playEnd,omitempty"`     // 播完播放: "", "pause", "repeat", "next", "reverse" (播放设置)
 	Muted                 bool          `json:"muted"`
 	AutoUpdate            bool          `json:"autoUpdate"`
 	Theme                 string        `json:"theme,omitempty"` // "", "light", or "dark"
@@ -214,6 +215,7 @@ func (s settings) equal(other settings) bool {
 		s.SpeedStep == other.SpeedStep &&
 		s.BoostSpeed == other.BoostSpeed &&
 		s.PlayerShell == other.PlayerShell &&
+		s.PlayEnd == other.PlayEnd &&
 		s.Muted == other.Muted &&
 		s.AutoUpdate == other.AutoUpdate &&
 		s.Theme == other.Theme &&
@@ -418,6 +420,7 @@ func (a *app) loadSettings(file string) {
 	a.speedStep = s.SpeedStep
 	a.boost = s.BoostSpeed
 	a.playerShell = s.PlayerShell
+	a.setPlayEnd(s.PlayEnd)
 	a.setKeyBindings(resolveKeys(s.KeyBindings))
 	a.subtitlesOff = s.Subtitles != nil && !*s.Subtitles
 	a.subTranslateOff = s.SubTranslate != nil && !*s.SubTranslate
@@ -569,6 +572,7 @@ func (a *app) current() settings {
 		SpeedStep:             a.playSpeedStep(),
 		BoostSpeed:            a.boostSpeed(),
 		PlayerShell:           a.playerShell,
+		PlayEnd:               a.playEnd,
 		Muted:                 a.muted,
 		AutoUpdate:            a.upd.auto,
 		Theme:                 a.orbit.theme,
@@ -1824,6 +1828,16 @@ func (a *app) settingsWatchBody(s *settingsUI) {
 	s.group("通用播放", func() {
 		s.row("播完自动连播", "当前视频结束后自动切到下一个", func() {
 			ui.Switch(c.Key("autoNext"), &a.autoNext).Label(tl("连播开关"))
+		})
+		s.row("播完播放", "一个视频结束后：暂停、重播当前、或接着播下一个（顺序/逆序没有下一个时重播当前）", func() {
+			labels := []string{playEndLabel(playEndDefault)}
+			for _, m := range playEndModes {
+				labels = append(labels, playEndLabel(m))
+			}
+			cur := playEndLabel(a.playEnd)
+			s.seg("playEnd", "播完播放选择", cur, labels, func(v string) {
+				a.setPlayEnd(playEndValue(v))
+			})
 		})
 		s.row("音量均衡", "自动平衡不同视频和直播间的响度差异", func() {
 			on := a.loudnessNorm

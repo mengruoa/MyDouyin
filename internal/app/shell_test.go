@@ -432,3 +432,30 @@ func TestTouchShellSideSlidersAndLock(t *testing.T) {
 		t.Fatalf("unlocked, the caption comes back: %q", tt.Texts())
 	}
 }
+
+// A paused video's play button, in the middle of the picture, plays it again
+// with a tap; a tap elsewhere still shows or hides the bar.
+func TestTouchShellPlayButton(t *testing.T) {
+	a, _, tt, x, y := touchTester(t, 1)
+	a.playerShell = true
+	a.paused = true
+	a.sync()
+	tt.Frame()
+	if err := tt.Click("播放"); err != nil {
+		t.Fatalf("the play button takes a tap: %v; %q", err, tt.Texts())
+	}
+	tt.Frame()
+	if a.paused {
+		t.Fatal("the play button did not play the video")
+	}
+	a.paused = true
+	a.sync()
+	tt.Frame()
+	barWas := a.stageHUD.visible
+	fingerTap(tt, x, y)
+	tt.Advance(400 * time.Millisecond)
+	tt.Frame()
+	if a.stageHUD.visible == barWas {
+		t.Fatalf("a tap away from the button still toggles the bar (was %v)", barWas)
+	}
+}

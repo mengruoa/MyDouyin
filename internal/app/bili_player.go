@@ -2989,6 +2989,12 @@ func (a *app) biliDrawer(c *ui.Context, b *biliApp, bp *biliPlayer, sideW float3
 				}
 				if immersive {
 					ui.Spacer(c)
+					// 播放量 and 弹幕量 beside the ×, as Douyin's panel says
+					// what the video is worth (shell_bili.go).
+					if bp.video.Stat.View > 0 || bp.video.Stat.Danmaku > 0 {
+						ui.Text(c, tl(fmt.Sprintf("播放 %s · 弹幕 %s", biliCount(bp.video.Stat.View), biliCount(bp.video.Stat.Danmaku)))).
+							FontSize(11.5).TextColor(pal.faint).SingleLine().Shrink(0)
+					}
 					if iconButton(c.Key("bili-drawer-close"), iconClose, 14, pal.muted, "收起侧栏").Clicked() {
 						bp.drawerOpen = false
 					}
@@ -3448,7 +3454,7 @@ func (a *app) biliPictureInput(bp *biliPlayer) func(ui.InputEvent) bool {
 		if a.shell.locked {
 			return true // locked, the player takes no press but the lock's own (shell.go)
 		}
-		if fromFinger(ev) { // a finger's gestures are touch.go's (touch.go)
+		if a.fingerInput(ev) { // a finger's gestures are touch.go's (touch.go)
 			return true
 		}
 		if ev.Button != 1 || ev.Kind != ui.InputPointerDown && ev.Kind != ui.InputPointerUp {

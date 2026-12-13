@@ -692,6 +692,92 @@ func onArrow(c *ui.Context, arrow ui.Key, letters bool, f func()) {
 // boostRate is what a held → plays at until 长按倍速 says otherwise.
 const boostRate = 2
 
+// The choices of 播放设置: what a video does when it ends.
+const (
+	playEndDefault = ""       // 连播's own开关 decide
+	playEndPause   = "pause"  // 播完暂停
+	playEndRepeat  = "repeat" // 重播当前
+	playEndNext    = "next"   // 顺序连播
+	playEndReverse = "reverse" // 逆序连播
+)
+
+// playEndModes are the choices in the order the menus list them.
+var playEndModes = []string{playEndPause, playEndRepeat, playEndNext, playEndReverse}
+
+// playEndLabel names one of them.
+func playEndLabel(mode string) string {
+	switch mode {
+	case playEndPause:
+		return "播完暂停"
+	case playEndRepeat:
+		return "重播当前"
+	case playEndNext:
+		return "顺序连播"
+	case playEndReverse:
+		return "逆序连播"
+	}
+	return "跟随连播"
+}
+
+// playEndValue is the mode playEndLabel names.
+func playEndValue(label string) string {
+	for _, m := range append([]string{playEndDefault}, playEndModes...) {
+		if playEndLabel(m) == label {
+			return m
+		}
+	}
+	return playEndDefault
+}
+
+// playEndMode is what a video does when it ends: 播放设置's own, or 连播's
+// switches where it is not set, which are the same three it offers.
+func (a *app) playEndMode() string {
+	switch a.playEnd {
+	case playEndPause, playEndRepeat, playEndNext, playEndReverse:
+		return a.playEnd
+	}
+	switch {
+	case !a.autoNext:
+		return playEndRepeat
+	case a.reverseNext:
+		return playEndReverse
+	}
+	return playEndNext
+}
+
+// setPlayEnd sets 播放设置, and the 连播 switches it stands for: 播完暂停 and
+// 重播当前 stop after one video, the two 连播 go on, and only 播完暂停 lets the
+// video stop at its end rather than loop.
+func (a *app) setPlayEnd(mode string) {
+	switch mode {
+	case playEndPause, playEndRepeat:
+		a.autoNext, a.reverseNext = false, false
+	case playEndNext:
+		a.autoNext, a.reverseNext = true, false
+	case playEndReverse:
+		a.autoNext, a.reverseNext = true, true
+	default:
+		mode = playEndDefault
+	}
+	a.playEnd = mode
+	a.syncPlayEndLoop()
+}
+
+// syncPlayEndLoop tells the video showing whether it loops: 播完暂停 does not.
+func (a *app) syncPlayEndLoop() {
+	loop := a.playEndMode() != playEndPause
+	for _, p := range a.pages {
+		for _, s := range p.list {
+			if s.live != nil {
+				s.live.SetLoop(loop)
+			}
+		}
+	}
+	if a.bili != nil && a.bili.player != nil && a.bili.player.pl.live != nil {
+		a.bili.player.pl.live.SetLoop(loop)
+	}
+}
+
 // boostHoldDelay is how long → must be held before entering boostRate,
 // independent of the OS keyboard repeat delay (#475).
 const boostHoldDelay = 300 * time.Millisecond

@@ -449,6 +449,7 @@ type app struct {
 	fwd            forward            // → held down (shortcuts.go)
 	autoNext       bool               // 连播: the next video once one ends, rather than again
 	reverseNext    bool               // 倒序连播: in an author's works or a 合集, 连播 goes up the list (#229)
+	playEnd        string             // 播放设置: what a video does when it ends ("" for 连播's own, see playEndMode)
 	followLatest   bool               // 关注 sorted 最新: the newest videos first, not Douyin's order (#227)
 	followFilter   string             // 关注 filter: "" (全部), "live" (直播中), "video" (视频)
 	searchVideos   bool               // 抖音 searches 视频 only, not 综合 (#358)
@@ -4483,8 +4484,11 @@ func (a *app) advanceAfterFrame(p *page, s *slot) {
 			return
 		}
 		d := a.autoStep(p)
-		if p.idx+d < 0 { // 倒序连播 at the top: the video plays again
-			a.toast = "倒序连播已到第一个视频"
+		if p.idx+d < 0 || p.idx+d >= len(p.list) {
+			// 连播 with nothing to go on to, as at the top of 倒序连播 or the
+			// end of the list: the video plays again.
+			a.seek(s, 0)
+			a.toast = "没有下一个视频，重播当前"
 			return
 		}
 		a.lastNav = time.Time{}
@@ -4555,6 +4559,11 @@ func (a *app) watch(s *slot, at time.Duration) bool {
 		a.markWatched(s.v)
 	}
 	looped := at+time.Second < s.lastAt
+	if a.playEndMode() == playEndPause && s.v.Live == nil && s.v.Duration > 0 &&
+		at >= s.v.Duration-400*time.Millisecond && !a.paused {
+		// 播完暂停: the video does not loop, and stops at its end.
+		a.paused = true
+	}
 	if looped {
 		s.clearDanmaku()
 		s.dmTo, s.dmLoading = 0, false

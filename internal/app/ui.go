@@ -1741,7 +1741,7 @@ func (a *app) stage(c *ui.Context, p *page) {
 			// and takes its own press (shell.go).
 			return ev.Kind == ui.InputScroll || ev.Kind == ui.InputZoom
 		}
-		if fromFinger(ev) {
+		if a.fingerInput(ev) {
 			// A finger's scroll is the gestures', not the wheel's; its press
 			// and release are the buttons' of the bar and the rail, which a
 			// handler that took them would take from them.
@@ -1783,7 +1783,7 @@ func (a *app) stage(c *ui.Context, p *page) {
 				if a.shell.locked {
 					return true // locked, the player takes no press but the lock's own (shell.go)
 				}
-				if fromFinger(ev) {
+				if a.fingerInput(ev) {
 					return true // a finger's tap, drag or pinch is the gestures' (touchUpdate)
 				}
 				return a.pictureInput(p, ev)
@@ -3339,7 +3339,7 @@ func (a *app) videoInput(toggle func()) func(ui.InputEvent) bool {
 		if a.shell.locked {
 			return true // locked, the player takes no press but the lock's own (shell.go)
 		}
-		if fromFinger(ev) {
+		if a.fingerInput(ev) {
 			return true // a finger's tap, drag or pinch is the gestures' (touch.go), not the mouse's
 		}
 		switch {

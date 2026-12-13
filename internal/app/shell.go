@@ -41,6 +41,11 @@ type shellState struct {
 	// dragAt0 is when the hand was last on the progress line, which seeks where
 	// it left it once the hand is away.
 	dragAt0 time.Time
+	// slideFrom and slideTo are the covers of a video stepped from and to, which
+	// slide past each other as Douyin's do (shellStage); slideAt is when.
+	slideFrom, slideTo string
+	slideAt            time.Time
+	slideDir           int
 	// sideH is the stage's height, which the column and its slider sit in.
 	sideH float32
 	// locked says the player takes no finger but the lock's own.
@@ -355,6 +360,9 @@ type shellData struct {
 	// Panels draws what only this mode has over the stage, after the shell's
 	// own (MyBili's TA的作品, shell_bili.go).
 	Panels func(c *ui.Context)
+	// CoverGet loads a cover for the slide a step makes, from the mode's own
+	// image cache: nil where the mode steps nothing.
+	CoverGet func(url string) *ui.Bitmap
 
 	OnToggle          func()
 	OnSeek            func(at time.Duration, commit bool)
@@ -428,9 +436,21 @@ func (a *app) shellStage(c *ui.Context, d shellData, w, h, alpha float32, active
 		return false
 	}
 	hovered := false
+	if d.Paused { // the play button a paused video shows, a tap from playing on
+		ui.Row(c.Key("shell-play")).Absolute().Top(0).Left(0).Right(0).Bottom(0).Justify(ui.Center).
+			PassThrough().Children(func() {
+			b := ui.ButtonBase(c.Key("shell-play-button")).Size(72, 72).Radius(36).Center().FocusRing(false).
+				Background(ui.RGBA(0, 0, 0, 0.42)).Label(tl("播放"))
+			b.Children(func() { ui.Icon(c, iconPlay).Size(34, 34).TextColor(white) })
+			if b.Clicked() && d.OnToggle != nil {
+				d.OnToggle()
+			}
+		})
+	}
 	if a.shellSide(c, d, h, alpha, active) {
 		hovered = true
 	}
+	a.shellSlide(c, d, w, h)
 	if a.shellRail(c, d, h, alpha, active) {
 		hovered = true
 	}
@@ -444,6 +464,42 @@ func (a *app) shellStage(c *ui.Context, d shellData, w, h, alpha float32, active
 	}
 	a.shellZoomReset(c)
 	return hovered
+}
+
+// shellSlide draws the step from one video of 合集 to another, as Douyin's
+// slide does: its cover goes off the way the fingers went while the one stepped
+// to comes in behind it, over the picture, whose native layer cannot move.
+func (a *app) shellSlide(c *ui.Context, d shellData, w, h float32) {
+	if a.shell.slideAt.IsZero() || d.CoverGet == nil || h <= 0 {
+		return
+	}
+	const slideTime = 320 * time.Millisecond
+	t := float32(min(c.Now().Sub(a.shell.slideAt), slideTime)) / float32(slideTime)
+	if t >= 1 {
+		a.shell.slideAt = time.Time{}
+		return
+	}
+	c.After(16 * time.Millisecond)
+	ease := 1 - (1-t)*(1-t)*(1-t)
+	off := h * float32(onOff(a.shell.slideDir < 0, -1, 1))
+	box := ui.Box(c.Key("shell-slide")).Absolute().Top(0).Left(0).Right(0).Bottom(0).Clip().PassThrough()
+	box.Children(func() {
+		for _, it := range []struct {
+			url string
+			y   float32
+		}{
+			{a.shell.slideFrom, -off * ease},
+			{a.shell.slideTo, off * (1 - ease)},
+		} {
+			if it.url == "" {
+				continue
+			}
+			row := ui.Box(c).Absolute().Left(0).Right(0).Top(it.y).Height(h).PassThrough()
+			if bmp := d.CoverGet(it.url); bmp != nil {
+				row.Children(func() { ui.Image(c, bmp).Fill().Fit(ui.Cover) })
+			}
+		}
+	})
 }
 
 // shellVeil dims the picture as the brightness slider says: the video's own
@@ -654,6 +710,17 @@ func (a *app) shellRail(c *ui.Context, d shellData, h, alpha float32, active boo
 			a.shell.more = open
 		}
 		barMenu(c, "shell-more-menu", b, &a.shell.more, 190, func() {
+			// 播放设置: what the video does when it ends, as Settings → 播放
+			// 默认 sets it (shortcuts.go).
+			ui.Text(c, tl("播放设置")).FontSize(11).FontWeight(600).TextColor(vid.faint).
+				PaddingX(8).Margin(2, 0, 3, 0).SingleLine()
+			for _, m := range playEndModes {
+				if choice(c, playEndLabel(m), a.playEndMode() == m).Clicked() {
+					a.setPlayEnd(m)
+					a.shell.more = false
+				}
+			}
+			ui.Box(c).Height(1).Margin(2, 3).Background(ui.RGBA(255, 255, 255, 0.12))
 			if d.OnCoin != nil {
 				label := "投币"
 				if d.Coins > 0 {
@@ -947,4 +1014,3 @@ func (a *app) shellEpisodesPanel(c *ui.Context, d shellData) {
 		})
 	})
 }
-

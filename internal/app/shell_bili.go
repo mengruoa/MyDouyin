@@ -26,7 +26,7 @@ func (a *app) biliShell(bp *biliPlayer) shellData {
 	desc := shellTextOf(intro, shellTopics(bp.detail.Tags))
 	d := shellData{
 		Author:     bp.video.Owner.Name,
-		Date:       biliPublished(bp.video),
+		Date:       biliShellDate(bp),
 		Title:      bp.video.Title,
 		Desc:       desc,
 		Avatar:     bp.video.Owner.Avatar,
@@ -51,6 +51,13 @@ func (a *app) biliShell(bp *biliPlayer) shellData {
 		DanmakuText:         &bp.dmDraft,
 		DanmakuBox:          &bp.dmInputBox,
 		DanmakuSettingsOpen: &bp.dmSettingsOpen,
+
+		CoverGet: func(u string) *ui.Bitmap {
+			if b := a.bili; b != nil && b.img != nil && u != "" {
+				return b.img.getSized(bili.ResizeImageURL(u, 960, 540), avatarEdge)
+			}
+			return nil
+		},
 
 		// B站's pictures come with its own requests' headers: the avatar and
 		// the works' covers load through its cache, not Douyin's.
@@ -177,7 +184,15 @@ func (a *app) biliShell(bp *biliPlayer) shellData {
 			d.Episodes = append(d.Episodes, shellEpisode{Title: title})
 		}
 		d.Current = bp.pgcEpIdx
-		d.OnEpisode = func(i int) { a.biliPlayPGCEpisode(i) }
+		pgc := bp.pgc
+		d.OnEpisode = func(i int) {
+			next := ""
+			if i >= 0 && i < len(pgc.Episodes) {
+				next = pgc.Episodes[i].Cover
+			}
+			a.biliBeginSlide(bp, next, onOff(i >= bp.pgcEpIdx, 1, -1))
+			a.biliPlayPGCEpisode(i)
+		}
 	case len(bp.detail.Pages) > 1:
 		d.EpisodesName = "合集 · " + bp.video.Title
 		for i, part := range bp.detail.Pages {
@@ -188,7 +203,10 @@ func (a *app) biliShell(bp *biliPlayer) shellData {
 			d.Episodes = append(d.Episodes, shellEpisode{Title: fmt.Sprintf("P%d  %s", i+1, title)})
 		}
 		d.Current = bp.partIdx
-		d.OnEpisode = func(i int) { a.biliPlayPart(i) }
+		d.OnEpisode = func(i int) {
+			a.biliBeginSlide(bp, bp.video.Cover, onOff(i >= bp.partIdx, 1, -1))
+			a.biliPlayPart(i)
+		}
 	case bp.detail.Season != nil && len(bp.detail.Season.Episodes) > 1:
 		d.EpisodesName = "合集 · " + bp.detail.Season.Title
 		eps := bp.detail.Season.Episodes
@@ -207,6 +225,7 @@ func (a *app) biliShell(bp *biliPlayer) shellData {
 				return
 			}
 			ep := eps[i]
+			a.biliBeginSlide(bp, ep.Cover, onOff(i >= d.Current, 1, -1))
 			a.biliOpenVideoAt(bili.Video{
 				AID: ep.AID, BVID: ep.BVID, CID: ep.CID, Title: ep.Title,
 				Cover: ep.Cover, Duration: ep.Duration,
@@ -423,10 +442,27 @@ func (a *app) biliShellFits(bp *biliPlayer) bool {
 	return a.playerShell && bp != nil && bp.errMsg == "" && !a.pipOn
 }
 
-// biliPublished is when a B站 video was posted, as Douyin writes a date.
-func biliPublished(v bili.Video) string {
-	if !v.PubDate.IsZero() {
-		return ago(v.PubDate, time.Now())
+// biliBeginSlide sets the covers that slide as bp steps to another video of its
+// 合集, as Douyin's step does: from its cover, to next's where it is known.
+func (a *app) biliBeginSlide(bp *biliPlayer, next string, dir int) {
+	if bp == nil {
+		return
 	}
-	return strings.TrimSpace(v.PubText)
+	a.shell.slideFrom, a.shell.slideTo = bp.video.Cover, next
+	a.shell.slideDir, a.shell.slideAt = onOff(dir < 0, -1, 1), time.Now()
+}
+
+// biliPublished is when a B站 video was posted, as Douyin writes a date.
+// biliShellDate is when the video was posted, as Douyin writes a date: from
+// the card that opened it, or from its detail, which the view API always sends.
+func biliShellDate(bp *biliPlayer) string {
+	for _, v := range []bili.Video{bp.video, bp.detail.Video} {
+		if !v.PubDate.IsZero() {
+			return ago(v.PubDate, time.Now())
+		}
+		if s := strings.TrimSpace(v.PubText); s != "" {
+			return s
+		}
+	}
+	return ""
 }

@@ -109,6 +109,20 @@ type stageTouch struct {
 // fingers the window saw.
 func fromFinger(ev ui.InputEvent) bool { return ev.Pointer == ui.PointerTouch }
 
+// fingerInput reports whether ev comes of a finger: its press or release says
+// so, and a scroll or a pinch while its fingers are down is its too, which the
+// engine reports as the mouse's (a finger's drag comes as precise scrolls).
+func (a *app) fingerInput(ev ui.InputEvent) bool {
+	if fromFinger(ev) {
+		return true
+	}
+	switch ev.Kind {
+	case ui.InputScroll, ui.InputZoom:
+		return a.touch.on
+	}
+	return false
+}
+
 // frac is where along the video a seeking finger is, from 0 to 1.
 func (g *stageTouch) frac() float32 {
 	if g.w <= 0 || g.of <= 0 {
@@ -134,6 +148,9 @@ type touchPlayer struct {
 	photo func(d int)
 	// toggle plays or pauses the video showing.
 	toggle func()
+	// paused says whether the video showing is paused, which a tap on its
+	// picture, its play button, plays again.
+	paused func() bool
 	// bar says whether the player's bar shows, and shows or hides it, which a
 	// tap toggles: nil where the player has no bar of its own.
 	bar    func() bool
@@ -282,8 +299,8 @@ func (a *app) touchMove(now time.Time, fingers int, x, y, dist float32, p touchP
 			if now.Sub(g.at) >= touchHold {
 				g.mode = touchBoost
 				a.setTouchBoost(true)
-				a.indicate("倍速", fmt.Sprintf("%gx", a.boostSpeed()))
-				a.showTouchBar(p, now) // the bar shows the speed a finger sets
+				// The badge at the top says so (boostBadge): the bar stays as
+				// it was, hidden or shown.
 			}
 			return
 		}
@@ -460,6 +477,7 @@ func (a *app) stageTouchPlayer(picture ui.Element) touchPlayer {
 			}
 		},
 		toggle: a.toggle,
+		paused: func() bool { return a.paused },
 		bar:    func() bool { return a.stageHUD.visible },
 		setBar: func(now time.Time, show bool) {
 			// The bar shows for controlsHideAfter, or hides at once, as a tap
@@ -501,6 +519,7 @@ func (a *app) hgTouchPlayer(hp *hgPlayer, picture ui.Element) touchPlayer {
 		},
 		step:   func(d int) { a.hgSwipe(d) },
 		toggle: a.hgTogglePlay,
+		paused: func() bool { return hp.paused },
 		bar:    func() bool { return hp.hud.visible },
 		setBar: hp.hud.setShown,
 		swipe: func(dx, dy float32) {
@@ -529,8 +548,12 @@ func (a *app) biliTouchPlayer(bp *biliPlayer, picture ui.Element) touchPlayer {
 				a.indicateSeek(at)
 			}
 		},
-		step:   func(d int) { a.biliStepPart(d) },
+		step: func(d int) {
+			a.biliBeginSlide(bp, "", d) // the cover it goes to shows once it is known
+			a.biliStepPart(d)
+		},
 		toggle: a.biliTogglePlay,
+		paused: func() bool { return bp.paused },
 		bar:    func() bool { return bp.hud.visible },
 		setBar: bp.hud.setShown,
 	}
@@ -542,6 +565,7 @@ func (a *app) biliLiveTouchPlayer(lp *biliLivePlayer, picture ui.Element) touchP
 	return touchPlayer{
 		picture: picture,
 		toggle:  a.biliToggleLivePlay,
+		paused:  func() bool { return lp.paused },
 		bar:     func() bool { return lp.hud.visible },
 		setBar:  lp.hud.setShown,
 	}
@@ -567,6 +591,7 @@ func (a *app) ytTouchPlayer(yp *ytPlayer, picture ui.Element) touchPlayer {
 			}
 		},
 		toggle: a.ytTogglePlay,
+		paused: func() bool { return yp.paused },
 		bar:    func() bool { return yp.hud.visible },
 		setBar: yp.hud.setShown,
 	}
@@ -593,6 +618,7 @@ func (a *app) rrTouchPlayer(rp *rrPlayer, picture ui.Element) touchPlayer {
 		},
 		step:   func(d int) { a.rrStepEpisode(d) },
 		toggle: a.rrTogglePlay,
+		paused: func() bool { return rp.paused },
 		bar:    func() bool { return rp.hud.visible },
 		setBar: rp.hud.setShown,
 	}
@@ -619,6 +645,7 @@ func (a *app) tvTouchPlayer(tp *tvPlayer, picture ui.Element) touchPlayer {
 		},
 		step:   func(d int) { a.tvStepEpisode(d) },
 		toggle: a.tvTogglePlay,
+		paused: func() bool { return tp.paused },
 		bar:    func() bool { return tp.hud.visible },
 		setBar: tp.hud.setShown,
 	}
@@ -645,6 +672,7 @@ func (a *app) pluginTouchPlayer(p *pluginApp, pl *pluginPlayer, picture ui.Eleme
 		},
 		step:   func(d int) { a.pluginStepEpisodeFor(p, d) },
 		toggle: func() { a.pluginTogglePlayFor(p) },
+		paused: func() bool { return pl.paused },
 		bar:    func() bool { return pl.hud.visible },
 		setBar: pl.hud.setShown,
 	}
