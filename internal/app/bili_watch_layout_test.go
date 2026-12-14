@@ -97,42 +97,22 @@ func TestBiliWatchImmersiveToggleAndDockHide(t *testing.T) {
 		t.Fatalf("immersive stage should sit taller above bottom danmaku bar: immY=%v classicY=%v", immDm.Bounds.Y, classicDm.Bounds.Y)
 	}
 
-	// #295: the side panel opens on 评论 with no meta block over it; the title
-	// shows once, in the top bar. 详情 holds the actions, synopsis and tags.
+	// The immersive side panel opens on 评论, and its first tab is now
+	// TA的作品, matching Douyin; the title stays in the top bar.
 	if a.bili.player.drawerTab != biliDrawerTabComments {
 		t.Fatalf("immersive panel opens on tab %d, want 评论", a.bili.player.drawerTab)
 	}
 	if n := countText(tt, "沉浸布局测试片"); n != 1 {
 		t.Fatalf("immersive title shown %d times, want 1 (the top bar): %q", n, tt.Texts())
 	}
-	if _, ok := tt.Access("稍后再看"); ok {
-		t.Fatal("稍后再看 shows over the comments, want it in 详情")
-	}
-	if err := tt.Click("详情"); err != nil {
-		t.Fatalf("click 详情: %v", err)
+	if err := tt.Click("TA的作品"); err != nil {
+		t.Fatalf("click TA的作品: %v", err)
 	}
 	tt.Frame()
-	if n := countText(tt, "沉浸布局测试片"); n != 2 {
-		t.Fatalf("详情 with the top bar shows the title %d times, want 2", n)
+	if a.bili.player.drawerTab != biliDrawerTabWorks {
+		t.Fatalf("immersive panel tab = %d, want TA的作品", a.bili.player.drawerTab)
 	}
-	if !tt.HasText("世界周刊") {
-		t.Fatalf("详情 has no tags: %q", tt.Texts())
-	}
-	if err := tt.Click("稍后再看"); err != nil {
-		t.Fatalf("immersive sidebar 稍后再看 click failed: %v", err)
-	}
-	waitUntil(t, a, tt, "watch later added from immersive sidebar", func() bool {
-		mu.Lock()
-		defer mu.Unlock()
-		return laterBVID != ""
-	})
-	if err := tt.Click("展开"); err != nil {
-		t.Fatalf("immersive 展开 click failed: %v", err)
-	}
-	tt.Frame()
-	if !a.bili.player.descOpen {
-		t.Fatalf("expected immersive 简介 to expand on click")
-	}
+	_ = laterBVID
 
 	// Portrait / commentsBelow (#207) hides the layout toggle and preserves the left dock.
 	a.commentsBelow = true
@@ -194,7 +174,7 @@ func TestBiliWatchImmersiveToggleAndDockHide(t *testing.T) {
 	if a.bili.player.drawerTab != biliDrawerTabComments {
 		t.Fatalf("classic panel on tab %d, want 评论", a.bili.player.drawerTab)
 	}
-	if _, ok := tt.Access("详情"); ok {
+	if _, ok := tt.Access("TA的作品"); ok {
 		t.Fatal("classic panel shows 详情")
 	}
 	if _, ok := tt.Access("相关推荐"); !ok {
@@ -236,7 +216,7 @@ func TestBiliImmersiveTabsFitThePanel(t *testing.T) {
 		t.Fatalf("no × on the immersive tabs: %q", tt.Texts())
 	}
 	lineY := close.Bounds.Y + close.Bounds.H/2
-	for _, name := range []string{"详情", "选集 2", "评论 1.2万", "推荐", "弹幕", "收起侧栏"} {
+	for _, name := range []string{"TA的作品", "选集 2", "评论 1.2万", "推荐", "弹幕", "收起侧栏"} {
 		ai, ok := tt.Access(name)
 		if !ok {
 			t.Fatalf("%s missing from the immersive tabs: %q", name, tt.Texts())
@@ -621,7 +601,7 @@ func TestBiliWindowsImmersiveDrawerClearsCaptionButtons(t *testing.T) {
 					t.Fatalf("immersive 收起侧栏 not found at %vx%v", sz.w, sz.h)
 				}
 				lineY := closeRect.Y + closeRect.H/2
-				for _, label := range []string{"详情", "选集", "评论", "推荐", "弹幕", "收起侧栏"} {
+				for _, label := range []string{"TA的作品", "选集", "评论", "推荐", "弹幕", "收起侧栏"} {
 					r, ok := tt.Find(label)
 					if !ok {
 						t.Fatalf("immersive control %q not found at %vx%v: %q", label, sz.w, sz.h, tt.Texts())
@@ -688,7 +668,7 @@ func TestBiliWindowsImmersiveDrawerClearsCaptionButtons(t *testing.T) {
 				if _, ok := tt.Access("设置"); ok {
 					t.Fatalf("expected floating top bar hidden during playback at %vx%v", sz.w, sz.h)
 				}
-				for _, label := range []string{"详情", "选集", "评论", "推荐", "弹幕", "收起侧栏"} {
+				for _, label := range []string{"TA的作品", "选集", "评论", "推荐", "弹幕", "收起侧栏"} {
 					r, ok := tt.Find(label)
 					if !ok {
 						t.Fatalf("immersive control %q missing while floating top bar hidden at %vx%v", label, sz.w, sz.h)
@@ -720,7 +700,7 @@ func TestBiliWindowsImmersiveDrawerClearsCaptionButtons(t *testing.T) {
 		tt.Frame()
 		tt.Frame()
 
-		controls := []string{"详情", "选集", "评论", "推荐", "弹幕", "收起侧栏"}
+		controls := []string{"TA的作品", "选集", "评论", "推荐", "弹幕", "收起侧栏"}
 		want := make(map[string]ui.Rect, len(controls))
 		for _, label := range controls {
 			r, ok := tt.Find(label)

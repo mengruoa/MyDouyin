@@ -1195,6 +1195,9 @@ func (a *app) biliSpaceView(c *ui.Context, b *biliApp, p *biliPage) {
 				if prof.Sign != "" {
 					ui.Text(c, tl(prof.Sign)).FontSize(12.5).TextColor(pal.muted).MaxLines(2)
 				}
+				if prof.Place != "" {
+					ui.Text(c, tl(fmt.Sprintf("IP属地：%s", prof.Place))).FontSize(11.5).TextColor(pal.faint).SingleLine()
+				}
 				ui.Row(c).Gap(18).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, tl("粉丝 "+biliCount(prof.Fans))).FontSize(12.5).FontWeight(600).TextColor(pal.text)
 					if prof.Likes > 0 {

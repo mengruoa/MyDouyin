@@ -597,6 +597,7 @@ type SpaceProfile struct {
 	Avatar       string
 	Sign         string
 	Level        int
+	Place        string // IP属地, where B站 tells it (signed-in only)
 	VIPLabel     string
 	Official     string
 	Fans         int64

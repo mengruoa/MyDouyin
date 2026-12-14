@@ -231,11 +231,11 @@ func TestTouchShellBiliCommentsTakeTaps(t *testing.T) {
 	if !a.shell.comments {
 		t.Fatal("a tap on 评论 brings the comments out at the right")
 	}
-	if err := tt.Click("详情"); err != nil {
+	if err := tt.Click("TA的作品"); err != nil {
 		t.Fatalf("the drawer's 详情 takes a tap: %v", err)
 	}
 	tt.Frame()
-	if a.bili.player.drawerTab != biliDrawerTabDetail {
+	if a.bili.player.drawerTab != biliDrawerTabWorks {
 		t.Fatalf("the drawer shows 详情: tab %d", a.bili.player.drawerTab)
 	}
 	if err := tt.Click("收起侧栏"); err != nil {

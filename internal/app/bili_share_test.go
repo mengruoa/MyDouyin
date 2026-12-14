@@ -54,7 +54,7 @@ func TestBiliShareCopiesLinks(t *testing.T) {
 	}
 
 	click("沉浸布局")
-	click("详情")
+	click("TA的作品")
 	click("分享")
 	if got := last(); got != "https://www.bilibili.com/video/BV1cm0000001?p=2" {
 		t.Fatalf("沉浸 复制链接 copied %q", got)

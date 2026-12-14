@@ -730,6 +730,7 @@ func (c *Client) SpaceProfile(ctx context.Context, mid int64) (SpaceProfile, err
 		cardData  json.RawMessage
 		cardErr   error
 		following bool
+		place     string
 	)
 	wg.Add(1)
 	go func() {
@@ -745,6 +746,26 @@ func (c *Client) SpaceProfile(ctx context.Context, mid int64) (SpaceProfile, err
 			defer wg.Done()
 			if ok, err := c.AuthorRelation(ctx, mid); err == nil {
 				following = ok
+			}
+		}()
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			// The card API has no IP属地: PiliPlus takes it from the signed
+			// space info. Guests get no location, so we never ask for them.
+			data, _, err := c.getAPI(ctx, "/x/space/wbi/acc/info", map[string]string{
+				"mid": strconv.FormatInt(mid, 10),
+			}, true, ref)
+			if err != nil {
+				return
+			}
+			var info struct {
+				Data struct {
+					IPLocation string `json:"ip_location"`
+				} `json:"data"`
+			}
+			if json.Unmarshal(data, &info) == nil {
+				place = strings.TrimPrefix(strings.TrimSpace(info.Data.IPLocation), "IP属地：")
 			}
 		}()
 	}
@@ -795,6 +816,7 @@ func (c *Client) SpaceProfile(ctx context.Context, mid int64) (SpaceProfile, err
 		Avatar:       NormalizeImageURL(payload.Card.Face),
 		Sign:         strings.TrimSpace(payload.Card.Sign),
 		Level:        int(payload.Card.LevelInfo.CurrentLevel),
+		Place:        place,
 		VIPLabel:     vipLabel,
 		Official:     strings.TrimSpace(payload.Card.Official.Title),
 		Fans:         fans,

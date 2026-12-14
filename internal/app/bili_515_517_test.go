@@ -231,7 +231,7 @@ func TestBiliDanmakuOverBarsTopEdge(t *testing.T) {
 	if minLitY := firstBrightYInBand(tt.Image(), 20, stageRight-20, 0, int(topBarHeight)); minLitY < 0 || minLitY >= 30 {
 		t.Fatalf("with drawer open and dmOverBars=true, expected stage danmaku near y=0 (<30), got first bright y=%d", minLitY)
 	}
-	for _, label := range []string{"详情", "评论", "推荐", "弹幕", "收起侧栏"} {
+	for _, label := range []string{"TA的作品", "评论", "推荐", "弹幕", "收起侧栏"} {
 		r, ok := tt.Find(label)
 		if !ok {
 			t.Fatalf("drawer control %q missing while floating top bar hidden", label)

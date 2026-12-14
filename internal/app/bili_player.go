@@ -33,6 +33,7 @@ const (
 	biliDrawerTabRelated  = 3
 	biliDrawerTabDetail   = 4 // 详情, the immersive side panel's alone (#295)
 	biliDrawerTabPlaylist = 5 // 播放列表, Watch Later / Fav folder queue (#397)
+	biliDrawerTabWorks    = 6 // TA的作品, as Douyin's sheet beside the player
 )
 
 // biliDASHAttemptTimeout gives low-bandwidth links enough headroom to fetch
@@ -269,6 +270,7 @@ type biliPlayer struct {
 	drawerInit bool
 	drawerFull theaterDrawer
 	drawerTab  int
+	works      *biliSpaceState // TA的作品 beside this player
 	autoTab    bool
 	descOpen   bool
 	footScroll ui.ScrollState // under the stage, where a long 简介 opened scrolls
@@ -3247,7 +3249,63 @@ func (a *app) biliClassicDrawerHead(c *ui.Context, b *biliApp, bp *biliPlayer) {
 	})
 }
 
-// biliDetailDrawerBody is 详情, the immersive side panel's first tab (#295):
+// biliWorksDrawerBody is B站's TA的作品 beside the player, laid out like
+// Douyin's: the UP's card on top, then their videos in a grid. B站's level
+// badge and IP属地 sit with the name; a guest gets no location at all.
+func (a *app) biliWorksDrawerBody(c *ui.Context, b *biliApp, bp *biliPlayer) {
+	mid := bp.video.Owner.MID
+	if mid <= 0 {
+		ui.Text(c, tl("暂无作者信息")).FontSize(12.5).TextColor(pal.muted)
+		return
+	}
+	if bp.works == nil || bp.works.mid != mid {
+		bp.works = &biliSpaceState{
+			mid:          mid,
+			fallbackName: strings.TrimSpace(bp.video.Owner.Name),
+			profile: bili.SpaceProfile{
+				MID:    mid,
+				Name:   bp.video.Owner.Name,
+				Avatar: bp.video.Owner.Avatar,
+			},
+			order:  "pubdate",
+			videos: newBiliVideoList(),
+		}
+		a.biliLoadSpaceProfile(bp.works, nil)
+		a.biliLoadSpaceVideos(bp.works, false)
+	}
+	sp := bp.works
+	prof := sp.profile
+	ui.Row(c.Key("bili-works-head")).Padding(10, 12, 10, 12).Gap(10).AlignItems(ui.Center).Children(func() {
+		a.biliAvatar(c, b, prof.Avatar, biliFirstNonEmpty(prof.Name, sp.fallbackName), 40)
+		ui.Column(c).Gap(3).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, tl(biliFirstNonEmpty(prof.Name, sp.fallbackName))).FontSize(14.5).FontWeight(600).TextColor(pal.strong).SingleLine()
+				if prof.Level > 0 {
+					ui.Row(c).Height(16).PaddingX(5).Radius(4).AlignItems(ui.Center).Background(pal.pillBg).Children(func() {
+						ui.Text(c, fmt.Sprintf("LV%d", prof.Level)).FontSize(10).FontWeight(700).TextColor(pal.text)
+					})
+				}
+			})
+			if prof.Fans > 0 {
+				line := "粉丝 " + biliCount(prof.Fans)
+				if prof.Place != "" {
+					line += " · " + fmt.Sprintf("IP属地：%s", prof.Place)
+				}
+				ui.Text(c, tl(line)).FontSize(11.5).TextColor(pal.faint).SingleLine()
+			} else if prof.Place != "" {
+				ui.Text(c, tl(fmt.Sprintf("IP属地：%s", prof.Place))).FontSize(11.5).TextColor(pal.faint).SingleLine()
+			}
+			if sign := strings.TrimSpace(prof.Sign); sign != "" {
+				ui.Text(c, tl(sign)).FontSize(11.5).TextColor(pal.muted).SingleLine()
+			}
+		})
+	})
+	a.biliVideoGrid(c, b, fmt.Sprintf("bili-works:%d", mid), sp.videos, "暂无投稿视频",
+		func() { a.biliLoadSpaceVideos(sp, false) },
+		func() { a.biliLoadSpaceVideos(sp, len(sp.videos.items) == 0) })
+}
+
+// biliDetailDrawerBody is 详情, kept for the classic head's actions:
 // the whole title, how the video has done, its UP, the actions, the whole
 // synopsis and the tags, one page scrolling as a whole, so that the comments
 // beside it keep the panel's full height.
@@ -3363,7 +3421,7 @@ func (a *app) biliDrawer(c *ui.Context, b *biliApp, bp *biliPlayer, sideW float3
 			bp.drawerTab = biliDrawerTabParts
 		}
 	}
-	if !immersive && bp.drawerTab == biliDrawerTabDetail {
+	if !immersive && (bp.drawerTab == biliDrawerTabDetail || bp.drawerTab == biliDrawerTabWorks) {
 		bp.drawerTab = biliDrawerTabComments
 	}
 	var drawerTop float32
@@ -3396,7 +3454,7 @@ func (a *app) biliDrawer(c *ui.Context, b *biliApp, bp *biliPlayer, sideW float3
 			}
 			var tabs []tabSpec
 			if immersive {
-				tabs = append(tabs, tabSpec{idx: biliDrawerTabDetail, key: "detail", label: "详情"})
+				tabs = append(tabs, tabSpec{idx: biliDrawerTabWorks, key: "works", label: "TA的作品"})
 			}
 			if bp.hasPlaylist() {
 				tabs = append(tabs, tabSpec{idx: biliDrawerTabPlaylist, key: "playlist", label: "播放列表"})
@@ -3425,9 +3483,17 @@ func (a *app) biliDrawer(c *ui.Context, b *biliApp, bp *biliPlayer, sideW float3
 			} else if bp.drawerTab == biliDrawerTabRelated {
 				bp.drawerTab = biliDrawerTabParts
 			}
-			tabs = append(tabs, tabSpec{idx: biliDrawerTabDanmaku, key: "danmaku", label: "弹幕"})
+			dmLabel := "弹幕"
+			if bp.video.Stat.Danmaku > 0 {
+				dmLabel = fmt.Sprintf("弹幕 %s", biliCount(bp.video.Stat.Danmaku))
+			}
+			tabs = append(tabs, tabSpec{idx: biliDrawerTabDanmaku, key: "danmaku", label: dmLabel})
 
-			ui.Row(c.Key("bili-drawer-tabs")).Height(42).PaddingX(onOff[float32](immersive, 12, 14)).Gap(onOff[float32](immersive, 12, 18)).AlignItems(ui.Center).Children(func() {
+			tabGap, tabPad := onOff[float32](immersive, 12, 18), onOff[float32](immersive, 12, 14)
+			if immersive && sideW < 380 {
+				tabGap, tabPad = 5, 8
+			}
+			ui.Row(c.Key("bili-drawer-tabs")).Height(42).PaddingX(tabPad).Gap(tabGap).AlignItems(ui.Center).Children(func() {
 				for _, tb := range tabs {
 					on := bp.drawerTab == tb.idx
 					if a.biliUnderlineTab(c, "bili-dtab:"+tb.key, tb.label, on) {
@@ -3451,11 +3517,13 @@ func (a *app) biliDrawer(c *ui.Context, b *biliApp, bp *biliPlayer, sideW float3
 				}
 				if immersive {
 					ui.Spacer(c)
-					// 播放量 and 弹幕量 beside the ×, as Douyin's panel says
-					// what the video is worth (shell_bili.go).
-					if bp.video.Stat.View > 0 || bp.video.Stat.Danmaku > 0 {
-						ui.Text(c, tl(fmt.Sprintf("播放 %s · 弹幕 %s", biliCount(bp.video.Stat.View), biliCount(bp.video.Stat.Danmaku)))).
-							FontSize(11.5).TextColor(pal.faint).SingleLine().Shrink(0)
+					// 播放量 beside the ×, when the panel is wide enough for
+					// it; 弹幕量 lives in the 弹幕 tab like 评论 does.
+					if sideW >= 380 && bp.video.Stat.View > 0 {
+						ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
+							ui.Icon(c, iconPlay).Size(11, 11).TextColor(pal.faint)
+							ui.Text(c, tl(biliCount(bp.video.Stat.View))).FontSize(11.5).TextColor(pal.faint).SingleLine()
+						})
 					}
 					if iconButton(c.Key("bili-drawer-close"), iconClose, 14, pal.muted, "收起侧栏").Clicked() {
 						bp.drawerOpen = false
@@ -3465,8 +3533,8 @@ func (a *app) biliDrawer(c *ui.Context, b *biliApp, bp *biliPlayer, sideW float3
 			ui.Box(c).FillWidth().Height(1).Background(pal.hairline)
 
 			switch bp.drawerTab {
-			case biliDrawerTabDetail:
-				a.biliDetailDrawerBody(c, b, bp)
+			case biliDrawerTabWorks:
+				a.biliWorksDrawerBody(c, b, bp)
 			case biliDrawerTabPlaylist:
 				a.biliPlaylistDrawerBody(c, b, bp)
 			case biliDrawerTabParts:
