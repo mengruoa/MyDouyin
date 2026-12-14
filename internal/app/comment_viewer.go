@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"image"
 	"image/png"
+	"math"
 	"net/url"
 	"os"
 	"path"
@@ -32,6 +33,12 @@ type picViewer struct {
 	panX, panY   float32
 	dragX, dragY float32
 	dragging     bool
+	touchOn      bool    // fingers are on the picture
+	touchMoved   bool    // they moved it, so their lift is no tap
+	touchZoom    float32 // the zoom a pinch began at
+	touchDist    float32 // how far apart its fingers were then
+	touchX       float32 // where the pinch's middle was, or the one finger
+	touchY       float32
 	saving       bool
 	label        string // dialog label; defaults to "查看评论图片"
 	saveTitle    string // OS save dialog title; defaults to "保存评论图片"
@@ -248,6 +255,44 @@ func (a *app) picViewerDialogFor(c *ui.Context, v *picViewer, parent *mygo.Windo
 				v.panY = ratio*v.panY + (1-ratio)*(ev.Y-boxH/2)
 				return true
 			})
+			// A finger's moves come to the element whose box it landed in
+			// (Touches), not as the mouse's pointer moves: one finger drags
+			// the picture, two pinch it and drag it between them.
+			fingers := canvas.Touches()
+			wasTouchMoved := v.touchMoved
+			switch len(fingers) {
+			case 0:
+				v.touchOn, v.touchDist, v.touchMoved = false, 0, false
+			case 1:
+				f := fingers[0]
+				if !v.touchOn || f.Phase == ui.TouchBegan {
+					v.touchOn, v.touchMoved, v.touchDist = true, false, 0
+					v.touchZoom, v.touchX, v.touchY = v.zoom, f.X, f.Y
+				} else if f.Phase == ui.TouchMoved || f.Phase == ui.TouchStationary {
+					dx, dy := f.X-v.touchX, f.Y-v.touchY
+					if dx != 0 || dy != 0 {
+						v.panX += dx
+						v.panY += dy
+						if math.Hypot(float64(dx), float64(dy)) > 2 {
+							v.touchMoved = true
+						}
+						v.touchX, v.touchY = f.X, f.Y
+					}
+				}
+			default:
+				f0, f1 := fingers[0], fingers[1]
+				dist := float32(math.Hypot(float64(f1.X-f0.X), float64(f1.Y-f0.Y)))
+				mx, my := (f0.X+f1.X)/2, (f0.Y+f1.Y)/2
+				if !v.touchOn || v.touchDist == 0 {
+					v.touchOn, v.touchMoved, v.touchZoom, v.touchDist = true, true, v.zoom, dist
+					v.touchX, v.touchY = mx, my
+				} else if dist > 0 {
+					v.setZoom(v.touchZoom * dist / v.touchDist)
+					v.panX += mx - v.touchX
+					v.panY += my - v.touchY
+					v.touchX, v.touchY = mx, my
+				}
+			}
 			if dx, dy, dragging := canvas.Dragged(); dragging {
 				v.panX += dx
 				v.panY += dy
@@ -267,7 +312,7 @@ func (a *app) picViewerDialogFor(c *ui.Context, v *picViewer, parent *mygo.Windo
 				}
 			})
 			_, _, dragged := canvas.DragEnded()
-			if canvas.Clicked() && !dragged && bmp != nil {
+			if canvas.Clicked() && !dragged && !wasTouchMoved && bmp != nil {
 				v.zoom = onOff(v.zoom > 1.05, float32(1), 1.75)
 			}
 

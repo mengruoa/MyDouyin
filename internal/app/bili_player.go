@@ -275,6 +275,10 @@ type biliPlayer struct {
 	descOpen       bool
 	descDialogOpen bool           // the full description in a centred window
 	footScroll     ui.ScrollState // under the stage, where a long 简介 opened scrolls
+	tabSwipeX      float32        // where a finger landed on the drawer's tabs
+	tabSwipeDown   bool
+	tabBar         ui.Rect // the drawer's tabs, in window coordinates
+	tabOrder       []int   // the drawer's tabs, left to right
 	epGridMode     bool
 	epGridInit     bool
 
@@ -2301,17 +2305,36 @@ func (a *app) biliWatchDesc(c *ui.Context, bp *biliPlayer, desc string) {
 			}
 		}
 	})
-	if bp.descDialogOpen {
-		a.biliDescDialog(c, bp, desc)
-	}
 }
 
-func (a *app) biliDescDialog(c *ui.Context, bp *biliPlayer, desc string) {
+// biliDescDialog opens the whole description of the video in the main
+// window, wherever its 完整简介 button was (biliDescDialogFor).
+func (a *app) biliDescDialog(c *ui.Context) {
+	if a.bili == nil || a.bili.player == nil {
+		return
+	}
+	a.biliDescDialogFor(c, a.bili.player)
+}
+
+func (a *app) biliDescDialogFor(c *ui.Context, bp *biliPlayer) {
+	if bp == nil || !bp.descDialogOpen {
+		return
+	}
+	desc := strings.TrimSpace(bp.video.Desc)
+	if desc == "" {
+		bp.descDialogOpen = false
+		return
+	}
 	ui.DialogBase(c.Key("bili-desc-full"), &bp.descDialogOpen, func(back, panel ui.Element) {
 		back.Background(ui.RGBA(0, 0, 0, 0.5))
 		panel.Width(620).MaxHeight(560).Radius(14).Padding(20).Gap(12).
 			Background(pal.raised).Border(1, pal.cardBorder).Label(tl("完整简介"))
-		ui.Text(c, tl("完整简介")).FontSize(17).FontWeight(700).TextColor(pal.strong)
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
+			ui.Text(c, tl("完整简介")).FontSize(17).FontWeight(700).TextColor(pal.strong).Grow(1)
+			if iconButton(c.Key("bili-desc-full-x"), iconClose, 14, pal.muted, "关闭完整简介").Clicked() {
+				bp.descDialogOpen = false
+			}
+		})
 		ui.Scroll(c.Key("bili-desc-full-body")).Grow(1).MinHeight(0).FillWidth().Children(func() {
 			a.descRuns(c, desc, 0)
 		})
@@ -3342,7 +3365,7 @@ func (a *app) biliWorksDrawerBody(c *ui.Context, b *biliApp, bp *biliPlayer) {
 				ui.Text(c, tl(fmt.Sprintf("IP属地：%s", prof.Place))).FontSize(11.5).TextColor(pal.faint).SingleLine()
 			}
 			if sign := strings.TrimSpace(prof.Sign); sign != "" {
-				ui.Text(c, tl(sign)).FontSize(11.5).LineHeight(17).TextColor(pal.muted).MaxLines(2)
+				ui.Text(c, tl(sign)).FontSize(11.5).FixedLineHeight(17).TextColor(pal.muted).MaxLines(2)
 			}
 		})
 		a.biliFollowButton(c, bp)
@@ -3379,10 +3402,10 @@ func (a *app) biliWorksDrawerBody(c *ui.Context, b *biliApp, bp *biliPlayer) {
 				ui.Text(c, tl(v.Title)).FontSize(12.5).FontWeight(600).TextColor(pal.text).MaxLines(2)
 				ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
 					ui.Icon(c, iconPlay).Size(10, 10).TextColor(pal.faint)
-					ui.Text(c, biliCount(v.Stat.View)).FontSize(11).TextColor(pal.muted)
+					ui.Text(c, tl(biliCount(v.Stat.View))).FontSize(11).TextColor(pal.muted)
 					ui.Text(c, tl(fmt.Sprintf("弹幕 %s", biliCount(v.Stat.Danmaku)))).FontSize(11).TextColor(pal.muted)
 					if v.Duration > 0 {
-						ui.Text(c, biliClock(v.Duration)).FontSize(11).TextColor(pal.muted)
+						ui.Text(c, tl(biliClock(v.Duration))).FontSize(11).TextColor(pal.muted)
 					}
 				})
 			})
@@ -3493,6 +3516,80 @@ func (a *app) biliDetailDrawerBody(c *ui.Context, b *biliApp, bp *biliPlayer) {
 	})
 }
 
+// biliSelectDrawerTab shows tab idx of the drawer, loading what it needs as
+// a click on its tab does.
+func (a *app) biliSelectDrawerTab(bp *biliPlayer, idx int) {
+	if bp == nil {
+		return
+	}
+	bp.autoTab = false
+	bp.drawerTab = idx
+	switch idx {
+	case biliDrawerTabComments:
+		if bp.comments != nil && !bp.comments.loaded && !bp.comments.loading {
+			a.biliLoadComments(bp.comments, false)
+		}
+	case biliDrawerTabRelated:
+		if !bp.relatedLoaded && !bp.relatedLoading {
+			a.biliLoadRelated(bp)
+		}
+	case biliDrawerTabDanmaku:
+		if !bp.dmLoaded && !bp.dmLoading {
+			a.biliLoadDanmaku(bp, bp.currentCID(), bp.duration())
+		}
+	}
+}
+
+// biliTabSwipeInput follows a finger swiping across the drawer's tabs, from
+// the window's root: the tab buttons take the press and its release, which
+// they get wherever it lifts, and the root sees the release too, so a swipe
+// that ends off the tab row still moves on.
+func (a *app) biliTabSwipeInput(ev ui.InputEvent) {
+	if a.mode != modeBili || a.bili == nil {
+		return
+	}
+	a.biliTabSwipeInputFor(a.bili.player, ev)
+}
+
+func (a *app) biliTabSwipeInputFor(bp *biliPlayer, ev ui.InputEvent) {
+	if bp == nil || bp.descDialogOpen || a.biliModalOpen() || a.picViewer.open || a.settingsOpen || a.upd.dialogOpen {
+		return
+	}
+	switch ev.Kind {
+	case ui.InputPointerDown:
+		if ev.Button != 0 || bp.tabBar.W <= 0 {
+			return
+		}
+		if ev.X < bp.tabBar.X || ev.X > bp.tabBar.X+bp.tabBar.W || ev.Y < bp.tabBar.Y || ev.Y > bp.tabBar.Y+bp.tabBar.H {
+			return
+		}
+		bp.tabSwipeX, bp.tabSwipeDown = ev.X, true
+	case ui.InputPointerUp:
+		if ev.Button != 0 || !bp.tabSwipeDown {
+			return
+		}
+		bp.tabSwipeDown = false
+		dx := ev.X - bp.tabSwipeX
+		if ev.Canceled || math.Abs(float64(dx)) < 60 {
+			return
+		}
+		at := -1
+		for i, idx := range bp.tabOrder {
+			if idx == bp.drawerTab {
+				at = i
+				break
+			}
+		}
+		if at < 0 {
+			return
+		}
+		at += onOff(dx < 0, 1, -1)
+		if at >= 0 && at < len(bp.tabOrder) {
+			a.biliSelectDrawerTab(bp, bp.tabOrder[at])
+		}
+	}
+}
+
 // biliDrawer is the side panel: classic, who made it over the episodes,
 // comments, related videos and bullet comments; immersive, those tabs after
 // 详情 on one line with its close button, the title in the top bar (#295).
@@ -3578,55 +3675,20 @@ func (a *app) biliDrawer(c *ui.Context, b *biliApp, bp *biliPlayer, sideW float3
 			if immersive && sideW < 380 {
 				tabGap, tabPad = 5, 8
 			}
-			swipeX := float32(-1)
-			ui.Row(c.Key("bili-drawer-tabs")).Height(42).PaddingX(tabPad).Gap(tabGap).AlignItems(ui.Center).
-				HandleInput(func(ev ui.InputEvent) bool {
-					if ev.Kind == ui.InputPointerDown && ev.Button == 0 {
-						swipeX = ev.X
-						return false
-					}
-					if ev.Kind != ui.InputPointerUp || ev.Button != 0 || swipeX < 0 {
-						return false
-					}
-					dx := ev.X - swipeX
-					swipeX = -1
-					if dx > 60 || dx < -60 {
-						at := -1
-						for i, tb := range tabs {
-							if tb.idx == bp.drawerTab {
-								at = i
-								break
-							}
-						}
-						if at >= 0 {
-							at += onOff(dx < 0, 1, -1)
-							if at >= 0 && at < len(tabs) {
-								bp.drawerTab, bp.autoTab = tabs[at].idx, false
-								return true
-							}
-						}
-					}
-					return false
-				}).Children(func() {
+			// A finger swiping across the tabs moves to the next or the
+			// previous one (biliTabSwipeInput). The tab buttons take the press
+			// themselves and get its release wherever it lifts, which an
+			// observer of this row would not: the window's root watches it.
+			bp.tabOrder = bp.tabOrder[:0]
+			for _, tb := range tabs {
+				bp.tabOrder = append(bp.tabOrder, tb.idx)
+			}
+			tabRow := ui.Row(c.Key("bili-drawer-tabs")).Height(42).PaddingX(tabPad).Gap(tabGap).AlignItems(ui.Center)
+			tabRow.Children(func() {
 				for _, tb := range tabs {
 					on := bp.drawerTab == tb.idx
 					if a.biliUnderlineTab(c, "bili-dtab:"+tb.key, tb.label, on) {
-						bp.autoTab = false
-						bp.drawerTab = tb.idx
-						switch tb.idx {
-						case biliDrawerTabComments:
-							if bp.comments != nil && !bp.comments.loaded && !bp.comments.loading {
-								a.biliLoadComments(bp.comments, false)
-							}
-						case biliDrawerTabRelated:
-							if !bp.relatedLoaded && !bp.relatedLoading {
-								a.biliLoadRelated(bp)
-							}
-						case biliDrawerTabDanmaku:
-							if !bp.dmLoaded && !bp.dmLoading {
-								a.biliLoadDanmaku(bp, bp.currentCID(), bp.duration())
-							}
-						}
+						a.biliSelectDrawerTab(bp, tb.idx)
 					}
 				}
 				if immersive {
@@ -3644,6 +3706,7 @@ func (a *app) biliDrawer(c *ui.Context, b *biliApp, bp *biliPlayer, sideW float3
 					}
 				}
 			})
+			bp.tabBar = tabRow.Bounds()
 			ui.Box(c).FillWidth().Height(1).Background(pal.hairline)
 
 			switch bp.drawerTab {

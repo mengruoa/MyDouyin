@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -67,7 +68,10 @@ func (a *app) biliShell(bp *biliPlayer) shellData {
 		Caption: func(c *ui.Context, key string, lines int, hovered *bool) ui.Element {
 			return a.biliShellCaption(c, key, desc, lines, hovered)
 		},
-		Panels: func(c *ui.Context) { a.biliShellWorksPanel(c) },
+		// 完整简介: the caption over the picture has room for a few lines; the
+		// circled ellipsis beside 展开 opens all of it in a window.
+		OnDescFull: func() { bp.descDialogOpen = true },
+		Panels:     func(c *ui.Context) { a.biliShellWorksPanel(c) },
 		SeekPreview: func() (float32, bool) {
 			if !bp.dragging {
 				return 0, false
@@ -92,9 +96,9 @@ func (a *app) biliShell(bp *biliPlayer) shellData {
 			}
 			a.shell.comments, bp.drawerOpen, bp.drawerTab = true, true, biliDrawerTabComments
 		},
-		OnShare:   func() { a.biliCopy("https://www.bilibili.com/video/"+bp.video.BVID, "已复制视频链接") },
-		OnSave:    func() { a.biliOpenFavDialog(bp) },
-		OnCoin:    func() { a.biliCoinVideo(bp, 2) },
+		OnShare: func() { a.biliCopy("https://www.bilibili.com/video/"+bp.video.BVID, "已复制视频链接") },
+		OnSave:  func() { a.biliOpenFavDialog(bp) },
+		OnCoin:  func() { a.biliCoinVideo(bp, 2) },
 		OnCopyLink: func() {
 			a.biliCopy("https://www.bilibili.com/video/"+bp.video.BVID, "已复制视频链接")
 		},
@@ -376,34 +380,75 @@ func (a *app) biliShellCaption(c *ui.Context, key, text string, lines int, hover
 		}
 		return e
 	}
-	links := shellHashTags(text)
-	if len(links) == 0 {
+	marks := shellDescMarks(text)
+	if len(marks) == 0 {
 		return style(ui.Text(c.Key(key), tl(text)))
 	}
-	rt := ui.RichText(c.Key(key), ui.Span{Text: text[:links[0][0]]})
-	last := 0
+	// One paragraph: its plain runs before the first mark, then each mark and
+	// the plain text after it in order (RichText), so that no run is drawn
+	// twice and a link keeps its place in the sentence.
+	rt := ui.RichText(c.Key(key), ui.Span{Text: text[:marks[0].start]})
+	last := marks[0].start
 	return style(rt).Children(func() {
-		for _, l := range links {
-			if last < l[0] {
-				ui.RichText(c, ui.Span{Text: text[last:l[0]]})
+		for _, m := range marks {
+			if last < m.start {
+				ui.RichText(c, ui.Span{Text: text[last:m.start]})
 			}
-			label := text[l[0]:l[1]]
-			b := ui.Link(c.Key("shell-topic:"+strconv.Itoa(l[0])), tl(label), "").FontSize(size).
+			label := text[m.start:m.end]
+			b := ui.Link(c.Key("shell-link:"+strconv.Itoa(m.start)), tl(label), "").FontSize(size).
 				DecorationColor(ui.RGBA(0, 0, 0, 0))
 			over := b.Hovered()
 			b.TextColor(onOff(over, white, ui.Hex("#7ea2ff"))).TextShadow(0, 1, 2, ui.RGBA(0, 0, 0, 0.4))
 			if over && hovered != nil {
 				*hovered = true
 			}
-			if b.Clicked() { // the topic's search, over the video, paused (bili_state.go)
-				a.biliSearchWord(strings.TrimPrefix(label, "#"))
+			if b.Clicked() {
+				if m.url {
+					a.biliFollowLink(label)
+				} else { // the topic's search, over the video, paused (bili_state.go)
+					a.biliSearchWord(strings.TrimPrefix(label, "#"))
+				}
 			}
-			last = l[1]
+			last = m.end
 		}
 		if last < len(text) {
 			ui.RichText(c, ui.Span{Text: text[last:]})
 		}
 	})
+}
+
+// shellDescMark is a link in a caption: where it starts and ends in the text,
+// and whether it is a web address (or a video's) rather than a #话题.
+type shellDescMark struct {
+	start, end int
+	url        bool
+}
+
+// shellDescMarks finds the web addresses, the BV videos and the #话题 in a
+// caption, in the order they read, without overlapping each other.
+func shellDescMarks(text string) []shellDescMark {
+	var out []shellDescMark
+	for _, m := range biliLinkPattern.FindAllStringIndex(text, -1) {
+		link := strings.TrimRight(text[m[0]:m[1]], ".,;:!?)]}")
+		if link == "" {
+			continue
+		}
+		out = append(out, shellDescMark{m[0], m[0] + len(link), true})
+	}
+	for _, m := range shellHashTags(text) {
+		covered := false
+		for _, u := range out {
+			if m[0] < u.end && u.start < m[1] {
+				covered = true
+				break
+			}
+		}
+		if !covered {
+			out = append(out, shellDescMark{m[0], m[1], false})
+		}
+	}
+	slices.SortFunc(out, func(x, y shellDescMark) int { return x.start - y.start })
+	return out
 }
 
 // shellHashTags finds the #话题 of a text: where each starts and ends.

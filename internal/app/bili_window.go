@@ -1288,6 +1288,7 @@ func (bw *biliWindow) view(c *ui.Context) {
 	inputFocused := bp != nil && (c.Focused(bp.dmInputBox) || c.Focused(bp.cmInputBox))
 
 	root := ui.Box(c.Key(fmt.Sprintf("bili-win-root-%d", bw.id))).Fill().Font(t.Font)
+	root.ObserveInput(func(ev ui.InputEvent) { a.biliTabSwipeInputFor(bw.player, ev) })
 	bw.registerShortcuts(c, root, modalOpen || inputFocused)
 	if bw.closed {
 		return
@@ -1318,6 +1319,7 @@ func (bw *biliWindow) view(c *ui.Context) {
 			return
 		}
 		a.biliFavDialogFor(c, bw.player)
+		a.biliDescDialogFor(c, bw.player)
 		a.biliDownloadPickerDialogFor(c, b, bw.player)
 	})
 

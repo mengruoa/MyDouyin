@@ -456,7 +456,7 @@ type app struct {
 	defaultSpeeds  [modeCount]float64 // per-mode global default speed (#576); 0 remembers last speed
 	pluginSpeeds   map[string]float64 // per-plugin speeds keyed by plugin ID
 	speedStep      float64            // 调速步进, one of speedSteps; 0 for the default
-	boost    float64            // 长按倍速, one of boostSpeeds; 0 for boostRate
+	boost          float64            // 长按倍速, one of boostSpeeds; 0 for boostRate
 	volumeStepPct  int                // 音量步进 in percent; 0 defaults to 10
 	keys           keyBindings        // every action's keys (shortcuts.go); zero for the defaults
 	keyOverrides   map[string]string
@@ -3337,6 +3337,10 @@ func (a *app) escape() {
 		}
 		if a.bili != nil && a.bili.player != nil {
 			bp := a.bili.player
+			if bp.descDialogOpen {
+				bp.descDialogOpen = false
+				return
+			}
 			if bp.favOpen {
 				bp.favOpen = false
 				return

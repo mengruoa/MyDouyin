@@ -373,6 +373,9 @@ type shellData struct {
 	// Caption draws the caption's text at most lines high, its #话题 links and
 	// nothing else, as each mode writes them (desc_links.go, shell_bili.go).
 	Caption func(c *ui.Context, key string, lines int, hovered *bool) ui.Element
+	// OnDescFull opens the whole description in a window, where the caption
+	// has room for only part of it; nil where the mode shows all of it.
+	OnDescFull func()
 	// SeekPreview is a seek a finger makes over the picture: how far it went,
 	// and whether it is going on (touch.go).
 	SeekPreview func() (frac float32, on bool)
@@ -604,26 +607,47 @@ func (a *app) shellCaption(c *ui.Context, d shellData, w, alpha float32, active 
 				t = ui.Text(c.Key("shell-desc"), tl(desc)).FontSize(13.5).TextColor(ui.RGBA(255, 255, 255, 0.88)).
 					TextShadow(0, 1, 2, ui.RGBA(0, 0, 0, 0.4)).MaxLines(lines)
 			}
-			if !a.shell.descOpen && t.Truncated() {
-				eb := ui.ButtonBase(c.Key("shell-desc-more")).AlignSelf(ui.Start).FocusRing(false).Label(tl("展开"))
-				eb.Children(func() {
-					x := ui.Text(c, tl("展开")).FontSize(12.5).FontWeight(500).TextColor(ui.RGBA(255, 255, 255, 0.78)).
-						TextShadow(0, 1, 2, ui.RGBA(0, 0, 0, 0.4))
-					if eb.Hovered() {
-						x.Underline()
+			cut := !a.shell.descOpen && t.Truncated()
+			if cut || a.shell.descOpen {
+				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+					if cut {
+						eb := ui.ButtonBase(c.Key("shell-desc-more")).FocusRing(false).Label(tl("展开"))
+						eb.Children(func() {
+							x := ui.Text(c, tl("展开")).FontSize(12.5).FontWeight(500).TextColor(ui.RGBA(255, 255, 255, 0.78)).
+								TextShadow(0, 1, 2, ui.RGBA(0, 0, 0, 0.4))
+							if eb.Hovered() {
+								x.Underline()
+							}
+						})
+						if eb.Clicked() {
+							a.shell.descOpen = true
+						}
+					} else if a.shell.descOpen {
+						eb := ui.ButtonBase(c.Key("shell-desc-less")).FocusRing(false).Label(tl("收起"))
+						eb.Children(func() {
+							ui.Text(c, tl("收起")).FontSize(12.5).TextColor(ui.RGBA(255, 255, 255, 0.78))
+						})
+						if eb.Clicked() {
+							a.shell.descOpen = false
+						}
+					}
+					// The circled ellipsis beside 展开/收起: the whole
+					// description in a window, as B站's own page has it.
+					if d.OnDescFull != nil && (cut || a.shell.descOpen) {
+						more := ui.ButtonBase(c.Key("shell-desc-full")).Size(22, 22).Radius(11).Center().
+							FocusRing(false).Label(tl("完整简介")).Background(ui.RGBA(255, 255, 255, 0.16)).
+							Border(1, ui.RGBA(255, 255, 255, 0.32))
+						if more.Hovered() {
+							hovered = true
+						}
+						more.Children(func() {
+							ui.Text(c, "…").FontSize(13).TextColor(ui.RGBA(255, 255, 255, 0.88)).Center()
+						})
+						if more.Clicked() {
+							d.OnDescFull()
+						}
 					}
 				})
-				if eb.Clicked() {
-					a.shell.descOpen = true
-				}
-			} else if a.shell.descOpen {
-				eb := ui.ButtonBase(c.Key("shell-desc-less")).AlignSelf(ui.Start).FocusRing(false).Label(tl("收起"))
-				eb.Children(func() {
-					ui.Text(c, tl("收起")).FontSize(12.5).TextColor(ui.RGBA(255, 255, 255, 0.78))
-				})
-				if eb.Clicked() {
-					a.shell.descOpen = false
-				}
 			}
 		}
 		if len(d.Chapters) > 0 { // 章节 as Douyin marks them on the bar

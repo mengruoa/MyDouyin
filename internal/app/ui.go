@@ -602,6 +602,7 @@ func (a *app) view(c *ui.Context) {
 	// touch keyboard goes then, as Windows' own does (softkeyboard.go).
 	root := ui.Box(c).Fill().Font(t.Font).Focusable().FocusRing(false)
 	a.dragTrack.watch(root)
+	root.ObserveInput(a.biliTabSwipeInput)
 	// The fingers the window saw this frame: a player's gestures take a
 	// precise scroll of theirs as one, not as the wheel's, and one on a text
 	// field asks for the touch keyboard (touch.go, softkeyboard.go).
@@ -905,6 +906,7 @@ func (a *app) view(c *ui.Context) {
 		a.biliLoginDialog(c)
 		a.biliAccountDialog(c)
 		a.biliFavDialog(c)
+		a.biliDescDialog(c)
 	}
 	if a.mode == modeYouTube {
 		a.ytLoginDialog(c)
@@ -5841,7 +5843,7 @@ func (a *app) worksHead(c *ui.Context, sh *sheet, u *dy.User) {
 		})
 		if u != nil {
 			if sig := strings.TrimSpace(u.Signature); sig != "" {
-				ui.Text(c, tl(sig)).FontSize(12).LineHeight(18).TextColor(pal.muted).MaxLines(3)
+				ui.Text(c, tl(sig)).FontSize(12).FixedLineHeight(18).TextColor(pal.muted).MaxLines(3)
 			}
 		}
 	})
