@@ -100,6 +100,11 @@ var (
 // The three slots keep their places whether or not the player is locked, so
 // the lock a finger locked with is where the same finger lets it go.
 func (a *app) shellSide(c *ui.Context, d shellData, h, alpha float32, active bool) bool {
+	if a.shell.locked {
+		// The lock is the only way out: keep its button where it was even
+		// after the control bar has gone, so one tap can unlock the player.
+		alpha, active = max(alpha, 0.72), true
+	}
 	if alpha <= 0.01 && !active {
 		// The bar went on its own, and the slider goes with it: it comes back
 		// open otherwise, on a bar a later tap brings back (shell.go).
@@ -227,7 +232,7 @@ func (a *app) shellSliderPanel(c *ui.Context, slot shellSideSlot, key string, al
 	left := slot.x + slot.w + 6
 	top := min(max(slot.top+slot.h/2-hgt/2, 8), max(8, a.shell.sideH-hgt-8))
 	box := ui.Box(c.Key(key)).Absolute().Left(left).Top(top).Width(w).Height(hgt).
-		Radius(w / 2).Background(ui.RGBA(0, 0, 0, 0.55)).Border(1, ui.RGBA(255, 255, 255, 0.16)).
+		Radius(w/2).Background(ui.RGBA(0, 0, 0, 0.55)).Border(1, ui.RGBA(255, 255, 255, 0.16)).
 		Label(tl("上下拖动")).Cursor(ui.CursorPointer).Opacity(alpha)
 	// The fingers that landed on the slider itself, and the mouse while it
 	// presses it: a finger that began elsewhere, a swipe across the picture
@@ -320,7 +325,7 @@ type shellChapter struct {
 type shellEpisode struct {
 	Title string
 	At    time.Duration
-}// shellData is everything the shell shows of a video this frame, which each
+} // shellData is everything the shell shows of a video this frame, which each
 // mode fills from its own state: its words, its counts, and what its buttons
 // do. A field left empty draws nothing: a mode without subtitles passes no
 // Subtitles, one without 稍后再看 passes no OnLater.

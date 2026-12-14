@@ -442,7 +442,7 @@ func TestWorksTab(t *testing.T) {
 	const profilePath = "/aweme/v1/web/user/profile/other/"
 	c, asked := fakeDouyin(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == profilePath {
-			fmt.Fprint(w, `{"status_code":0,"user":{"sec_uid":"au","nickname":"作者","follower_count":12345,"total_favorited":67890}}`)
+			fmt.Fprint(w, `{"status_code":0,"user":{"sec_uid":"au","nickname":"作者","follower_count":12345,"total_favorited":67890,"ip_location":"IP属地：江苏","signature":"只发作品，不闲聊"}}`)
 			return
 		}
 		var list []string
@@ -469,6 +469,9 @@ func TestWorksTab(t *testing.T) {
 	tt.Frame()
 	if !tt.HasText(count(12345)+" 粉丝 · "+count(67890)+" 获赞") || !tt.HasText("关注") {
 		t.Fatalf("head: %q", tt.Texts())
+	}
+	if !tt.HasText("IP属地：江苏") || !tt.HasText("只发作品，不闲聊") {
+		t.Fatalf("head lacks IP location or bio: %q", tt.Texts())
 	}
 	var cells []ui.Rect
 	for i := 1; i <= 4; i++ {
