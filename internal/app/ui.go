@@ -606,7 +606,11 @@ func (a *app) view(c *ui.Context) {
 	// The fingers the window saw this frame: a player's gestures take a
 	// precise scroll of theirs as one, not as the wheel's, and one on a text
 	// field asks for the touch keyboard (touch.go, softkeyboard.go).
-	a.observeTouch(root.Touches())
+	fingers := root.Touches()
+	a.observeTouch(fingers)
+	if a.mode == modeBili && a.bili != nil {
+		a.biliTabSwipeTouches(a.bili.player, fingers)
+	}
 	shortVideoBlocked := modalOpen || textFocused
 	if toggle := a.playPause(modalOpen || textFocused, shortVideoBlocked); toggle != nil {
 		// 播放/暂停 works wherever the focus is, as in MySpotify: on the box
@@ -5807,21 +5811,20 @@ func (a *app) worksHead(c *ui.Context, sh *sheet, u *dy.User) {
 				ui.Column(c).Gap(3).Grow(1).Shrink(1).MinWidth(0).Children(func() {
 					ui.Text(c, tl("@"+v.Author)).FontSize(14.5).FontWeight(600).TextColor(onOff(who.Hovered(), pal.accent, pal.strong)).SingleLine()
 					if u != nil {
-						line := ""
+						stats := ""
 						if u.Followers > 0 {
-							line = count(u.Followers) + " 粉丝"
+							stats = count(u.Followers) + " 粉丝"
 							if u.Liked > 0 {
-								line += " · " + count(u.Liked) + " 获赞"
+								stats += " · " + count(u.Liked) + " 获赞"
 							}
 						}
+						if stats != "" {
+							ui.Text(c, tl(stats)).FontSize(11.5).TextColor(pal.faint).SingleLine()
+						}
+						// IP属地 on a line of its own: 粉丝 and 获赞 can be
+						// long enough to push it out of theirs.
 						if place := strings.TrimSpace(u.Place); place != "" {
-							if line != "" {
-								line += " · "
-							}
-							line += fmt.Sprintf("IP属地：%s", place)
-						}
-						if line != "" {
-							ui.Text(c, tl(line)).FontSize(11.5).TextColor(pal.faint).SingleLine()
+							ui.Text(c, tl(fmt.Sprintf("IP属地：%s", place))).FontSize(11.5).TextColor(pal.faint).SingleLine()
 						}
 					}
 				})

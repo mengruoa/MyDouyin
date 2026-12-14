@@ -1289,6 +1289,7 @@ func (bw *biliWindow) view(c *ui.Context) {
 
 	root := ui.Box(c.Key(fmt.Sprintf("bili-win-root-%d", bw.id))).Fill().Font(t.Font)
 	root.ObserveInput(func(ev ui.InputEvent) { a.biliTabSwipeInputFor(bw.player, ev) })
+	a.biliTabSwipeTouches(bw.player, root.Touches())
 	bw.registerShortcuts(c, root, modalOpen || inputFocused)
 	if bw.closed {
 		return

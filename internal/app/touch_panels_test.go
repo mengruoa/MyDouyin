@@ -95,6 +95,22 @@ func TestBiliDrawerTabsSwipe(t *testing.T) {
 	if bp.drawerTab != biliDrawerTabComments {
 		t.Fatalf("a finger's swipe left left the tab at %d, want 评论", bp.drawerTab)
 	}
+
+	// A real finger's drag sends touches and scrolls, no pointer press and
+	// release: the window's touches themselves must move the tab.
+	bp.drawerTab = biliDrawerTabWorks
+	tt.Frame()
+	r, _ := tt.Find("TA的作品")
+	x, y := r.X+r.W/2, r.Y+r.H/2
+	tt.TouchDown(7, x, y)
+	tt.Frame()
+	tt.TouchMove(7, x-140, y)
+	tt.Frame()
+	tt.TouchUp(7, x-140, y)
+	tt.Frame()
+	if bp.drawerTab != biliDrawerTabComments {
+		t.Fatalf("a finger's touch drag left the tab at %d, want 评论", bp.drawerTab)
+	}
 }
 
 // A comment's picture zooms with two fingers and pans with one.
@@ -138,6 +154,13 @@ func TestPicViewerTouchPinchAndPan(t *testing.T) {
 	zoom := v.zoom
 	tt.TouchDown(3, cx, cy)
 	tt.Frame()
+	// A finger's drag also comes as precise scrolls: they must not zoom the
+	// picture as the wheel does.
+	tt.Scroll(cx, cy, 0, -120)
+	tt.Frame()
+	if v.zoom != zoom {
+		t.Fatalf("the finger's scroll zoomed the picture: %v → %v", zoom, v.zoom)
+	}
 	tt.TouchMove(3, cx+80, cy)
 	tt.Frame()
 	tt.TouchUp(3, cx+80, cy)
@@ -189,6 +212,89 @@ func TestBiliWorksBioCompact(t *testing.T) {
 	}
 	if av.Bounds.Y > 190 {
 		t.Fatalf("the bio pushed the author's avatar down to %+v", av.Bounds)
+	}
+}
+
+// A work in TA的作品 is one button: a press on its text away from the cover
+// opens it, and it says when it was published.
+func TestBiliWorksRowClicksWholeAndShowsDate(t *testing.T) {
+	svc := &stubBiliService{loggedIn: true, account: bili.Account{MID: 1, Name: "测试号"}}
+	svc.spaceProfileFn = func(_ context.Context, mid int64) (bili.SpaceProfile, error) {
+		return bili.SpaceProfile{MID: mid, Name: "迷弟", Level: 6, Fans: 527000, Sign: "简介"}, nil
+	}
+	svc.spaceVideosFn = func(context.Context, int64, int, string, string) ([]bili.Video, bool, bool, error) {
+		return []bili.Video{
+			{AID: 1, BVID: "BV1a5411c7Ab", Title: "第一年就刷出了反方向的钟和笔记本的含金量",
+				Duration: 3*time.Minute + 23*time.Second, PubDate: time.Now().Add(-50 * time.Hour),
+				Stat: bili.Stat{View: 11000, Danmaku: 4}},
+		}, false, false, nil
+	}
+	a, tt := newBiliPlayingApp(t, svc)
+	a.playerShell = true
+	bp := a.bili.player
+	bp.drawerOpen, a.shell.comments = true, true
+	bp.drawerTab = biliDrawerTabWorks
+	tt.SetSize(1622, 1013)
+	for i := 0; i < 6; i++ {
+		tt.Frame()
+	}
+	waitUntil(t, a, tt, "works loaded", func() bool { return bp.works != nil && len(bp.works.videos.items) > 0 })
+	tt.Frame()
+	if !tt.HasText("2天前") {
+		t.Fatalf("the work's publish time is missing: %q", tt.Texts())
+	}
+	// Press the right end of the title row, clear of the cover at its left.
+	title, ok := tt.Find("第一年就刷出了反方向的钟和笔记本的含金量")
+	if !ok {
+		t.Fatalf("the work's title is missing: %q", tt.Texts())
+	}
+	tt.ClickAt(title.X+title.W-10, title.Y+title.H/2)
+	tt.Frame()
+	waitUntil(t, a, tt, "the work opened", func() bool {
+		return a.bili.player != nil && a.bili.player.video.BVID == "BV1a5411c7Ab" && a.bili.player.video.BVID != bp.video.BVID
+	})
+}
+
+// A link in a description opens in the browser unless it names a video.
+func TestBiliDescLinksOnlyVideosOpenInApp(t *testing.T) {
+	svc := &stubBiliService{}
+	svc.detailFn = func(_ context.Context, bvid string) (bili.VideoDetail, error) {
+		v := bili.Video{AID: 300, BVID: bvid, CID: 3001, Title: "视频 " + bvid, Duration: time.Minute}
+		return bili.VideoDetail{Video: v, Pages: []bili.Page{{CID: 3001, Index: 1, Duration: time.Minute}}}, nil
+	}
+	a, tt := newBiliPlayingApp(t, svc)
+	var opened []string
+	a.openExternalURL = func(u string) error { opened = append(opened, u); return nil }
+	bp := a.bili.player
+	bp.video.Desc = "空间 https://space.bilibili.com/777 视频 https://www.bilibili.com/video/BV1Lk0000009 搜索 https://search.bilibili.com/all?keyword=x"
+	bp.detail.Desc = bp.video.Desc
+	bp.descOpen = true
+	tt.Frame()
+	if err := tt.Click("https://space.bilibili.com/777"); err != nil {
+		t.Fatalf("space link: %v %q", err, tt.Texts())
+	}
+	tt.Frame()
+	if len(opened) != 1 || opened[0] != "https://space.bilibili.com/777" {
+		t.Fatalf("the space link did not go to the browser: %q", opened)
+	}
+	if top := a.bili.top(); top != nil && top.kind == biliPageSpace {
+		t.Fatal("the space link opened in the app, not the browser")
+	}
+	if err := tt.Click("https://search.bilibili.com/all?keyword=x"); err != nil {
+		t.Fatalf("search link: %v %q", err, tt.Texts())
+	}
+	tt.Frame()
+	if len(opened) != 2 || opened[1] != "https://search.bilibili.com/all?keyword=x" {
+		t.Fatalf("the search link did not go to the browser: %q", opened)
+	}
+	if err := tt.Click("https://www.bilibili.com/video/BV1Lk0000009"); err != nil {
+		t.Fatalf("video link: %v %q", err, tt.Texts())
+	}
+	waitUntil(t, a, tt, "the video link plays in the app", func() bool {
+		return a.bili.player != nil && a.bili.player.video.BVID == "BV1Lk0000009"
+	})
+	if len(opened) != 2 {
+		t.Fatalf("a video link went to the browser: %q", opened)
 	}
 }
 

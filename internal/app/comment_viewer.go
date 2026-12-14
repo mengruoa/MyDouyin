@@ -214,6 +214,7 @@ func (a *app) picViewerDialogFor(c *ui.Context, v *picViewer, parent *mygo.Windo
 			boxH := min(stageH, max(float32(200), drawH))
 
 			canvas := ui.ButtonBase(c.Key("pic-canvas")).Size(boxW, boxH).Padding(0).Radius(8).Clip().Center().FocusRing(false).Label(tl("切换图片缩放"))
+			fingers := canvas.Touches()
 			canvas.HandleInput(func(ev ui.InputEvent) bool {
 				oldZoom := v.zoom
 				switch ev.Kind {
@@ -237,6 +238,12 @@ func (a *app) picViewerDialogFor(c *ui.Context, v *picViewer, parent *mygo.Windo
 					v.dragging = false
 					return true
 				case ui.InputScroll:
+					// A finger's drag comes as precise scrolls on Windows: the
+					// fingers' own gesture (Touches below) pans or pinches the
+					// picture, and the scroll must not zoom it as the wheel does.
+					if len(fingers) > 0 || a.touch.fingers {
+						return true
+					}
 					if ev.DY == 0 || ev.Momentum {
 						return true
 					}
@@ -246,6 +253,11 @@ func (a *app) picViewerDialogFor(c *ui.Context, v *picViewer, parent *mygo.Windo
 						v.setZoom(v.zoom + onOff(ev.DY < 0, float32(0.25), -0.25))
 					}
 				case ui.InputZoom:
+					// A touchscreen's pinch is its fingers' own (Touches below);
+					// only a trackpad's or Ctrl+wheel's is this.
+					if len(fingers) > 0 || a.touch.fingers {
+						return true
+					}
 					v.setZoom(v.zoom * ev.Scale)
 				default:
 					return false
@@ -258,7 +270,6 @@ func (a *app) picViewerDialogFor(c *ui.Context, v *picViewer, parent *mygo.Windo
 			// A finger's moves come to the element whose box it landed in
 			// (Touches), not as the mouse's pointer moves: one finger drags
 			// the picture, two pinch it and drag it between them.
-			fingers := canvas.Touches()
 			wasTouchMoved := v.touchMoved
 			switch len(fingers) {
 			case 0:

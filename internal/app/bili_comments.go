@@ -277,7 +277,12 @@ func (a *app) biliCommentRuns(c *ui.Context, b *biliApp, cm bili.Comment, size f
 					case bili.SegmentSearch:
 						a.biliSearchWord(s.Text)
 					default:
-						a.biliFollowLink(biliFirstNonEmpty(s.URL, s.Text))
+						raw := biliFirstNonEmpty(s.URL, s.Text)
+						if b == nil { // a description: only a video plays in the app
+							a.biliOpenDescLink(raw)
+						} else {
+							a.biliFollowLink(raw)
+						}
 					}
 				}
 				i++

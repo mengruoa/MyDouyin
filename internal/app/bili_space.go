@@ -207,6 +207,7 @@ type biliSpaceState struct {
 	order         string // "pubdate", "click", "stow"
 	videos        *biliVideoList
 	guestFallback bool
+	signOpen      bool // the UP's whole bio, past its two lines
 }
 
 // --- Dynamic Feed ---
@@ -1193,7 +1194,17 @@ func (a *app) biliSpaceView(c *ui.Context, b *biliApp, p *biliPage) {
 					}
 				})
 				if prof.Sign != "" {
-					ui.Text(c, tl(prof.Sign)).FontSize(12.5).TextColor(pal.muted).MaxLines(2)
+					sig := ui.Text(c, tl(prof.Sign)).FontSize(12.5).TextColor(pal.muted).MaxLines(onOff(sp.signOpen, 0, 2))
+					switch {
+					case !sp.signOpen && sig.Truncated():
+						if biliTextButton(c, fmt.Sprintf("bsp-sign-more:%d", sp.mid), "展开") {
+							sp.signOpen = true
+						}
+					case sp.signOpen:
+						if biliTextButton(c, fmt.Sprintf("bsp-sign-less:%d", sp.mid), "收起") {
+							sp.signOpen = false
+						}
+					}
 				}
 				if prof.Place != "" {
 					ui.Text(c, tl(fmt.Sprintf("IP属地：%s", prof.Place))).FontSize(11.5).TextColor(pal.faint).SingleLine()

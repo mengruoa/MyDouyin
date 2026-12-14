@@ -928,6 +928,48 @@ func (a *app) biliFollowLink(raw string) {
 	}()
 }
 
+// biliOpenDescLink takes a link written in a video's description where it
+// points: the video it names plays in the app, and anything else — a space,
+// an article, a live room, a season — opens in the browser, as the app does
+// not show what a description may name.
+func (a *app) biliOpenDescLink(raw string) {
+	q := strings.TrimSpace(raw)
+	if u, err := url.Parse(q); err == nil && u.Host != "" {
+		h := strings.ToLower(u.Host)
+		if h != "bilibili.com" && !strings.HasSuffix(h, ".bilibili.com") && !bili.IsShortLink(q) {
+			a.openInBrowser(q)
+			return
+		}
+	}
+	if bvid := bili.ExtractBVID(q); bvid != "" {
+		a.biliOpenVideo(bili.Video{BVID: bvid, Title: bvid})
+		return
+	}
+	if bili.IsShortLink(q) {
+		if b := a.ensureBili(); b != nil && b.svc != nil {
+			svc := b.svc
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+				defer cancel()
+				to, err := svc.ResolveShortLink(ctx, q)
+				a.post(func() {
+					if err != nil || to == "" {
+						a.openInBrowser(q)
+						return
+					}
+					if bvid := bili.ExtractBVID(to); bvid != "" {
+						a.biliOpenVideo(bili.Video{BVID: bvid, Title: bvid})
+						return
+					}
+					a.openInBrowser(to)
+				})
+			}()
+			return
+		}
+	}
+	a.openInBrowser(q)
+}
+
 // openInBrowser opens raw, a page the app does not show, in the browser.
 func (a *app) openInBrowser(raw string) {
 	open := a.openExternalURL

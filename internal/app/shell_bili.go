@@ -404,7 +404,7 @@ func (a *app) biliShellCaption(c *ui.Context, key, text string, lines int, hover
 			}
 			if b.Clicked() {
 				if m.url {
-					a.biliFollowLink(label)
+					a.biliOpenDescLink(label)
 				} else { // the topic's search, over the video, paused (bili_state.go)
 					a.biliSearchWord(strings.TrimPrefix(label, "#"))
 				}

@@ -277,6 +277,10 @@ type biliPlayer struct {
 	footScroll     ui.ScrollState // under the stage, where a long 简介 opened scrolls
 	tabSwipeX      float32        // where a finger landed on the drawer's tabs
 	tabSwipeDown   bool
+	tabTouchID     uint64 // the finger swiping across the tabs, 0 for none
+	tabTouchX      float32
+	tabTouchY      float32
+	tabTouchSwiped bool
 	tabBar         ui.Rect // the drawer's tabs, in window coordinates
 	tabOrder       []int   // the drawer's tabs, left to right
 	epGridMode     bool
@@ -3356,12 +3360,9 @@ func (a *app) biliWorksDrawerBody(c *ui.Context, b *biliApp, bp *biliPlayer) {
 				}
 			})
 			if prof.Fans > 0 {
-				line := "粉丝 " + biliCount(prof.Fans)
-				if prof.Place != "" {
-					line += " · " + fmt.Sprintf("IP属地：%s", prof.Place)
-				}
-				ui.Text(c, tl(line)).FontSize(11.5).TextColor(pal.faint).SingleLine()
-			} else if prof.Place != "" {
+				ui.Text(c, tl("粉丝 "+biliCount(prof.Fans))).FontSize(11.5).TextColor(pal.faint).SingleLine()
+			}
+			if prof.Place != "" {
 				ui.Text(c, tl(fmt.Sprintf("IP属地：%s", prof.Place))).FontSize(11.5).TextColor(pal.faint).SingleLine()
 			}
 			if sign := strings.TrimSpace(prof.Sign); sign != "" {
@@ -3385,9 +3386,15 @@ func (a *app) biliWorksDrawerBody(c *ui.Context, b *biliApp, bp *biliPlayer) {
 			return
 		}
 		v := sp.videos.items[row]
-		ui.Row(c.Key(fmt.Sprintf("bili-works-row:%d", row))).Padding(8, 12).Gap(10).AlignItems(ui.Center).Children(func() {
-			cover := ui.ButtonBase(c.Key("bili-works-cover")).Width(112).AspectRatio(16.0 / 9.0).Radius(6).Clip().
-				FocusRing(false).Background(pal.well).Label(tl(v.Title))
+		// The whole row is the button, not just its cover: a press anywhere on
+		// it opens the video.
+		item := ui.ButtonBase(c.Key(fmt.Sprintf("bili-works-row:%d", row))).Row().Padding(8, 12).Gap(10).
+			AlignItems(ui.Center).FocusRing(false).Cursor(ui.CursorPointer).Label(tl(v.Title))
+		if item.Hovered() {
+			item.Background(pal.hover)
+		}
+		item.Children(func() {
+			cover := ui.Box(c.Key("bili-works-cover")).Width(112).AspectRatio(16.0 / 9.0).Radius(6).Clip().Background(pal.well)
 			cover.Children(func() {
 				if b != nil && b.img != nil && v.Cover != "" {
 					if bmp := b.img.getSized(bili.ResizeImageURL(v.Cover, 112, 63), coverEdge); bmp != nil {
@@ -3395,9 +3402,6 @@ func (a *app) biliWorksDrawerBody(c *ui.Context, b *biliApp, bp *biliPlayer) {
 					}
 				}
 			})
-			if cover.Clicked() {
-				a.biliOpenVideo(v)
-			}
 			ui.Column(c).Gap(3).Grow(1).Shrink(1).MinWidth(0).Children(func() {
 				ui.Text(c, tl(v.Title)).FontSize(12.5).FontWeight(600).TextColor(pal.text).MaxLines(2)
 				ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
@@ -3407,9 +3411,17 @@ func (a *app) biliWorksDrawerBody(c *ui.Context, b *biliApp, bp *biliPlayer) {
 					if v.Duration > 0 {
 						ui.Text(c, tl(biliClock(v.Duration))).FontSize(11).TextColor(pal.muted)
 					}
+					if when := ago(v.PubDate, time.Now()); when != "" {
+						ui.Text(c, tl(when)).FontSize(11).TextColor(pal.faint).SingleLine()
+					} else if when = strings.TrimSpace(v.PubText); when != "" {
+						ui.Text(c, tl(when)).FontSize(11).TextColor(pal.faint).SingleLine()
+					}
 				})
 			})
 		})
+		if item.Clicked() {
+			a.biliOpenVideo(v)
+		}
 	})
 }
 
@@ -3540,10 +3552,34 @@ func (a *app) biliSelectDrawerTab(bp *biliPlayer, idx int) {
 	}
 }
 
-// biliTabSwipeInput follows a finger swiping across the drawer's tabs, from
-// the window's root: the tab buttons take the press and its release, which
-// they get wherever it lifts, and the root sees the release too, so a swipe
-// that ends off the tab row still moves on.
+// biliTabStep moves the drawer's tab d places along its row, if there is one
+// that way.
+func (a *app) biliTabStep(bp *biliPlayer, d int) {
+	if bp == nil {
+		return
+	}
+	at := -1
+	for i, idx := range bp.tabOrder {
+		if idx == bp.drawerTab {
+			at = i
+			break
+		}
+	}
+	if at < 0 {
+		return
+	}
+	at += d
+	if at >= 0 && at < len(bp.tabOrder) {
+		a.biliSelectDrawerTab(bp, bp.tabOrder[at])
+	}
+}
+
+// biliTabSwipeInput follows the mouse dragging across the drawer's tabs,
+// from the window's root: the tab buttons take the press and its release,
+// which they get wherever it lifts, and the root sees the release too, so a
+// drag that ends off the tab row still moves on. A finger drag is no
+// pointer press and release (a touch's drag is scroll events), so fingers
+// are followed by biliTabSwipeTouches instead.
 func (a *app) biliTabSwipeInput(ev ui.InputEvent) {
 	if a.mode != modeBili || a.bili == nil {
 		return
@@ -3573,20 +3609,48 @@ func (a *app) biliTabSwipeInputFor(bp *biliPlayer, ev ui.InputEvent) {
 		if ev.Canceled || math.Abs(float64(dx)) < 60 {
 			return
 		}
-		at := -1
-		for i, idx := range bp.tabOrder {
-			if idx == bp.drawerTab {
-				at = i
-				break
+		a.biliTabStep(bp, onOff(dx < 0, 1, -1))
+	}
+}
+
+// biliTabSwipeTouches follows the fingers the window saw this frame: a finger
+// that landed on the drawer's tabs and moves 60 DIPs sideways switches to the
+// next or the previous tab, once for the finger. MyGo gives a finger's drag
+// as scroll events and touches, no pointer press and release; the touches
+// say both where it landed and where it went.
+func (a *app) biliTabSwipeTouches(bp *biliPlayer, fingers []ui.Touch) {
+	if bp == nil || bp.tabBar.W <= 0 || bp.descDialogOpen || a.biliModalOpen() || a.picViewer.open || a.settingsOpen || a.upd.dialogOpen {
+		return
+	}
+	for _, f := range fingers {
+		switch f.Phase {
+		case ui.TouchBegan:
+			if bp.tabTouchID != 0 {
+				continue
+			}
+			if f.StartX < bp.tabBar.X || f.StartX > bp.tabBar.X+bp.tabBar.W || f.StartY < bp.tabBar.Y || f.StartY > bp.tabBar.Y+bp.tabBar.H {
+				continue
+			}
+			bp.tabTouchID, bp.tabTouchSwiped = f.ID, false
+			bp.tabTouchX, bp.tabTouchY = f.StartX, f.StartY
+		case ui.TouchMoved:
+			if f.ID != bp.tabTouchID || bp.tabTouchSwiped {
+				continue
+			}
+			dx, dy := f.X-bp.tabTouchX, f.Y-bp.tabTouchY
+			if math.Abs(float64(dx)) < 60 || math.Abs(float64(dx)) <= math.Abs(float64(dy)) {
+				continue
+			}
+			bp.tabTouchSwiped = true
+			a.biliTabStep(bp, onOff(dx < 0, 1, -1))
+		case ui.TouchEnded, ui.TouchCanceled:
+			if f.ID == bp.tabTouchID {
+				bp.tabTouchID = 0
 			}
 		}
-		if at < 0 {
-			return
-		}
-		at += onOff(dx < 0, 1, -1)
-		if at >= 0 && at < len(bp.tabOrder) {
-			a.biliSelectDrawerTab(bp, bp.tabOrder[at])
-		}
+	}
+	if len(fingers) == 0 {
+		bp.tabTouchID = 0
 	}
 }
 
