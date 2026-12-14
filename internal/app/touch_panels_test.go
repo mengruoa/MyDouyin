@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"image"
 	"strings"
 	"testing"
@@ -295,6 +296,62 @@ func TestBiliDescLinksOnlyVideosOpenInApp(t *testing.T) {
 	})
 	if len(opened) != 2 {
 		t.Fatalf("a video link went to the browser: %q", opened)
+	}
+}
+
+// TA的作品 marks the video playing, and while it is out of sight a floating
+// 正在播放 pill loads the pages before it and centres it.
+func TestBiliWorksMarksAndLocatesPlaying(t *testing.T) {
+	svc := &stubBiliService{loggedIn: true, account: bili.Account{MID: 1, Name: "测试号"}}
+	svc.spaceProfileFn = func(_ context.Context, mid int64) (bili.SpaceProfile, error) {
+		return bili.SpaceProfile{MID: mid, Name: "小火猫meme日记", Fans: 325000, Level: 6}, nil
+	}
+	mk := func(page int) ([]bili.Video, bool, bool, error) {
+		var out []bili.Video
+		base := (page - 1) * 25
+		for i := 0; i < 25; i++ {
+			n := base + i
+			bvid := fmt.Sprintf("BV1page%02d%04d", page, i)
+			if page == 2 && i == 5 {
+				bvid = "BV1cm0000001" // the video playing, 30 rows down
+			}
+			out = append(out, bili.Video{AID: int64(n + 1), BVID: bvid,
+				Title: fmt.Sprintf("作品 %d", n+1), Duration: 3 * time.Minute,
+				PubDate: time.Now().Add(-time.Duration(n) * time.Hour),
+				Stat:    bili.Stat{View: int64(100000 + n), Danmaku: int64(100 + n)}})
+		}
+		return out, page < 2, false, nil
+	}
+	svc.spaceVideosFn = func(_ context.Context, _ int64, page int, _, _ string) ([]bili.Video, bool, bool, error) {
+		return mk(page)
+	}
+	a, tt := newBiliPlayingApp(t, svc)
+	a.playerShell = true
+	bp := a.bili.player
+	bp.drawerOpen, a.shell.comments = true, true
+	bp.drawerTab = biliDrawerTabWorks
+	tt.SetSize(1622, 1013)
+	for i := 0; i < 6; i++ {
+		tt.Frame()
+	}
+	waitUntil(t, a, tt, "the first page of works", func() bool {
+		return bp.works != nil && len(bp.works.videos.items) >= 25
+	})
+	tt.Frame()
+	if !tt.HasText("正在播放") {
+		t.Fatalf("the out-of-sight video has no 正在播放 pill: %q", tt.Texts())
+	}
+	if err := tt.Click("正在播放"); err != nil {
+		t.Fatalf("click 正在播放: %v", err)
+	}
+	waitUntil(t, a, tt, "the pages before it load and it is found", func() bool {
+		sp := bp.works
+		return sp != nil && biliWorkAt(sp.videos.items, bp.video) >= 0 && !bp.worksSeek
+	})
+	tt.Frame()
+	first, last := bp.works.videos.list.Visible()
+	if at := biliWorkAt(bp.works.videos.items, bp.video); at < 0 || at < first || at > last {
+		t.Fatalf("正在播放 left the list at rows %d–%d, want the playing video %d", first, last, at)
 	}
 }
 

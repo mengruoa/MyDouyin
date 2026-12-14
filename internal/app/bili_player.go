@@ -283,6 +283,8 @@ type biliPlayer struct {
 	tabTouchSwiped bool
 	tabBar         ui.Rect // the drawer's tabs, in window coordinates
 	tabOrder       []int   // the drawer's tabs, left to right
+	worksSeek      bool    // 正在播放 pressed: load pages until the video is found
+	worksSeekTries int
 	epGridMode     bool
 	epGridInit     bool
 
@@ -3344,83 +3346,158 @@ func (a *app) biliWorksDrawerBody(c *ui.Context, b *biliApp, bp *biliPlayer) {
 	}
 	sp := bp.works
 	prof := sp.profile
-	ui.Row(c.Key("bili-works-head")).Padding(10, 12, 10, 12).Gap(10).AlignItems(ui.Center).Children(func() {
-		av := ui.ButtonBase(c.Key("bili-works-avatar")).Size(40, 40).Radius(20).Center().FocusRing(false).Label(tl("作者主页"))
-		av.Children(func() { a.biliAvatar(c, b, prof.Avatar, biliFirstNonEmpty(prof.Name, sp.fallbackName), 40) })
-		if av.Clicked() {
-			a.biliOpenSpace(mid, biliFirstNonEmpty(prof.Name, sp.fallbackName), prof.Avatar)
-		}
-		ui.Column(c).Gap(3).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, tl(biliFirstNonEmpty(prof.Name, sp.fallbackName))).FontSize(14.5).FontWeight(600).TextColor(pal.strong).SingleLine()
-				if prof.Level > 0 {
-					ui.Row(c).Height(16).PaddingX(5).Radius(4).AlignItems(ui.Center).Background(pal.pillBg).Children(func() {
-						ui.Text(c, fmt.Sprintf("LV%d", prof.Level)).FontSize(10).FontWeight(700).TextColor(pal.text)
-					})
-				}
-			})
-			if prof.Fans > 0 {
-				ui.Text(c, tl("粉丝 "+biliCount(prof.Fans))).FontSize(11.5).TextColor(pal.faint).SingleLine()
+	a.biliLocateWorkPlaying(bp, sp)
+	playingAt := biliWorkAt(sp.videos.items, bp.video)
+	ui.Column(c.Key("bili-works-body")).Grow(1).MinHeight(0).FillWidth().AlignItems(ui.Stretch).Children(func() {
+		ui.Row(c.Key("bili-works-head")).Padding(10, 12, 10, 12).Gap(10).AlignItems(ui.Center).Children(func() {
+			av := ui.ButtonBase(c.Key("bili-works-avatar")).Size(40, 40).Radius(20).Center().FocusRing(false).Label(tl("作者主页"))
+			av.Children(func() { a.biliAvatar(c, b, prof.Avatar, biliFirstNonEmpty(prof.Name, sp.fallbackName), 40) })
+			if av.Clicked() {
+				a.biliOpenSpace(mid, biliFirstNonEmpty(prof.Name, sp.fallbackName), prof.Avatar)
 			}
-			if prof.Place != "" {
-				ui.Text(c, tl(fmt.Sprintf("IP属地：%s", prof.Place))).FontSize(11.5).TextColor(pal.faint).SingleLine()
-			}
-			if sign := strings.TrimSpace(prof.Sign); sign != "" {
-				ui.Text(c, tl(sign)).FontSize(11.5).FixedLineHeight(17).TextColor(pal.muted).MaxLines(2)
-			}
-		})
-		a.biliFollowButton(c, bp)
-	})
-	// One video per row, as Douyin's works sheet: cover left, title and
-	// play/danmaku/duration under it, and no repeated UP card on every item.
-	ui.List(c.Key(fmt.Sprintf("bili-works-list:%d", mid)), &sp.videos.list, len(sp.videos.items)+1, func(row int) {
-		if row >= len(sp.videos.items)-2 && sp.videos.hasMore && !sp.videos.loading && sp.videos.err == "" {
-			a.biliLoadSpaceVideos(sp, false)
-		}
-		if row >= len(sp.videos.items) {
-			if sp.videos.err != "" {
-				a.biliErrorBanner(c, "bili-works", sp.videos.err, func() { a.biliLoadSpaceVideos(sp, true) })
-			} else if len(sp.videos.items) == 0 {
-				ui.Text(c, tl("暂无投稿视频")).FontSize(12.5).TextColor(pal.muted)
-			}
-			return
-		}
-		v := sp.videos.items[row]
-		// The whole row is the button, not just its cover: a press anywhere on
-		// it opens the video.
-		item := ui.ButtonBase(c.Key(fmt.Sprintf("bili-works-row:%d", row))).Row().Padding(8, 12).Gap(10).
-			AlignItems(ui.Center).FocusRing(false).Cursor(ui.CursorPointer).Label(tl(v.Title))
-		if item.Hovered() {
-			item.Background(pal.hover)
-		}
-		item.Children(func() {
-			cover := ui.Box(c.Key("bili-works-cover")).Width(112).AspectRatio(16.0 / 9.0).Radius(6).Clip().Background(pal.well)
-			cover.Children(func() {
-				if b != nil && b.img != nil && v.Cover != "" {
-					if bmp := b.img.getSized(bili.ResizeImageURL(v.Cover, 112, 63), coverEdge); bmp != nil {
-						ui.Image(c, bmp).Fill().Fit(ui.Cover)
-					}
-				}
-			})
 			ui.Column(c).Gap(3).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-				ui.Text(c, tl(v.Title)).FontSize(12.5).FontWeight(600).TextColor(pal.text).MaxLines(2)
-				ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-					ui.Icon(c, iconPlay).Size(10, 10).TextColor(pal.faint)
-					ui.Text(c, tl(biliCount(v.Stat.View))).FontSize(11).TextColor(pal.muted)
-					ui.Text(c, tl(fmt.Sprintf("弹幕 %s", biliCount(v.Stat.Danmaku)))).FontSize(11).TextColor(pal.muted)
-					if v.Duration > 0 {
-						ui.Text(c, tl(biliClock(v.Duration))).FontSize(11).TextColor(pal.muted)
-					}
-					if when := ago(v.PubDate, time.Now()); when != "" {
-						ui.Text(c, tl(when)).FontSize(11).TextColor(pal.faint).SingleLine()
-					} else if when = strings.TrimSpace(v.PubText); when != "" {
-						ui.Text(c, tl(when)).FontSize(11).TextColor(pal.faint).SingleLine()
+				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, tl(biliFirstNonEmpty(prof.Name, sp.fallbackName))).FontSize(14.5).FontWeight(600).TextColor(pal.strong).SingleLine()
+					if prof.Level > 0 {
+						ui.Row(c).Height(16).PaddingX(5).Radius(4).AlignItems(ui.Center).Background(pal.pillBg).Children(func() {
+							ui.Text(c, fmt.Sprintf("LV%d", prof.Level)).FontSize(10).FontWeight(700).TextColor(pal.text)
+						})
 					}
 				})
+				if prof.Fans > 0 {
+					ui.Text(c, tl("粉丝 "+biliCount(prof.Fans))).FontSize(11.5).TextColor(pal.faint).SingleLine()
+				}
+				if prof.Place != "" {
+					ui.Text(c, tl(fmt.Sprintf("IP属地：%s", prof.Place))).FontSize(11.5).TextColor(pal.faint).SingleLine()
+				}
+				if sign := strings.TrimSpace(prof.Sign); sign != "" {
+					ui.Text(c, tl(sign)).FontSize(11.5).FixedLineHeight(17).TextColor(pal.muted).MaxLines(2)
+				}
 			})
+			a.biliFollowButton(c, bp)
 		})
-		if item.Clicked() {
-			a.biliOpenVideo(v)
+		// One video per row, as Douyin's works sheet: cover left, title and
+		// play/danmaku/duration under it, and no repeated UP card on every item.
+		ui.List(c.Key(fmt.Sprintf("bili-works-list:%d", mid)), &sp.videos.list, len(sp.videos.items)+1, func(row int) {
+			if row >= len(sp.videos.items)-2 && sp.videos.hasMore && !sp.videos.loading && sp.videos.err == "" {
+				a.biliLoadSpaceVideos(sp, false)
+			}
+			if row >= len(sp.videos.items) {
+				if sp.videos.err != "" {
+					a.biliErrorBanner(c, "bili-works", sp.videos.err, func() { a.biliLoadSpaceVideos(sp, true) })
+				} else if len(sp.videos.items) == 0 {
+					ui.Text(c, tl("暂无投稿视频")).FontSize(12.5).TextColor(pal.muted)
+				}
+				return
+			}
+			v := sp.videos.items[row]
+			playing := row == playingAt
+			// The whole row is the button, not just its cover: a press anywhere on
+			// it opens the video.
+			item := ui.ButtonBase(c.Key(fmt.Sprintf("bili-works-row:%d", row))).Row().Padding(8, 12).Gap(10).
+				AlignItems(ui.Center).FocusRing(false).Cursor(ui.CursorPointer).Label(tl(v.Title))
+			if playing {
+				item.Background(pal.accent.Alpha(0.10))
+			} else if item.Hovered() {
+				item.Background(pal.hover)
+			}
+			item.Children(func() {
+				cover := ui.Box(c.Key("bili-works-cover")).Width(112).AspectRatio(16.0 / 9.0).Radius(6).Clip().Background(pal.well)
+				cover.Children(func() {
+					if b != nil && b.img != nil && v.Cover != "" {
+						if bmp := b.img.getSized(bili.ResizeImageURL(v.Cover, 112, 63), coverEdge); bmp != nil {
+							ui.Image(c, bmp).Fill().Fit(ui.Cover)
+						}
+					}
+				})
+				ui.Column(c).Gap(3).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+					ui.Text(c, tl(v.Title)).FontSize(12.5).FontWeight(600).TextColor(onOff(playing, pal.accent, pal.text)).MaxLines(2)
+					ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+						if playing {
+							ui.Text(c, tl("正在播放")).FontSize(11).FontWeight(600).TextColor(pal.accent).SingleLine()
+						} else {
+							ui.Icon(c, iconPlay).Size(10, 10).TextColor(pal.faint)
+							ui.Text(c, tl(biliCount(v.Stat.View))).FontSize(11).TextColor(pal.muted)
+						}
+						ui.Text(c, tl(fmt.Sprintf("弹幕 %s", biliCount(v.Stat.Danmaku)))).FontSize(11).TextColor(pal.muted)
+						if v.Duration > 0 {
+							ui.Text(c, tl(biliClock(v.Duration))).FontSize(11).TextColor(pal.muted)
+						}
+						if when := ago(v.PubDate, time.Now()); when != "" {
+							ui.Text(c, tl(when)).FontSize(11).TextColor(pal.faint).SingleLine()
+						} else if when = strings.TrimSpace(v.PubText); when != "" {
+							ui.Text(c, tl(when)).FontSize(11).TextColor(pal.faint).SingleLine()
+						}
+					})
+				})
+			})
+			if item.Clicked() {
+				a.biliOpenVideo(v)
+			}
+		}).Grow(1).MinHeight(0)
+		a.biliWorksPlayingPill(c, bp, sp, playingAt)
+	})
+}
+
+// biliWorkAt is where bp's video is in an author's works, or -1.
+func biliWorkAt(vs []bili.Video, v bili.Video) int {
+	for i, w := range vs {
+		if v.BVID != "" && w.BVID == v.BVID {
+			return i
+		}
+		if v.AID > 0 && w.AID == v.AID {
+			return i
+		}
+	}
+	return -1
+}
+
+// biliLocateWorkPlaying, once 正在播放 is pressed, loads the author's pages
+// until the video playing is among them, then scrolls the list to it: the
+// works list is one video a row, so its row is the video's index. It gives up
+// at the end of the author's videos, on an error, or after 30 pages.
+func (a *app) biliLocateWorkPlaying(bp *biliPlayer, sp *biliSpaceState) {
+	if bp == nil || sp == nil || !bp.worksSeek {
+		return
+	}
+	if at := biliWorkAt(sp.videos.items, bp.video); at >= 0 {
+		sp.videos.list.ScrollTo(at, ui.Center)
+		bp.worksSeek, bp.worksSeekTries = false, 0
+		return
+	}
+	if sp.videos.loading {
+		return
+	}
+	if sp.videos.hasMore && sp.videos.err == "" && bp.worksSeekTries < 30 {
+		bp.worksSeekTries++
+		a.biliLoadSpaceVideos(sp, false)
+		return
+	}
+	bp.worksSeek, bp.worksSeekTries = false, 0
+	a.biliNotify(bp, "TA的作品里没找到正在播放的视频")
+}
+
+// biliWorksPlayingPill floats 正在播放 over TA的作品 while the video playing
+// is not in sight: scrolled away, or further down than the pages loaded. A
+// press brings the list to it (biliLocateWorkPlaying).
+func (a *app) biliWorksPlayingPill(c *ui.Context, bp *biliPlayer, sp *biliSpaceState, at int) {
+	if bp == nil || sp == nil || bp.video.BVID == "" || len(sp.videos.items) == 0 {
+		return
+	}
+	first, last := sp.videos.list.Visible()
+	if last >= first && at >= 0 && at >= first && at <= last {
+		return // in sight
+	}
+	label := "正在播放"
+	ui.Row(c).Absolute().Left(0).Right(0).Bottom(18).ZIndex(2).Justify(ui.Center).PassThrough().Children(func() {
+		b := ui.ButtonBase(c.Key("bili-works-playing")).Row().Gap(5).Height(30).PaddingX(16).Radius(15).AlignItems(ui.Center).
+			Background(white).Shadow(0, 6, 18, -6, ui.RGBA(0, 0, 0, 0.5)).FocusRing(false).Cursor(ui.CursorPointer).Label(tl(label))
+		b.Children(func() {
+			ui.Icon(c, iconPlay).Size(11, 11).TextColor(ui.Hex("#161823"))
+			ui.Text(c, tl(label)).FontSize(13).FontWeight(600).TextColor(ui.Hex("#161823")).SingleLine()
+		})
+		if b.Clicked() {
+			bp.worksSeek, bp.worksSeekTries = true, 0
 		}
 	})
 }
