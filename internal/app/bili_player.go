@@ -1758,39 +1758,62 @@ func (a *app) biliFinish(bp *biliPlayer, at, dur time.Duration) {
 	bp.lastAt = donePos
 	bp.resume = donePos
 	a.biliReportProgress(bp, donePos, true)
-	if !a.autoNext {
+	mode := a.playEndMode()
+	// An unset 播完播放 follows 连播's own switch: off pauses at the end, as
+	// it always did; on plays the next one. An explicit choice wins.
+	if a.playEnd == playEndDefault && !a.autoNext {
+		mode = playEndPause
+	}
+	if mode == playEndPause {
 		bp.paused = true
 		bp.pauseMedia()
-	} else if bp.pgc != nil && bp.pgcEpIdx+1 < len(bp.pgc.Episodes) {
-		nextIdx := bp.pgcEpIdx + 1
+		return
+	}
+	if mode == playEndRepeat {
+		// 重播当前: go back to the start and play again, not pause at the end.
+		a.biliSeek(bp, 0)
+		bp.paused = false
+		bp.playMedia(a.biliSoundFor(bp))
+		return
+	}
+	dir := onOff(mode == playEndReverse, -1, 1)
+	if cover, ok := a.biliStepTarget(dir); ok {
+		a.biliBeginSlide(bp, cover, dir)
+	}
+	switch {
+	case bp.pgc != nil && bp.pgcEpIdx+dir >= 0 && bp.pgcEpIdx+dir < len(bp.pgc.Episodes):
+		nextIdx := bp.pgcEpIdx + dir
 		a.post(func() {
-			if a.bili == b && b.ownsPlayer(bp) && bp.pgcEpIdx+1 == nextIdx {
+			if a.bili == b && b.ownsPlayer(bp) && bp.pgcEpIdx == nextIdx-dir {
 				a.biliPlayPGCEpisodeFor(bp, nextIdx, 0)
 			}
 		})
-	} else if bp.partIdx+1 < len(bp.detail.Pages) {
-		nextIdx := bp.partIdx + 1
+	case len(bp.detail.Pages) > 1 && bp.partIdx+dir >= 0 && bp.partIdx+dir < len(bp.detail.Pages):
+		nextIdx := bp.partIdx + dir
 		a.post(func() {
-			if a.bili == b && b.ownsPlayer(bp) && bp.partIdx+1 == nextIdx {
+			if a.bili == b && b.ownsPlayer(bp) && bp.partIdx == nextIdx-dir {
 				a.biliPlayPartFor(bp, nextIdx)
 			}
 		})
-	} else if bp.hasPlaylist() && bp.playlist.hasNext() {
+	case bp.hasPlaylist() && bp.playlist.pos+dir >= 0 && bp.playlist.pos+dir < len(bp.playlist.queue) &&
+		bp.playlist.queue[bp.playlist.pos+dir] >= 0 && bp.playlist.queue[bp.playlist.pos+dir] < len(bp.playlist.items):
 		pl := bp.playlist
-		nextPos := pl.pos + 1
+		nextPos := pl.pos + dir
 		a.post(func() {
-			if a.bili == b && b.ownsPlayer(bp) && bp.playlist == pl && pl.pos+1 == nextPos {
+			if a.bili == b && b.ownsPlayer(bp) && bp.playlist == pl && pl.pos == nextPos-dir {
 				a.biliPlayPlaylistAtFor(bp, pl, nextPos)
 			}
 		})
-	} else if idx := bp.seasonEpIndex(); idx >= 0 && idx+1 < len(bp.detail.Season.Episodes) {
-		nextEp := bp.detail.Season.Episodes[idx+1]
+	case bp.seasonEpIndex() >= 0 && bp.seasonEpIndex()+dir >= 0 && bp.seasonEpIndex()+dir < len(bp.detail.Season.Episodes):
+		idx := bp.seasonEpIndex()
+		next := idx + dir
+		nextEp := bp.detail.Season.Episodes[next]
 		a.post(func() {
 			if a.bili == b && b.ownsPlayer(bp) && bp.seasonEpIndex() == idx {
 				a.biliPlaySeasonEpisodeFor(bp, nextEp)
 			}
 		})
-	} else {
+	default:
 		bp.paused = true
 		bp.pauseMedia()
 	}

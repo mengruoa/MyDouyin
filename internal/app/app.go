@@ -3482,7 +3482,12 @@ func (p *page) ordered() bool { return p.authorID != "" || strings.HasPrefix(p.t
 
 // autoStep is where 连播 goes from p's video: up the list with 倒序连播
 // in an ordered page, else down it.
-func (a *app) autoStep(p *page) int { return onOff(a.reverseNext && p.ordered(), -1, 1) }
+// autoStep is the direction 连播 takes. The 倒序 chip stays in ordered pages
+// only (a feed has no meaningful "previous" by default); an explicit 倒序连播
+// in 播放设置 applies to the feed too.
+func (a *app) autoStep(p *page) int {
+	return onOff(a.reverseNext && (p.ordered() || a.playEnd == playEndReverse), -1, 1)
+}
 
 // hasAutoNext reports whether p has a video for 连播 to go to next.
 func (a *app) hasAutoNext(p *page) bool {

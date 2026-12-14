@@ -450,6 +450,12 @@ func (a *app) shellStage(c *ui.Context, d shellData, w, h, alpha float32, active
 		return false
 	}
 	hovered := false
+	// One bottom shade for the whole stage: the caption and the bar used to
+	// draw their own gradients, which overlapped on the left but not on the
+	// right and left a visibly brighter rectangle at the foot right (#4).
+	ui.Box(c.Key("shell-bottom-shade")).Absolute().Left(0).Right(0).Bottom(0).
+		Height(min(h*0.45, 240)).Opacity(alpha).PassThrough().
+		Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.62), 180)
 	if d.Paused { // the play button a paused video shows, a tap from playing on
 		ui.Row(c.Key("shell-play")).Absolute().Top(0).Left(0).Right(0).Bottom(0).Justify(ui.Center).
 			PassThrough().Children(func() {
@@ -551,8 +557,7 @@ func (a *app) shellCaption(c *ui.Context, d shellData, w, alpha float32, active 
 		return false
 	}
 	col := ui.Column(c.Key("shell-caption")).Absolute().Left(0).Right(96).Bottom(0).Padding(40, 0, 44+18+8, 16).Gap(5).
-		Opacity(alpha).Translate(0, (1-alpha)*8).
-		Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.55), 180)
+		Opacity(alpha).Translate(0, (1-alpha)*8)
 	if !active {
 		col.PassThrough()
 	}
@@ -768,8 +773,7 @@ func (a *app) shellBar(c *ui.Context, d shellData, w, alpha float32, active bool
 		return
 	}
 	col := ui.Column(c.Key("shell-bar")).Absolute().Left(0).Right(0).Bottom(0).
-		Opacity(alpha).Translate(0, (1-alpha)*8).
-		Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.62), 180)
+		Opacity(alpha).Translate(0, (1-alpha)*8)
 	if !active {
 		col.PassThrough()
 	}
