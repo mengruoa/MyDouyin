@@ -16,6 +16,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonDecoder
 import kotlinx.serialization.json.JsonEncoder
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 
@@ -180,7 +181,11 @@ data class MediaCard(
     /** RFC 3339 or absent: the core reads it as Go `*time.Time`, which rejects "". */
     val watchedAt: String? = null,
     val extra: JsonObject = EmptyExtra,
-)
+) {
+    val isCollection: Boolean get() =
+        (source == Mode.DOUYIN && id.startsWith("mix:")) ||
+            (source == Mode.BILI && (id.startsWith("ugc_season:") || id.startsWith("fav_folder:")))
+}
 
 @Serializable
 enum class ChannelKind {
@@ -282,6 +287,7 @@ data class PlayRequest(
     val episodeId: String = "",
     val quality: String = "",
     val extra: JsonObject = EmptyExtra,
+    val audioQuality: String = "",
 )
 
 enum class StreamType { HLS, DASH, PROGRESSIVE }
@@ -347,11 +353,13 @@ data class PlaySession(
     val streamType: String = "",
     val headers: Map<String, String> = emptyMap(),
     val audioUrl: String = "",
+    val volumeGain: Float = 1f,
     val durationSec: Int = 0,
     val resumePositionSec: Int = 0,
     val skipIntroSec: Int = 0,
     val skipOutroSec: Int = 0,
     val qualities: List<QualityOption> = emptyList(),
+    val audioQualities: List<QualityOption> = emptyList(),
     val routes: List<RouteOption> = emptyList(),
     val episodes: List<Episode> = emptyList(),
     val currentEpisodeIndex: Int = 0,
@@ -390,12 +398,17 @@ data class ProgressReport(
     val positionSec: Int,
     val durationSec: Int,
     val finished: Boolean = false,
+    val flush: Boolean = false,
     val card: MediaCard,
 )
+
+internal val PlaySession.isDouyinShortVideo: Boolean
+    get() = source == Mode.DOUYIN && !isLive && episodes.size <= 1 && !id.startsWith("mix:")
 
 @Serializable
 enum class InteractAction {
     @SerialName("like") LIKE,
+    @SerialName("dislike") DISLIKE,
     @SerialName("collect") COLLECT,
     @SerialName("follow") FOLLOW,
     @SerialName("coin") COIN,
@@ -420,7 +433,11 @@ data class Comment(
     val timeText: String = "",
     val likeCount: Long = 0,
     val replyCount: Long = 0,
+    val replies: List<CommentReply> = emptyList(),
 )
+
+@Serializable
+data class CommentReply(val author: String = "", val text: String = "")
 
 @Serializable
 data class CommentPage(val items: List<Comment> = emptyList(), val nextCursor: String = "", val hasMore: Boolean = false)
@@ -433,6 +450,9 @@ data class SearchSection(
     val items: List<MediaCard> = emptyList(),
     val error: String = "",
     val nextCursor: String = "",
+    val errorCode: String = "",
+    val localType3: List<String> = emptyList(),
+    val skippedType3: List<String> = emptyList(),
 ) {
     /** Stable key within a SearchResponse when a mode returns multiple categorized sections. */
     val sectionKey: String get() = if (kind.isEmpty()) source.id else "${source.id}:$kind"
@@ -468,6 +488,10 @@ val MediaCard.episodeIndex: Int get() = (episode - 1).coerceAtLeast(0)
 val MediaCard.isUserCard: Boolean
     get() = extra["kind"]?.jsonPrimitive?.contentOrNull == "user" || id.startsWith("user:")
 
+/** True when this card represents a non-video dynamic post (picture, text, or forwarded post). */
+val MediaCard.isDynamicPostCard: Boolean
+    get() = extra["kind"]?.jsonPrimitive?.contentOrNull == "dynamic" || id.startsWith("dyn:")
+
 /** Creator identifier (`sec_uid` for Douyin) carried by a video, live, or user card. */
 val MediaCard.creatorAuthorId: String
     get() = authorId.ifEmpty { if (id.startsWith("user:")) id.removePrefix("user:") else "" }
@@ -475,6 +499,19 @@ val MediaCard.creatorAuthorId: String
 /** Proxied avatar URL carried by a user card or a video card's extra metadata. */
 val MediaCard.authorAvatarUrl: String
     get() = if (isUserCard) cover else extra["authorAvatar"]?.jsonPrimitive?.contentOrNull.orEmpty()
+
+/** True when this card came from Hongguo's 我的预约 tab (已上线 or 待上线). */
+val MediaCard.isHongguoReservation: Boolean
+    get() = source == Mode.HONGGUO && extra["isReservation"]?.jsonPrimitive?.booleanOrNull == true
+
+/** True when a Hongguo reservation card belongs to the 已上线 list. */
+val MediaCard.hongguoReservationOnline: Boolean
+    get() = extra["reservationOnline"]?.jsonPrimitive?.booleanOrNull == true
+
+/** Hongguo UserSubscribeItem.item_id used for deleting a reservation, falling back to card id. */
+val MediaCard.hongguoSubscribeItemId: String
+    get() = extra["subscribeItemId"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotEmpty() }
+        ?: id.removePrefix("reservation:")
 
 @Serializable
 data class DanmakuPage(val items: List<DanmakuItem> = emptyList())
@@ -515,8 +552,8 @@ data class TvboxSources(
     val lives: List<SourceEntry> = emptyList(),
     val activeSubId: String = "",
     val tmdbKey: String = "",
-    /** Type-3 (JAR) sites skipped because no desktop engine is paired. */
     val skippedType3: List<String> = emptyList(),
+    val localType3: List<String> = emptyList(),
 )
 
 /** [id] is a playable MyTV id (`remote:<disk>` + path): play it as `PlayRequest(tvbox, id)`. */
@@ -599,6 +636,19 @@ data class QrPoll(
     val dead: Boolean get() = status == "expired" || status == "failed" || status == "canceled"
 }
 
+@Serializable
+enum class VideoScaleMode(val id: String, val label: String) {
+    @SerialName("fit_center") FIT_CENTER("fit_center", "自适应居中"),
+    @SerialName("fit_top") FIT_TOP("fit_top", "置顶自适应"),
+    @SerialName("crop_zoom") CROP_ZOOM("crop_zoom", "铺满裁剪"),
+    @SerialName("stretch_fill") STRETCH_FILL("stretch_fill", "拉伸填满"),
+    ;
+
+    companion object {
+        val DEFAULT: VideoScaleMode = FIT_CENTER
+    }
+}
+
 /**
  * TV settings (internal/core Settings). `PUT /api/v1/settings` replaces the whole object, so every
  * field the core has must round-trip here, including ones the TV never edits ([theme], [danmakuBlock]).
@@ -607,8 +657,12 @@ data class QrPoll(
 data class TvSettings(
     val theme: String = "dark",
     @SerialName("oledBlack") val oledPureBlack: Boolean = false,
+    val shortVideoScale: VideoScaleMode = VideoScaleMode.FIT_CENTER,
     val proxyUrl: String = "",
+    val tvboxUseProxy: Boolean = false,
+    val tvboxLocalT3: Boolean = false,
     val skipLive: Boolean = false,
+    val hideDouyinPicks: Boolean = false,
     @SerialName("autoNext") val autoplayNext: Boolean = true,
     @SerialName("danmaku") val danmakuEnabled: Boolean = true,
     val danmakuDensity: Float = 0.6f,
@@ -620,10 +674,13 @@ data class TvSettings(
     @SerialName("subtitleBilingual") val subtitlesBilingual: Boolean = true,
     @SerialName("subtitleSize") val subtitleFontScale: Float = 1.0f,
     val skipIntroOutro: Boolean = true,
+    val loudnessNorm: Boolean = true,
+    val defaultSpeed: Float = 1f,
     val tiktokRegion: String = "US",
     val defaultMode: Mode = Mode.TVBOX,
     /** The definition Douyin and TikTok videos play in unless picked in the player; "" is 智能. */
     val preferredQuality: String = "",
+    val biliAudioQuality: String = "",
     /** Platforms hidden by the user; always leaves at least one platform visible. */
     val hiddenModes: List<Mode> = emptyList(),
     /** When true, future platforms not yet in [knownModes] default to hidden. */
@@ -759,4 +816,15 @@ data class CoreEndpoint(
     val remoteWebUrl: String = "",
     val token: String = "",
     val error: String = "",
+)
+
+/** Latest Android/TV diagnostic text shared over the LAN QR export page. */
+@Serializable
+data class DiagnosticsSnapshot(
+    val report: String = "",
+    val version: String = "",
+    val platform: String = "",
+    val osDetail: String = "",
+    val mode: String = "",
+    val updatedAt: Long = 0,
 )

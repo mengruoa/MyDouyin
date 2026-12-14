@@ -11,27 +11,22 @@ import (
 )
 
 const (
-	rrMaxContentW  = 1500
 	rrPosterMinW   = 168
 	rrPosterGap    = 18
 	rrWideCardMinW = 480
 )
 
 func rrPageInset(winW float32) float32 {
-	avail := winW - contentLeft
-	if avail > rrMaxContentW+40 {
-		return (avail - rrMaxContentW) / 2
-	}
-	return 16
+	return biliPageInset(winW)
 }
 
-func rrPosterCols(winW, inset float32) int {
-	inner := max(360, winW-contentLeft-inset*2-barGutter)
+func (a *app) rrPosterCols(winW, inset float32) int {
+	inner := max(360, winW-a.pageLeft()-inset*2-barGutter)
 	return max(3, min(7, int((inner+rrPosterGap)/(rrPosterMinW+rrPosterGap))))
 }
 
-func rrWideCols(winW, inset float32) int {
-	if winW-contentLeft-inset*2-barGutter >= 2*rrWideCardMinW+rrPosterGap {
+func (a *app) rrWideCols(winW, inset float32) int {
+	if winW-a.pageLeft()-inset*2-barGutter >= 2*rrWideCardMinW+rrPosterGap {
 		return 2
 	}
 	return 1
@@ -79,6 +74,7 @@ func (a *app) rrView(c *ui.Context) {
 				}
 			})
 		})
+		a.renderDockBackToTop(c)
 	})
 }
 
@@ -146,11 +142,7 @@ func (a *app) rrTopBar(c *ui.Context, r *rrApp) {
 				if iconButton(c.Key("rr-search-clear"), iconClose, 12, pal.muted, "清空搜索").Clicked() {
 					a.query = ""
 					r.suggests, r.sugFor = nil, ""
-					r.sugSeq++
-					if r.sugTimer != nil {
-						r.sugTimer.Stop()
-						r.sugTimer = nil
-					}
+					a.cancelSuggestions()
 				}
 			}
 			ui.Box(c).Width(1).Height(16).Background(pal.hairline)
@@ -395,7 +387,7 @@ func (a *app) rrAvatar(c *ui.Context, r *rrApp, url, name string, size float32) 
 
 func (a *app) rrHomeView(c *ui.Context, r *rrApp) {
 	winW, _ := a.roomSize(c)
-	inset := rrPageInset(winW)
+	inset := pageMargin(winW - a.pageLeft())
 
 	// Channel navigation bar
 	ui.Column(c.Key("rr-home-head-wrap")).FillWidth().Children(func() {
@@ -454,7 +446,7 @@ func (a *app) rrHomeView(c *ui.Context, r *rrApp) {
 	feedKey := rrChannelFeedKey(ch)
 	feed := r.homeFeed(feedKey)
 	shelves := feed.shelves()
-	cols := rrPosterCols(winW, inset)
+	cols := a.rrPosterCols(winW, inset)
 
 	type shelfRow struct{ section, start int } // start < 0 is the heading
 	rows := make([]shelfRow, 0, len(shelves)*2)
@@ -488,6 +480,7 @@ func (a *app) rrHomeView(c *ui.Context, r *rrApp) {
 			a.rrLoadHome(ch, false)
 		}
 	}
+	a.registerBackToTopList(&feed.list)
 	ui.List(c.Key("rr-home-scroll:"+feedKey), &feed.list, end+1, func(row int) {
 		if row < head {
 			ui.Column(c).Padding(14, inset+barGutter, 14, inset).Children(func() {
@@ -601,7 +594,7 @@ func (a *app) rrBannerStrip(c *ui.Context, r *rrApp, feedKey string, banners []r
 
 func (a *app) rrFilterView(c *ui.Context, r *rrApp) {
 	winW, _ := a.roomSize(c)
-	inset := rrPageInset(winW)
+	inset := pageMargin(winW - a.pageLeft())
 
 	if r.filterErr != "" && len(r.filterRows) == 0 {
 		ui.Column(c.Key("rr-filter-panel-err")).Padding(16, inset+barGutter, 12, inset).Children(func() {
@@ -666,7 +659,7 @@ func (a *app) rrFilterView(c *ui.Context, r *rrApp) {
 
 func (a *app) rrRankView(c *ui.Context, r *rrApp) {
 	winW, _ := a.roomSize(c)
-	inset := rrPageInset(winW)
+	inset := pageMargin(winW - a.pageLeft())
 
 	if r.rankErr != "" && len(r.rankContainers) == 0 {
 		ui.Column(c.Key("rr-rank-err-wrap")).Grow(1).Padding(24, inset+barGutter, 24, inset).Children(func() {
@@ -735,7 +728,7 @@ func (a *app) rrRankView(c *ui.Context, r *rrApp) {
 
 	l := r.rankList(bd.ID)
 	nItems := len(l.items)
-	cols := rrWideCols(winW, inset)
+	cols := a.rrWideCols(winW, inset)
 	nRows := (nItems + cols - 1) / cols
 	l.list.KeepOffset = true
 	l.list.Key = func(row int) any {
@@ -744,6 +737,7 @@ func (a *app) rrRankView(c *ui.Context, r *rrApp) {
 		}
 		return fmt.Sprintf("%d:%d:%s", bd.ID, cols, l.items[row*cols].ID)
 	}
+	a.registerBackToTopList(&l.list)
 	ui.List(c.Key(fmt.Sprintf("rr-rank-list:%d", bd.ID)), &l.list, nRows+1, func(row int) {
 		if row >= nRows-2 && l.hasMore && !l.loading && l.err == "" {
 			a.rrLoadRankList(bd.ID, false)
@@ -871,7 +865,7 @@ func (a *app) rrRankCard(c *ui.Context, r *rrApp, idx int, d rr.Drama) {
 
 func (a *app) rrSearchView(c *ui.Context, r *rrApp, p *rrPage) {
 	winW, _ := a.roomSize(c)
-	inset := rrPageInset(winW)
+	inset := pageMargin(winW - a.pageLeft())
 	ui.Column(c.Key("rr-search-head-wrap")).FillWidth().Children(func() {
 		ui.Row(c.Key("rr-search-head")).Height(44).Padding(0, inset+barGutter, 0, inset).Gap(12).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, tl(fmt.Sprintf("「%s」的搜索结果", p.query))).FontSize(15).FontWeight(700).TextColor(pal.strong).SingleLine()
@@ -902,7 +896,7 @@ func (a *app) rrMineView(c *ui.Context, r *rrApp) {
 	}
 
 	winW, _ := a.roomSize(c)
-	inset := rrPageInset(winW)
+	inset := pageMargin(winW - a.pageLeft())
 	tabs := []string{"观看历史", "我的收藏"}
 
 	ui.Column(c.Key("rr-mine-head-wrap")).FillWidth().Children(func() {
@@ -960,7 +954,7 @@ func (a *app) rrMineView(c *ui.Context, r *rrApp) {
 
 func (a *app) rrHistoryListView(c *ui.Context, r *rrApp, winW, inset float32) {
 	nItems := len(r.historyItems)
-	cols := rrWideCols(winW, inset)
+	cols := a.rrWideCols(winW, inset)
 	nRows := (nItems + cols - 1) / cols
 	r.historyList.KeepOffset = true
 	r.historyList.Key = func(row int) any {
@@ -971,6 +965,7 @@ func (a *app) rrHistoryListView(c *ui.Context, r *rrApp, winW, inset float32) {
 		return fmt.Sprintf("%d:%s:%s", cols, it.DramaID, it.EpisodeSID)
 	}
 
+	a.registerBackToTopList(&r.historyList)
 	ui.List(c.Key("rr-history-list"), &r.historyList, nRows+1, func(row int) {
 		if row >= nRows-2 && r.historyHasMore && !r.historyLoading && r.historyErr == "" {
 			a.rrLoadHistory(false)
@@ -1126,8 +1121,8 @@ func (a *app) rrDramaGrid(c *ui.Context, r *rrApp, key string, l *rrDramaList, e
 		return
 	}
 	winW, _ := a.roomSize(c)
-	inset := rrPageInset(winW)
-	cols := rrPosterCols(winW, inset)
+	inset := pageMargin(winW - a.pageLeft())
+	cols := a.rrPosterCols(winW, inset)
 
 	nCardRows := 0
 	if len(l.items) > 0 {
@@ -1142,6 +1137,7 @@ func (a *app) rrDramaGrid(c *ui.Context, r *rrApp, key string, l *rrDramaList, e
 		return fmt.Sprintf("%d:%d", cols, row)
 	}
 
+	a.registerBackToTopList(&l.list)
 	ui.List(c.Key("rr-grid:"+key), &l.list, totalRows, func(row int) {
 		if row >= nCardRows-2 && l.hasMore && !l.loading && l.err == "" && onMore != nil {
 			onMore()

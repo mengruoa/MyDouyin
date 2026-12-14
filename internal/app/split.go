@@ -369,6 +369,26 @@ func (a *app) splitSwap() {
 	}
 }
 
+var iconCloseMain = strokeIcon(`<rect x="2" y="4" width="20" height="16" rx="2"/><path d="M14 4v16M6 10l4 4m0-4-4 4"/>`)
+
+// switchMode carries the side's player and audio into the main pane. It
+// suspends a main-only mode itself, or leaves it on the side for splitClose.
+func (a *app) splitCloseMain() {
+	if !a.split.on || a.split.side == modeNone {
+		return
+	}
+	detached := a.split.detached
+	a.setPip(false)
+	if a.mode == modeXimalaya && a.xmBgActive() {
+		a.xmSetPaused(true)
+	}
+	a.switchMode(a.split.side)
+	a.splitClose()
+	if detached {
+		a.showMain()
+	}
+}
+
 // splitClose turns 分屏 off, letting the side's player and its stream go.
 func (a *app) splitClose() {
 	if !a.split.on {
@@ -402,8 +422,15 @@ func (a *app) splitClose() {
 func (a *app) splitSearch() {
 	p := &a.split.picker
 	if _, playing := a.sidePlayback(); playing && p.open {
+		if a.split.side == modeTVBox && p.tvTab != splitTVVod {
+			p.tvTab, a.split.search = splitTVVod, true
+			return
+		}
 		p.open = false
 		return
+	}
+	if a.split.side == modeTVBox {
+		p.tvTab = splitTVVod
 	}
 	p.open, a.split.search = true, true
 }
@@ -566,7 +593,7 @@ func (a *app) playback(m appMode) (sidePlay, bool) {
 			seek = func(t time.Duration) { a.tvSeek(tp, t) }
 		}
 		sp := sidePlay{
-			vp: tp.pl.vp, title: tp.vod.Title, err: errText(tp.pl.vp, tp.errMsg, tp.detailErr), paused: tp.paused,
+			vp: tp.pl.vp, title: tp.title(), err: errText(tp.pl.vp, tp.errMsg, tp.detailErr), paused: tp.paused,
 			loading: tp.loading || tp.detailLoading,
 			at:      tp.at(), dur: tp.duration(), toggle: a.tvTogglePlay, step: a.tvStepEpisode, seek: seek,
 			canPrev: !tp.live && tp.epIdx > 0, canNext: !tp.live && tp.epIdx+1 < eps,
@@ -713,13 +740,24 @@ func (a *app) sidePane(c *ui.Context, sp sidePlay, playing bool, sideW float32) 
 			})
 			ui.Box(c).Height(1).Background(pal.hairline)
 		}
-		ui.Row(c.Key("split-side-bar")).Height(onOff(detached, float32(52), 44)).PaddingX(onOff(detached, float32(16), 10)).Gap(onOff(detached, float32(6), 4)).AlignItems(ui.Center).Background(pal.raised).Children(func() {
+		title := func() {
+			a.sideModeSwitcher(c)
+			ui.Text(c, tl(sp.title)).FontSize(12.5).TextColor(pal.muted).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+		}
+		const titleH = 34
+		narrow := !detached && sideW < 440
+		barH := onOff(detached, float32(52), 44)
+		if narrow {
+			ui.Row(c.Key("split-side-title")).Height(titleH).PaddingX(10).Gap(4).AlignItems(ui.Center).Background(pal.raised).Children(title)
+		}
+		ui.Row(c.Key("split-side-bar")).Height(barH).PaddingX(onOff(detached, float32(16), 10)).Gap(onOff(detached, float32(6), 4)).AlignItems(ui.Center).Justify(ui.End).Background(pal.raised).Children(func() {
 			if detached {
 				a.detachedSideHeader(c, sp, book, sideW)
 				return
 			}
-			a.sideModeSwitcher(c)
-			ui.Text(c, tl(sp.title)).FontSize(12.5).TextColor(pal.muted).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+			if !narrow {
+				title()
+			}
 			if side != modeNone {
 				if !book && button(iconSearch, "副栏搜索") { // MyFanqie's search box is in its pane
 					a.splitSearch()
@@ -738,10 +776,18 @@ func (a *app) sidePane(c *ui.Context, sp sidePlay, playing bool, sideW float32) 
 			if !a.split.zoomed && button(iconLayers, onOff(a.split.vertical, "改为左右分屏", "改为上下分屏")) {
 				a.split.vertical = !a.split.vertical
 			}
-			if button(iconClose, "关闭分屏") {
+			if side != modeNone && iconButton(c.Key("split-close-main"), iconCloseMain, 16, pal.text, "关闭主栏").
+				Tooltip(tl("关闭主栏，保留副栏")).Clicked() {
+				a.splitCloseMain()
+			}
+			if iconButton(c.Key("split-close-side"), iconClose, 16, pal.text, "关闭分屏").
+				Tooltip(tl("关闭副栏，保留主栏")).Clicked() {
 				a.splitClose()
 			}
 		})
+		if !a.split.on || a.split.detached != detached || a.split.side != side {
+			return // The header closed or moved this surface.
+		}
 		if detached {
 			ui.Box(c).Height(1).Background(pal.hairline)
 		}
@@ -749,39 +795,57 @@ func (a *app) sidePane(c *ui.Context, sp sidePlay, playing bool, sideW float32) 
 			ui.Column(c.Key("split-side-book")).Grow(1).MinHeight(0).Clip().Children(func() { a.fqView(c) })
 			return
 		}
-		stage := ui.ButtonBase(c.Key("split-side-stage")).Grow(1).Clip().FocusRing(false).Label(tl("副栏画面"))
-		if !picking {
-			stage.HandleInput(func(ev ui.InputEvent) bool {
-				if d, ok := wheelVolume(ev); ok {
-					a.nudgeSideVolume(d)
-					return true
-				}
-				return false
-			})
-		}
-		stageBg := pal.bg
-		if !picking && playing && sp.vp != nil {
-			stageBg = ui.RGB(0, 0, 0)
-		}
-		stage.Children(func() {
-			surface.background(c, stageBg)
-			switch {
-			case picking:
-				a.sidePicker(c, playing, sideW)
-				return
-			case playing && sp.vp != nil:
-				surface.video(c, sp.vp, a.split.sideCover, ui.Element{}, 0).Fill().Fit(onOff(a.split.sideCover, ui.Cover, ui.Contain))
-				a.sideDanmaku(c, sp, stage.Bounds())
-				if sp.paused && sp.err == "" {
-					ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().PassThrough().Children(func() {
-						ui.Icon(c, iconPlay).Size(48, 48).TextColor(white).Opacity(0.85)
-					})
-				}
-			default:
-				a.sideEmpty(c, sp, playing)
+		hasTVDock := side == modeTVBox
+		content := ui.Box(c.Key("split-side-content")).Grow(1).MinHeight(0).Clip()
+		_, sideH := a.sideRoom(c)
+		stageH := content.Bounds().H
+		if stageH <= 0 {
+			if narrow {
+				barH += titleH
 			}
-			if sp.err != "" && sp.vp != nil { // without a picture, sideEmpty shows it centred
-				ui.Text(c, tl("播放出错："+sp.err)).FontSize(12).TextColor(white).Absolute().Left(12).Right(12).Bottom(12)
+			extraTop := onOff(hasTopBar, topH+1, 0)
+			extraBot := onOff(playing, float32(58), 0)
+			stageH = max(160, sideH-barH-extraTop-extraBot)
+		}
+		var stage ui.Element
+		content.Children(func() {
+			stage = ui.ButtonBase(c.Key("split-side-stage")).Fill().Clip().FocusRing(false).Label(tl("副栏画面"))
+			if !picking {
+				stage.HandleInput(func(ev ui.InputEvent) bool {
+					if d, ok := wheelVolume(ev); ok {
+						a.nudgeSideVolume(d)
+						return true
+					}
+					return false
+				})
+			}
+			stageBg := pal.bg
+			if !picking && playing && sp.vp != nil {
+				stageBg = ui.RGB(0, 0, 0)
+			}
+			stage.Children(func() {
+				surface.background(c, stageBg)
+				switch {
+				case picking:
+					a.sidePicker(c, playing, sideW)
+					return
+				case playing && sp.vp != nil:
+					surface.video(c, sp.vp, a.split.sideCover, ui.Element{}, 0).Fill().Fit(onOff(a.split.sideCover, ui.Cover, ui.Contain))
+					a.sideDanmaku(c, sp, stage.Bounds())
+					if sp.paused && sp.err == "" {
+						ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().PassThrough().Children(func() {
+							ui.Icon(c, iconPlay).Size(48, 48).TextColor(white).Opacity(0.85)
+						})
+					}
+				default:
+					a.sideEmpty(c, sp, playing)
+				}
+				if sp.err != "" && sp.vp != nil { // without a picture, sideEmpty shows it centred
+					ui.Text(c, tl("播放出错："+sp.err)).FontSize(12).TextColor(white).Absolute().Left(12).Right(12).Bottom(12)
+				}
+			})
+			if hasTVDock {
+				a.sideTVDock(c, stageH, playing && !picking)
 			}
 		})
 		if stage.Clicked() && !picking && sp.toggle != nil && sp.vp != nil {

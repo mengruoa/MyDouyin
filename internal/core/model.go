@@ -3,6 +3,8 @@ package core
 import (
 	"encoding/json"
 	"time"
+
+	"douyin/internal/media"
 )
 
 // Wire JSON types shared with tv/android (Models.kt), verified by
@@ -163,13 +165,19 @@ type Detail struct {
 }
 
 type Comment struct {
-	ID         string `json:"id"`
-	Author     string `json:"author"`
-	Avatar     string `json:"avatar"`
-	Text       string `json:"text"`
-	TimeText   string `json:"timeText"`
-	LikeCount  int64  `json:"likeCount"`
-	ReplyCount int64  `json:"replyCount"`
+	ID         string         `json:"id"`
+	Author     string         `json:"author"`
+	Avatar     string         `json:"avatar"`
+	Text       string         `json:"text"`
+	TimeText   string         `json:"timeText"`
+	LikeCount  int64          `json:"likeCount"`
+	ReplyCount int64          `json:"replyCount"`
+	Replies    []CommentReply `json:"replies,omitempty"`
+}
+
+type CommentReply struct {
+	Author string `json:"author"`
+	Text   string `json:"text"`
 }
 
 type CommentPage struct {
@@ -185,6 +193,7 @@ type PlayRequest struct {
 	EpisodeIndex int            `json:"episodeIndex"`
 	EpisodeID    string         `json:"episodeId"`
 	Quality      string         `json:"quality"`
+	AudioQuality string         `json:"audioQuality,omitempty"`
 	Extra        map[string]any `json:"extra"`
 }
 
@@ -244,11 +253,13 @@ type PlaySession struct {
 	StreamType          string            `json:"streamType"` // hls dash progressive
 	Headers             map[string]string `json:"headers"`
 	AudioURL            string            `json:"audioUrl"`
+	VolumeGain          float64           `json:"volumeGain,omitempty"`
 	DurationSec         int               `json:"durationSec"`
 	ResumePositionSec   int               `json:"resumePositionSec"`
 	SkipIntroSec        int               `json:"skipIntroSec"`
 	SkipOutroSec        int               `json:"skipOutroSec"`
 	Qualities           []Quality         `json:"qualities"`
+	AudioQualities      []Quality         `json:"audioQualities,omitempty"`
 	Routes              []RouteRef        `json:"routes"`
 	Episodes            []Episode         `json:"episodes"`
 	CurrentEpisodeIndex int               `json:"currentEpisodeIndex"`
@@ -256,6 +267,13 @@ type PlaySession struct {
 	Danmaku             DanmakuInfo       `json:"danmaku"`
 	Actions             PlayActions       `json:"actions"`
 	NextCard            *MediaCard        `json:"nextCard"`
+}
+
+// Send the stream gain even when normalization is off so the client can toggle it mid-playback.
+func (s *PlaySession) setVolumeGain(meta media.LoudnessMeta) {
+	if !s.IsLive && meta.Valid {
+		s.VolumeGain = media.MetadataGainLinear(meta, media.LoudnessTargetLUFS, media.LoudnessPCMMaxBoostDB, media.LoudnessPCMMaxCutDB)
+	}
 }
 
 // ProgressReport is POST /api/v1/play/progress.
@@ -268,6 +286,7 @@ type ProgressReport struct {
 	PositionSec  int       `json:"positionSec"`
 	DurationSec  int       `json:"durationSec"`
 	Finished     bool      `json:"finished"`
+	Flush        bool      `json:"flush,omitempty"`
 	Card         MediaCard `json:"card"`
 }
 
@@ -276,7 +295,7 @@ type Interaction struct {
 	Source   Mode   `json:"source"`
 	ID       string `json:"id"`
 	AuthorID string `json:"authorId"`
-	Action   string `json:"action"` // like collect follow coin triple
+	Action   string `json:"action"` // like collect follow coin triple dislike
 	On       bool   `json:"on"`
 }
 
@@ -289,13 +308,16 @@ type DanmakuItem struct {
 }
 
 type SearchSection struct {
-	Source Mode        `json:"source"`
-	Kind   string      `json:"kind,omitempty"`
-	Label  string      `json:"label"`
-	Items  []MediaCard `json:"items"`
-	Error  string      `json:"error"`
+	Source    Mode        `json:"source"`
+	Kind      string      `json:"kind,omitempty"`
+	Label     string      `json:"label"`
+	Items     []MediaCard `json:"items"`
+	Error     string      `json:"error"`
+	ErrorCode string      `json:"errorCode,omitempty"`
 	// NextCursor pages a single-mode search; "" when there is no more.
-	NextCursor string `json:"nextCursor,omitempty"`
+	NextCursor   string   `json:"nextCursor,omitempty"`
+	LocalType3   []string `json:"localType3,omitempty"`
+	SkippedType3 []string `json:"skippedType3,omitempty"`
 }
 
 type QRStart struct {

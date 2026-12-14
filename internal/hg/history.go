@@ -14,6 +14,109 @@ import (
 
 const maxNonFavoriteHistory = 200
 
+// cloudRegressGrace is the minimum age advantage a lower-progress cloud record
+// needs before it can move a device's further-ahead local episode or position
+// backward, avoiding stale concurrent-device writes regressing progress (#505).
+const cloudRegressGrace = 2 * time.Minute
+
+// ShouldPreferCloudProgress reports whether a cloud watch record should
+// replace the device's local WatchEntry.
+func ShouldPreferCloudProgress(local WatchEntry, hasLocal bool, cloud CloudProgress) bool {
+	if cloud.Series.ID == "" || cloud.EpisodeIndex <= 0 {
+		return false
+	}
+	if !hasLocal || !hasWatchHistory(local) {
+		return true
+	}
+	if cloud.UpdatedAt.IsZero() {
+		return cloud.EpisodeIndex > local.EpisodeIndex ||
+			(cloud.EpisodeIndex == local.EpisodeIndex && cloud.Position > local.Position)
+	}
+	if !cloud.UpdatedAt.After(local.UpdatedAt) {
+		return false
+	}
+	if cloud.EpisodeIndex > local.EpisodeIndex {
+		return true
+	}
+	if cloud.EpisodeIndex == local.EpisodeIndex && cloud.Position >= local.Position {
+		return true
+	}
+	return cloud.UpdatedAt.Sub(local.UpdatedAt) >= cloudRegressGrace
+}
+
+// MergeCloudHistory writes newer or further-ahead cloud watch records into the
+// local store and schedules persistence to disk. Entries removed locally via
+// RemoveHistory stay hidden until cloud has a strictly newer watch (#348).
+func (s *HistoryStore) MergeCloudHistory(items []CloudProgress) int {
+	if s == nil || len(items) == 0 {
+		return 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	changed := 0
+	for _, p := range items {
+		id := p.Series.ID
+		if id == "" || p.EpisodeIndex <= 0 {
+			continue
+		}
+		if gone, hidden := s.hidden[id]; hidden && !p.UpdatedAt.After(gone) {
+			continue
+		}
+		local, hasLocal := s.entries[id]
+		if ShouldPreferCloudProgress(local, hasLocal, p) {
+			entry := local
+			entry.SeriesID = id
+			mergeSeriesMeta(&entry, p.Series)
+			if entry.EpisodeCount == 0 && p.EpisodeCount > 0 {
+				entry.EpisodeCount = p.EpisodeCount
+			}
+			if p.EpisodeID != local.EpisodeID || p.EpisodeIndex != local.EpisodeIndex {
+				entry.Finished = false
+				entry.Duration = 0
+			}
+			if p.Duration > 0 {
+				entry.Duration = p.Duration
+			}
+			entry.MarkWatched(p.EpisodeIndex, true)
+			entry.EpisodeID = p.EpisodeID
+			entry.EpisodeIndex = p.EpisodeIndex
+			entry.Position = p.Position
+			if !p.UpdatedAt.IsZero() {
+				entry.UpdatedAt = p.UpdatedAt
+			} else if entry.UpdatedAt.IsZero() {
+				entry.UpdatedAt = s.now()
+			}
+			if entry.Positions == nil {
+				entry.Positions = map[string]time.Duration{}
+			}
+			if p.EpisodeID != "" {
+				entry.Positions[p.EpisodeID] = p.Position
+			}
+			delete(s.hidden, id)
+			s.entries[id] = entry
+			changed++
+			continue
+		}
+		if hasLocal {
+			before := local
+			mergeSeriesMeta(&local, p.Series)
+			if local.EpisodeCount == 0 && p.EpisodeCount > 0 {
+				local.EpisodeCount = p.EpisodeCount
+			}
+			if local.Title != before.Title || local.CoverURL != before.CoverURL || local.EpisodeCount != before.EpisodeCount {
+				s.entries[id] = local
+				changed++
+			}
+		}
+	}
+	if changed > 0 {
+		s.pruneLocked()
+		s.scheduleSaveLocked()
+	}
+	return changed
+}
+
 type WatchEntry struct {
 	SeriesID     string        `json:"series_id"`
 	Title        string        `json:"title"`
@@ -27,8 +130,34 @@ type WatchEntry struct {
 	Favorited    bool          `json:"favorited,omitempty"`
 	// Finished is set when EpisodeID, the series' last episode, played to
 	// its end; recording another episode clears it.
-	Finished  bool                     `json:"finished,omitempty"`
-	Positions map[string]time.Duration `json:"positions,omitempty"`
+	Finished       bool                     `json:"finished,omitempty"`
+	Positions      map[string]time.Duration `json:"positions,omitempty"`
+	WatchedThrough int                      `json:"watched_through,omitempty"`
+	Watched        map[int]bool             `json:"watched,omitempty"`
+}
+
+// MarkWatched keeps episode visits independent of resume positions, which are
+// removed at EOF. Only legacy and cloud-only histories lack individual visits.
+func (e *WatchEntry) MarkWatched(index int, cloud bool) {
+	if index <= 0 {
+		return
+	}
+	if e.Watched == nil {
+		e.WatchedThrough = max(e.WatchedThrough, e.EpisodeIndex)
+		if cloud {
+			e.WatchedThrough = max(e.WatchedThrough, index)
+			return
+		}
+		e.Watched = make(map[int]bool)
+	}
+	e.Watched[index] = true
+}
+
+func (e WatchEntry) HasWatched(id string, index int) bool {
+	if id != "" && (e.Positions[id] > 0 || e.EpisodeID == id) {
+		return true
+	}
+	return index > 0 && (e.Watched[index] || index <= e.WatchedThrough || (e.Watched == nil && index <= e.EpisodeIndex))
 }
 
 type historyFile struct {
@@ -125,6 +254,7 @@ func (s *HistoryStore) recordProgressMemory(series Series, ep Episode, pos time.
 	if entry.EpisodeID != ep.ID {
 		entry.Finished = false
 	}
+	entry.MarkWatched(ep.Index, false)
 	entry.EpisodeID = ep.ID
 	entry.EpisodeIndex = ep.Index
 	entry.Position = pos
@@ -212,7 +342,9 @@ func (s *HistoryStore) ToggleFavorite(series Series) (bool, error) {
 	entry.SeriesID = series.ID
 	mergeSeriesMeta(&entry, series)
 	entry.Favorited = !entry.Favorited
-	entry.UpdatedAt = s.now()
+	if !hasWatchHistory(entry) || entry.UpdatedAt.IsZero() {
+		entry.UpdatedAt = s.now()
+	}
 
 	if !entry.Favorited && !hasWatchHistory(entry) {
 		delete(s.entries, series.ID)
@@ -302,6 +434,7 @@ func (s *HistoryStore) RemoveHistory(seriesID string) error {
 		entry.Duration = 0
 		entry.Position = 0
 		entry.Finished = false
+		entry.Watched, entry.WatchedThrough = nil, 0
 		entry.Positions = map[string]time.Duration{}
 		s.entries[seriesID] = entry
 	} else {
@@ -456,6 +589,7 @@ func hasWatchHistory(entry WatchEntry) bool {
 
 func cloneWatchEntry(entry WatchEntry) WatchEntry {
 	cp := entry
+	cp.Watched = maps.Clone(entry.Watched)
 	if len(entry.Positions) > 0 {
 		cp.Positions = make(map[string]time.Duration, len(entry.Positions))
 		for k, v := range entry.Positions {

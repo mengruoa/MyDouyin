@@ -86,8 +86,10 @@ class ContractJsonTest {
     fun playRequestSessionProgressAndSocial() {
         val req = fixture("playRequest", PlayRequest.serializer())
         assertEquals(Mode.BILI, req.source)
+        assertEquals("30280", req.audioQuality)
         val session = fixture("playSession", PlaySession.serializer())
         assertEquals("12345", session.authorId)
+        assertEquals(req.audioQuality, session.audioQualities.single { it.active }.id)
         assertTrue(session.authorAvatar.contains("source=bili"))
         assertEquals(StreamType.HLS, session.streamKind)
         assertEquals(DanmakuMode.VOD, session.danmaku.mode)
@@ -114,6 +116,10 @@ class ContractJsonTest {
         assertEquals(Mode.BILI, search.sections.single().source)
         assertEquals("video", search.sections.single().kind)
         assertEquals("2", search.sections.single().nextCursor)
+        assertTrue(search.sections.single().localType3.isEmpty())
+        val tvboxSearch = fixture("tvboxSearch", SearchSection.serializer())
+        assertEquals(listOf("本机站"), tvboxSearch.localType3)
+        assertEquals(listOf("伴侣站"), tvboxSearch.skippedType3)
 
         val danmaku: DanmakuItem = fixture("danmakuPage", DanmakuPage.serializer()).items.single()
         assertEquals("前方高能", danmaku.text)
@@ -148,6 +154,8 @@ class ContractJsonTest {
         assertEquals("BV1xx411c7mD", history.items.single().id)
 
         val sources = fixture("tvboxSources", TvboxSources.serializer())
+        assertEquals(listOf("本机站"), sources.localType3)
+        assertTrue(CoreJson.decodeFromString(TvboxSources.serializer(), "{}").localType3.isEmpty())
         assertEquals("sub-1", sources.activeSubId)
         assertEquals("sub-1", sources.subscriptions.single().id)
 
@@ -284,8 +292,14 @@ class ContractJsonTest {
         val core = fixtures["settings"]!!.jsonObject
         val s = CoreJson.decodeFromString(TvSettings.serializer(), core.toString())
         assertEquals(listOf("剧透"), s.danmakuBlock)
+        assertEquals(VideoScaleMode.FIT_CENTER, s.shortVideoScale)
         assertEquals(Mode.TVBOX, s.defaultMode)
+        assertFalse(s.tvboxUseProxy)
+        assertFalse(s.tvboxLocalT3)
+        assertFalse(CoreJson.decodeFromString(TvSettings.serializer(), "{}").tvboxLocalT3)
+        assertTrue(s.hideDouyinPicks)
         assertEquals("1080P", s.preferredQuality)
+        assertEquals("flac", s.biliAudioQuality)
         assertEquals(listOf(Mode.TIKTOK), s.hiddenModes)
         assertTrue(s.newModesDisabled)
         assertEquals(Mode.entries, s.knownModes)
@@ -297,21 +311,47 @@ class ContractJsonTest {
             if (a != null && b != null) assertEquals(k, a, b, 1e-6) else assertEquals(k, v, back[k])
         }
 
-        // Legacy JSON without #414 visibility fields still decodes cleanly to defaults.
+        for (mode in VideoScaleMode.entries) {
+            val encoded = CoreJson.encodeToString(TvSettings.serializer(), s.copy(shortVideoScale = mode))
+            val obj = CoreJson.parseToJsonElement(encoded).jsonObject
+            assertEquals(mode.id, obj["shortVideoScale"]!!.jsonPrimitive.content)
+            val decoded = CoreJson.decodeFromString(TvSettings.serializer(), encoded)
+            assertEquals(mode, decoded.shortVideoScale)
+        }
+
+        // Legacy JSON without #414 visibility, #494 tvboxUseProxy, or #519 shortVideoScale fields decodes cleanly to defaults.
         val legacy = CoreJson.decodeFromString(TvSettings.serializer(), """{"theme":"dark","defaultMode":"bili"}""")
         assertEquals(Mode.BILI, legacy.defaultMode)
+        assertEquals(VideoScaleMode.FIT_CENTER, legacy.shortVideoScale)
+        assertFalse(legacy.tvboxUseProxy)
+        assertFalse(legacy.hideDouyinPicks)
         assertTrue(legacy.hiddenModes.isEmpty())
         assertFalse(legacy.newModesDisabled)
         assertTrue(legacy.knownModes.isEmpty())
+
+        // Unknown or blank shortVideoScale values coerce safely to FIT_CENTER.
+        val unknownScale = CoreJson.decodeFromString(TvSettings.serializer(), """{"shortVideoScale":"future_mode"}""")
+        assertEquals(VideoScaleMode.FIT_CENTER, unknownScale.shortVideoScale)
+        val emptyScale = CoreJson.decodeFromString(TvSettings.serializer(), """{"shortVideoScale":""}""")
+        assertEquals(VideoScaleMode.FIT_CENTER, emptyScale.shortVideoScale)
     }
 
     /** The core decodes `card.watchedAt` as Go `*time.Time`: an empty string would fail the whole report. */
     @Test
     fun progressReportNeverSendsAnEmptyTime() {
-        val report = ProgressReport(sessionId = "s", source = Mode.BILI, id = "BV1", positionSec = 10, durationSec = 60, card = MediaCard(source = Mode.BILI, id = "BV1", title = "t"))
+        val report = ProgressReport(sessionId = "s", source = Mode.BILI, id = "BV1", positionSec = 10, durationSec = 60, flush = true, card = MediaCard(source = Mode.BILI, id = "BV1", title = "t"))
         val json = CoreJson.parseToJsonElement(CoreJson.encodeToString(ProgressReport.serializer(), report)) as JsonObject
         assertFalse((json["card"] as JsonObject).containsKey("watchedAt"))
         assertEquals("t", (json["card"] as JsonObject)["title"]!!.jsonPrimitive.content)
+        assertEquals("true", json["flush"]!!.jsonPrimitive.content)
+
+        val resCard = CoreJson.decodeFromString(
+            MediaCard.serializer(),
+            """{"source":"hongguo","id":"7300010","extra":{"isReservation":true,"reservationOnline":true,"subscribeItemId":"990010"}}""",
+        )
+        assertTrue(resCard.isHongguoReservation)
+        assertTrue(resCard.hongguoReservationOnline)
+        assertEquals("990010", resCard.hongguoSubscribeItemId)
     }
 
     @Test
@@ -496,5 +536,15 @@ class ContractJsonTest {
         )
         assertEquals("SubUA/1.0", sources.subscriptions.single().userAgent)
         assertEquals("AptvPlayer/1.4.10", sources.lives.single().userAgent)
+    }
+
+    @Test
+    fun diagnosticsSnapshotRoundTrip() {
+        val snap = fixture("diagnosticsSnapshot", DiagnosticsSnapshot.serializer())
+        assertEquals("0.3.12", snap.version)
+        assertEquals("Android TV", snap.platform)
+        assertEquals("红果短剧（MyHongguo）", snap.mode)
+        assertTrue(snap.report.contains("SDK=28"))
+        assertEquals(snap, CoreJson.decodeFromString(DiagnosticsSnapshot.serializer(), CoreJson.encodeToString(DiagnosticsSnapshot.serializer(), snap)))
     }
 }

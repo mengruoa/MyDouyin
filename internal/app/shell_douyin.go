@@ -138,16 +138,16 @@ func (a *app) douyinShell(p *page, s *slot) shellData {
 		key := a.slotAISubKey(s)
 		switch {
 		case i == 0:
-			a.setAISubEnabled(false, key)
+			a.preferNativeSubtitles(key)
 			if hasSubs {
 				a.subtitlesOff = true
 			}
 		case hasSubs && i == 1:
-			a.setAISubEnabled(false, key)
+			a.preferNativeSubtitles(key)
 			a.subtitlesOff = false
 			a.ensureSubtitle(s)
 		default:
-			a.setAISubEnabled(!aiOn, key)
+			a.setAISubEnabled(!aiOn)
 		}
 	}
 	// 章节, as Douyin marks them.

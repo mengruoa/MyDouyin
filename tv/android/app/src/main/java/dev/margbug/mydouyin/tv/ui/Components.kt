@@ -82,6 +82,7 @@ import dev.margbug.mydouyin.tv.core.Aspect
 import dev.margbug.mydouyin.tv.core.MediaCard
 import dev.margbug.mydouyin.tv.core.Mode
 import dev.margbug.mydouyin.tv.core.ModeInfo
+import dev.margbug.mydouyin.tv.core.isDynamicPostCard
 import dev.margbug.mydouyin.tv.ui.theme.LocalAccent
 import dev.margbug.mydouyin.tv.ui.theme.TvColors
 import dev.margbug.mydouyin.tv.ui.theme.TvDims
@@ -181,7 +182,12 @@ fun TvSurface(
     val hovered by pointer.collectIsHoveredAsState()
     val focus = remember { FocusRequester() }
     var focused by remember { mutableStateOf(false) }
-    val hoverContainer = if (focusedContainer.luminance() > 0.5f) TvColors.focusFill else focusedContainer
+    val isDark = TvColors.isDark
+    val hoverContainer = if ((isDark && focusedContainer.luminance() > 0.5f) || (!isDark && focusedContainer.luminance() < 0.35f)) {
+        TvColors.focusFill
+    } else {
+        focusedContainer
+    }
     fun activate(action: () -> Unit) {
         runCatching { focus.requestFocus() }
         action()
@@ -245,17 +251,12 @@ internal fun Modifier.tvPointerClick(onClick: () -> Unit, onLongClick: (() -> Un
     }
 }
 
-/** One-line title that starts a marquee after 600 ms of focus when it does not fit. */
-@Composable
-fun MarqueeText(text: String, focused: Boolean, modifier: Modifier = Modifier, style: androidx.compose.ui.text.TextStyle = MaterialTheme.typography.titleSmall, color: Color = TvColors.text) {
-    Text(
-        text = text,
-        style = style,
-        color = color,
-        maxLines = 1,
-        overflow = if (focused) TextOverflow.Clip else TextOverflow.Ellipsis,
-        modifier = if (focused) modifier.basicMarquee(iterations = Int.MAX_VALUE, initialDelayMillis = TvDims.MARQUEE_DELAY_MS) else modifier,
-    )
+internal fun jpegFallbackCoverUrl(url: String): String? {
+    val base = url.substringBefore('#')
+    if (!base.substringBefore('?').endsWith("/api/v1/image") || '?' !in base) return null
+    val query = base.substringAfter('?')
+    if (query.split('&').any { it.equals("format=jpeg", true) || it.equals("format=jpg", true) }) return null
+    return base + "&format=jpeg" + url.substring(base.length)
 }
 
 @Composable
@@ -265,14 +266,21 @@ fun Cover(url: String, modifier: Modifier = Modifier, contentScale: ContentScale
         Box(modifier.background(TvColors.surfaceHigh))
         return
     }
+    var activeUrl by remember(url) { mutableStateOf(url) }
+    var loaded by remember(url) { mutableStateOf(false) }
     AsyncImage(
-        model = url,
+        model = activeUrl,
         imageLoader = loader,
+        onSuccess = { loaded = true },
+        onError = {
+            loaded = false
+            jpegFallbackCoverUrl(activeUrl)?.let { activeUrl = it }
+        },
         contentDescription = null,
         contentScale = contentScale,
         alpha = alpha,
         filterQuality = FilterQuality.Low,
-        modifier = modifier,
+        modifier = if (loaded) modifier else modifier.background(TvColors.surfaceHigh),
     )
 }
 
@@ -351,6 +359,7 @@ fun MediaCardView(
     modifier: Modifier = Modifier,
     /** Null fills the parent (grid cells). */
     width: Dp? = cardWidth(aspect),
+    compactRow: Boolean = false,
     onLongClick: (() -> Unit)? = null,
     onFocused: (() -> Unit)? = null,
     restoreFocus: Boolean = false,
@@ -369,17 +378,47 @@ fun MediaCardView(
             onRestored()
         }
     }
+    val onFocus: (Boolean) -> Unit = {
+        focused = it
+        if (it) onFocused?.invoke()
+    }
+    if (compactRow) {
+        TvSurface(
+            onClick = onClick,
+            onLongClick = onLongClick,
+            modifier = modifier.fillMaxWidth().focusRequester(requester),
+            onFocus = onFocus,
+            focusScale = 1.02f,
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Cover(coverUrl, Modifier.width(if (isTv) 78.dp else 66.dp).aspectRatio(aspect.ratio))
+                Column(Modifier.weight(1f).padding(horizontal = 12.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    val color = if (focused) TvColors.focusText else TvColors.text
+                    Text(card.title, style = MaterialTheme.typography.titleSmall, color = color,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    val details = listOf(card.badge, card.subtitle.ifEmpty { card.author }, card.score)
+                        .filter { it.isNotBlank() }.joinToString(" · ")
+                    if (details.isNotEmpty()) {
+                        Text(details, style = MaterialTheme.typography.bodySmall, color = if (focused) color else TvColors.textDim,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
+        return
+    }
     Column(if (width != null) modifier.width(width) else modifier.fillMaxWidth()) {
         TvSurface(
             onClick = onClick,
             onLongClick = onLongClick,
             modifier = Modifier.fillMaxWidth().aspectRatio(aspect.ratio).focusRequester(requester),
-            onFocus = {
-                focused = it
-                if (it) onFocused?.invoke()
-            },
+            onFocus = onFocus,
         ) {
-            Cover(coverUrl, Modifier.fillMaxSize())
+            if (card.isDynamicPostCard && coverUrl.isBlank()) {
+                DynamicTextCardSurface(card, Modifier.fillMaxSize())
+            } else {
+                Cover(coverUrl, Modifier.fillMaxSize())
+            }
             if (card.badge.isNotEmpty() || card.isLive) {
                 Text(
                     if (card.isLive) "● 直播" else card.badge,
@@ -414,12 +453,17 @@ fun MediaCardView(
             }
         }
         val titleStyle = MaterialTheme.typography.titleSmall
-        MarqueeText(
+        val marquee = isTv && focused
+        val titleLines = if (isTv) 1 else 2
+        Text(
             card.title,
-            focused,
-            Modifier.padding(top = 8.dp, start = 2.dp, end = 2.dp),
+            modifier = Modifier.padding(top = 8.dp, start = 2.dp, end = 2.dp)
+                .then(if (marquee) Modifier.basicMarquee(iterations = Int.MAX_VALUE, initialDelayMillis = TvDims.MARQUEE_DELAY_MS) else Modifier),
             style = if (focused) titleStyle.copy(fontWeight = FontWeight.Bold) else titleStyle,
-            color = if (focused) Color.White else TvColors.text,
+            color = if (focused) TvColors.focusText else TvColors.text,
+            minLines = titleLines,
+            maxLines = titleLines,
+            overflow = if (marquee) TextOverflow.Clip else TextOverflow.Ellipsis,
         )
         val meta = card.subtitle.ifEmpty { card.author }
         if (meta.isNotEmpty()) {
@@ -511,7 +555,7 @@ private fun KeyHintLabel(keys: String, label: String) {
             keys,
             style = MaterialTheme.typography.labelSmall,
             color = TvColors.text,
-            modifier = Modifier.background(Color(0x33FFFFFF), RoundedCornerShape(4.dp)).padding(horizontal = 6.dp, vertical = 2.dp),
+            modifier = Modifier.background(TvColors.keycapBg, RoundedCornerShape(4.dp)).padding(horizontal = 6.dp, vertical = 2.dp),
         )
         Text(" $label", style = MaterialTheme.typography.labelSmall, color = TvColors.textDim)
     }

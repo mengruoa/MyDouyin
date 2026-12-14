@@ -7,13 +7,38 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+
+	"douyin/internal/bili"
 )
+
+// Short-video display scale modes for touch/mobile playback (Settings.ShortVideoScale).
+const (
+	VideoScaleFitCenter   = "fit_center"
+	VideoScaleFitTop      = "fit_top"
+	VideoScaleCropZoom    = "crop_zoom"
+	VideoScaleStretchFill = "stretch_fill"
+)
+
+func validShortVideoScale(v string) bool {
+	switch v {
+	case VideoScaleFitCenter, VideoScaleFitTop, VideoScaleCropZoom, VideoScaleStretchFill:
+		return true
+	default:
+		return false
+	}
+}
+
+// Keep in sync with PlaybackController.SPEEDS on Android.
+var playbackSpeeds = []float64{0.5, 0.75, 1, 1.25, 1.5, 2}
 
 // Settings are the TV's own (GET/PUT /api/v1/settings).
 type Settings struct {
 	Theme             string   `json:"theme"` // dark oled
 	ProxyURL          string   `json:"proxyUrl"`
+	TVBoxUseProxy     bool     `json:"tvboxUseProxy"`
+	TVBoxLocalT3      bool     `json:"tvboxLocalT3"`
 	SkipLive          bool     `json:"skipLive"`
+	HideDouyinPicks   bool     `json:"hideDouyinPicks,omitempty"`
 	AutoNext          bool     `json:"autoNext"`
 	Danmaku           bool     `json:"danmaku"`
 	DanmakuDensity    float64  `json:"danmakuDensity"` // 0..1 share of comments shown
@@ -24,14 +49,18 @@ type Settings struct {
 	Subtitles         bool     `json:"subtitles"`
 	SubtitleBilingual bool     `json:"subtitleBilingual"`
 	SubtitleSize      float64  `json:"subtitleSize"`
-	OLEDBlack         bool     `json:"oledBlack"` // pure black instead of the blurred ambience beside 9:16
+	OLEDBlack         bool     `json:"oledBlack"`       // pure black instead of the blurred ambience beside 9:16
+	ShortVideoScale   string   `json:"shortVideoScale"` // fit_center | fit_top | crop_zoom | stretch_fill
 	SkipIntroOutro    bool     `json:"skipIntroOutro"`
+	LoudnessNorm      bool     `json:"loudnessNorm"`
+	DefaultSpeed      float64  `json:"defaultSpeed"`
 	TikTokRegion      string   `json:"tiktokRegion"`
 	DefaultMode       Mode     `json:"defaultMode"`
 	// PreferredQuality is the definition (a qualityRank name) a Douyin or
 	// TikTok video plays in unless picked in the player; empty is 智能.
 	// TVBox lines, 人人视频 and live rooms have qualities of their own.
 	PreferredQuality string `json:"preferredQuality"`
+	BiliAudioQuality string `json:"biliAudioQuality"`
 	// HiddenModes lists platforms the user chose to hide; at least one mode in
 	// AllModes always remains visible.
 	HiddenModes []Mode `json:"hiddenModes,omitempty"`
@@ -45,7 +74,8 @@ type Settings struct {
 var defaultSettings = Settings{
 	Theme: "dark", AutoNext: true, Danmaku: true, DanmakuDensity: 1, DanmakuSize: 1,
 	DanmakuOpacity: 0.85, DanmakuArea: 0.35, Subtitles: true, SubtitleBilingual: true,
-	SubtitleSize: 1, SkipIntroOutro: true, DefaultMode: ModeTVBox, TikTokRegion: "US",
+	SubtitleSize: 1, ShortVideoScale: VideoScaleFitCenter, SkipIntroOutro: true, LoudnessNorm: true,
+	DefaultSpeed: 1, DefaultMode: ModeTVBox, TikTokRegion: "US",
 }
 
 // settingsStore keeps Settings in a file, written whole on each change.
@@ -63,6 +93,15 @@ func openSettings(path string) *settingsStore {
 	}
 	if st.s.TikTokRegion == "" { // saved empty before it had a default
 		st.s.TikTokRegion = defaultSettings.TikTokRegion
+	}
+	if !bili.ValidAudioTier(st.s.BiliAudioQuality) {
+		st.s.BiliAudioQuality = bili.AudioTierHighest
+	}
+	if !validShortVideoScale(st.s.ShortVideoScale) {
+		st.s.ShortVideoScale = defaultSettings.ShortVideoScale
+	}
+	if !slices.Contains(playbackSpeeds, st.s.DefaultSpeed) {
+		st.s.DefaultSpeed = defaultSettings.DefaultSpeed
 	}
 	reconcileModes(&st.s, st.all)
 	return st
@@ -170,6 +209,19 @@ func (st *settingsStore) Patch(patch []byte) (old, cur Settings, err error) {
 	}
 	if _, ok := qualityRank[next.PreferredQuality]; next.PreferredQuality != "" && !ok {
 		return old, old, errBadRequest("未知分辨率：" + next.PreferredQuality)
+	}
+	if !bili.ValidAudioTier(next.BiliAudioQuality) {
+		return old, old, errBadRequest("未知 B 站音质：" + next.BiliAudioQuality)
+	}
+	if next.DefaultSpeed == 0 {
+		next.DefaultSpeed = defaultSettings.DefaultSpeed
+	} else if !slices.Contains(playbackSpeeds, next.DefaultSpeed) {
+		return old, old, errBadRequest("未知播放倍速")
+	}
+	if next.ShortVideoScale == "" {
+		next.ShortVideoScale = defaultSettings.ShortVideoScale
+	} else if !validShortVideoScale(next.ShortVideoScale) {
+		return old, old, errBadRequest("未知画面缩放模式：" + next.ShortVideoScale)
 	}
 	if len(next.HiddenModes) > 0 {
 		dedup := make([]Mode, 0, len(next.HiddenModes))

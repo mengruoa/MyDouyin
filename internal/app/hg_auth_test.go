@@ -8,6 +8,7 @@ import (
 	"image"
 	"image/png"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -35,14 +36,22 @@ type fakeHGAccount struct {
 	upcoming  []hg.CloudReservation
 	online    []hg.CloudReservation
 
-	uploads   []hg.CloudProgress
-	uploadGo  chan struct{} // when set, each upload waits for a value
-	favWrites []string
-	favErr    error
-	reserves  []string
+	uploads       []hg.CloudProgress
+	uploadGo      chan struct{} // when set, each upload waits for a value
+	favWrites     []string
+	favErr        error
+	reserves      []string
+	resvDeletes   []fakeHGResvDelete
+	resvDeleteErr error
+	uploadErr     error
 
 	sentDanmaku []hg.Danmaku // with At and Text as sent, ID the series and episode
 	danmakuErr  error
+}
+
+type fakeHGResvDelete struct {
+	itemIDs []string
+	online  bool
 }
 
 func qrPNG(t *testing.T) []byte {
@@ -126,14 +135,16 @@ func (f *fakeHGAccount) UploadCloudProgress(ctx context.Context, p hg.CloudProgr
 	f.mu.Lock()
 	f.uploads = append(f.uploads, p)
 	gate := f.uploadGo
+	err := f.uploadErr
 	f.mu.Unlock()
 	if gate != nil {
 		select {
 		case <-gate:
 		case <-ctx.Done():
+			return ctx.Err()
 		}
 	}
-	return nil
+	return err
 }
 func (f *fakeHGAccount) CloudFavorites(context.Context) ([]hg.CloudFavorite, error) {
 	f.mu.Lock()
@@ -162,8 +173,32 @@ func (f *fakeHGAccount) CloudReserve(_ context.Context, id string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.reserves = append(f.reserves, id)
-	f.upcoming = append(f.upcoming, hg.CloudReservation{Series: hg.Series{ID: id, Title: "新季"}})
+	f.upcoming = append(f.upcoming, hg.CloudReservation{ItemID: id, Series: hg.Series{ID: id, Title: "新季"}})
 	return nil
+}
+
+func (f *fakeHGAccount) DeleteCloudReservations(_ context.Context, itemIDs []string, online bool) ([]hg.CloudReservation, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.resvDeletes = append(f.resvDeletes, fakeHGResvDelete{itemIDs: slices.Clone(itemIDs), online: online})
+	if f.resvDeleteErr != nil {
+		return nil, f.resvDeleteErr
+	}
+	drop := make(map[string]bool, len(itemIDs))
+	for _, id := range itemIDs {
+		drop[id] = true
+	}
+	target := &f.upcoming
+	if online {
+		target = &f.online
+	}
+	*target = slices.DeleteFunc(*target, func(r hg.CloudReservation) bool {
+		if r.ItemID != "" && drop[r.ItemID] {
+			return true
+		}
+		return drop[strings.TrimPrefix(r.Series.ID, "reservation:")]
+	})
+	return slices.Clone(*target), nil
 }
 
 func (f *fakeHGAccount) SendDanmaku(_ context.Context, seriesID, episodeID string, at time.Duration, text string) (hg.Danmaku, error) {
@@ -190,6 +225,72 @@ func newHGAuthTestApp(t *testing.T, acct *fakeHGAccount) (*app, *ui.Tester) {
 	a.switchMode(modeHongguo)
 	tt.Frame()
 	return a, tt
+}
+
+func TestHGDiscoverRefreshesOnAccountChange(t *testing.T) {
+	acct := &fakeHGAccount{}
+	svc := &stubHGService{discoverFn: func(_ context.Context, channel, cursor string) (hg.Page[hg.Series], error) {
+		name := cmp.Or(acct.CurrentAccount().Name, "游客")
+		return hg.Page[hg.Series]{Items: []hg.Series{{ID: name, Title: name + "的推荐", Score: "9"}}}, nil
+	}}
+	a, tt := newHGTestApp(t, svc)
+	a.newHGAccount = func(hg.Service) hgAccountAPI { return acct }
+	h := a.ensureHG()
+	h.root = hgRootDiscover
+	a.switchMode(modeHongguo)
+	l := h.discoverList("推荐")
+	waitFor := func(name string) {
+		t.Helper()
+		waitUntil(t, a, tt, name, func() bool { return l.loaded && !l.loading })
+		tt.Frame()
+		if len(l.items) != 1 || l.items[0].ID != name || !tt.HasText(name+"的推荐") {
+			t.Fatalf("want %s, got %+v", name, l.items)
+		}
+	}
+	waitFor("游客")
+	for _, name := range []string{"甲", "乙"} {
+		acc := hg.Account{BizUserID: name, Name: name}
+		l.cursor = "old"
+		acct.mu.Lock()
+		acct.account, acct.loggedIn = acc, true
+		acct.mu.Unlock()
+		a.hgOnLoginSuccess(acc)
+		if l.cursor != "" || len(l.items) != 0 {
+			t.Fatal("previous recommendations survived login")
+		}
+		waitFor(name)
+	}
+	a.hgLogout()
+	waitFor("游客")
+}
+
+func TestHGDiscoverLogoutDuringFeed(t *testing.T) {
+	acct := &fakeHGAccount{loggedIn: true, account: hg.Account{BizUserID: "7001"}}
+	svc := &stubHGService{
+		discoverFn: func(context.Context, string, string) (hg.Page[hg.Series], error) {
+			id := onOff(acct.LoggedIn(), "signed", "guest")
+			return hg.Page[hg.Series]{Items: []hg.Series{{ID: id, Title: id, Score: "9"}}}, nil
+		},
+		episodesFn: func(_ context.Context, id string) ([]hg.Episode, error) {
+			return []hg.Episode{{ID: id + "-1", Index: 1}}, nil
+		},
+	}
+	a, tt := newHGTestApp(t, svc)
+	a.newHGAccount = func(hg.Service) hgAccountAPI { return acct }
+	a.switchMode(modeHongguo)
+	a.hgSelectRoot(hgRootFeed)
+	tt.Frame()
+	h := a.hg
+	waitUntil(t, a, tt, "signed-in drama", func() bool {
+		return h.player != nil && h.player.series.ID == "signed" && len(h.player.episodes) > 0
+	})
+	a.hgLogout()
+	waitUntil(t, a, tt, "guest feed", func() bool { return h.discoverList("推荐").loaded })
+	tt.Key(0, ui.KeyDown)
+	tt.Frame()
+	waitUntil(t, a, tt, "guest drama after swipe", func() bool {
+		return h.player != nil && h.player.series.ID == "guest"
+	})
 }
 
 func TestHGQRLoginModalSignsIn(t *testing.T) {
@@ -516,7 +617,7 @@ func TestHGTrackMergesDeviceAndAccount(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if _, ok := h.res.Get(cloudSoon); !ok || !tt.HasText("取消提醒") {
+	if _, ok := h.res.Get(cloudSoon); !ok || tt.HasText("开启本机提醒") {
 		t.Fatalf("local reminder not added: %q", tt.Texts())
 	}
 

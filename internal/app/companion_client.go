@@ -139,7 +139,7 @@ func (a *app) companionProfileDir() string {
 	if a.settingsFile != "" {
 		return filepath.Dir(a.settingsFile)
 	}
-	dir, err := os.UserConfigDir()
+	dir, err := appUserConfigDir()
 	if err != nil {
 		return ""
 	}
@@ -1468,6 +1468,10 @@ func (a *app) clearPCFanqieSession() {
 	_ = store.Delete(fq.AuthSecretKey)
 	if a.fq != nil && a.fq.svc != nil {
 		_ = a.fq.svc.ClearAuth()
+		a.fq.reloadLocal()
+		if a.hg != nil {
+			a.hg.trackRev++
+		}
 	}
 }
 

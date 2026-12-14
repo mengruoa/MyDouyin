@@ -3,7 +3,13 @@
 This directory is `margbug01/mygo` at
 `v0.11.2-0.20261210074536-c84a77fc3f44`, the module the app builds with
 (`replace github.com/egoist/mygo => ./third_party/mygo` in the repository's
-`go.mod`), with two additions.
+`go.mod`), with three additions.
+
+The third is a backport of upstream 0.3.13's `Tray.SetVisible`: the public
+`mygo.Tray.SetVisible(bool)`, the `platform.Tray` method, and the four desktop
+backends (Windows, Linux, macOS, fake). Nothing else from the newer upstream
+mygo (proxied sessions, page suspend, removable menu-bar icons) is vendored;
+the app uses its unproxied session API directly.
 
 ## What the patch adds
 

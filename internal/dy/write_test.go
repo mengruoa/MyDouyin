@@ -6,16 +6,23 @@ import (
 	"errors"
 	"net/url"
 	"os"
+	"os/exec"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 )
 
+type loadCall struct {
+	url    string
+	layout bool
+}
+
 // fakeWeb answers each Eval with the next of replies, and keeps the scripts.
 type fakeWeb struct {
 	replies []string
 	scripts []string
+	loads   []loadCall
 	cookies []Cookie
 }
 
@@ -28,8 +35,11 @@ func (w *fakeWeb) Eval(_ context.Context, js string) ([]byte, error) {
 	return []byte(r), nil
 }
 
-func (w *fakeWeb) Load(context.Context, string, bool) error { return nil }
-func (w *fakeWeb) Cookies() ([]Cookie, error)               { return w.cookies, nil }
+func (w *fakeWeb) Load(_ context.Context, url string, layout bool) error {
+	w.loads = append(w.loads, loadCall{url: url, layout: layout})
+	return nil
+}
+func (w *fakeWeb) Cookies() ([]Cookie, error) { return w.cookies, nil }
 
 // reply is what the page reports of an answer of Douyin's, text.
 func reply(text string) string {
@@ -204,6 +214,56 @@ func TestSaveCookiesSkipsUnchangedWrite(t *testing.T) {
 	}
 }
 
+func TestSocialWritesWaitForPageSigning(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is needed to execute the WebView script")
+	}
+	w := &fakeWeb{replies: []string{reply(`{"status_code":0,"follow_status":1}`)}}
+	c := &Client{}
+	c.SetWeb(w)
+	if _, err := c.SetFollowed("123", "", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SetLiked("7", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SetSaved("7", 0, true); err != nil {
+		t.Fatal(err)
+	}
+	// Android's onPageFinished can precede both script initialization and
+	// the ticket guard's transition from starting to ready.
+	script := `
+const document = {readyState: 'complete'}, window = {};
+let ready = false, calls = 0;
+setTimeout(() => {
+  window.bdms = {};
+  window.ucSecureConsumerSDK = {getStatus: () => ({state: ready ? 'ready' : 'starting'})};
+  setTimeout(() => { ready = true; }, 120);
+}, 10);
+const fetch = async () => {
+  calls++;
+  if (!ready) throw Error('POST before signing ready');
+  return {status: 200, text: async () => '{"status_code":0}', headers: {get: () => null}};
+};
+Promise.all([ (async () => {` + strings.Join(w.scripts, `})(), (async () => {`) + `})() ]).then(results => {
+  if (calls !== 3 || results.some(r => r.code !== 0)) throw Error('expected three signed POSTs');
+}).catch(e => { console.error(e.message); process.exitCode = 1; });`
+	if out, err := exec.CommandContext(t.Context(), node, "-e", script).CombinedOutput(); err != nil {
+		t.Fatalf("write scripts: %v: %s", err, out)
+	}
+}
+
+func TestFollowEmptyForbidden(t *testing.T) {
+	w := &fakeWeb{replies: []string{`{"http":403,"text":""}`}}
+	c := &Client{}
+	c.SetWeb(w)
+	_, err := c.SetFollowed("123", "", true)
+	if err == nil || !strings.Contains(err.Error(), "403") || strings.HasSuffix(err.Error(), "：") {
+		t.Fatalf("empty refusal: %v", err)
+	}
+}
+
 func TestSetFollowedThroughWeb(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	c := &Client{}
@@ -262,21 +322,23 @@ func TestSetFollowedThroughWeb(t *testing.T) {
 // write again, until Douyin takes it.
 func TestWriteHeldForPassportVerification(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	held, _ := json.Marshal(map[string]any{"http": 200, "code": nil, "text": "",
-		"passport": `{"account_flow":"verify","event_params":{"verify_reason":"gateway_biz_verify","verify_scene":"/aweme/v1/web/commit/item/digg/"},"verify_way_name_list":"mobile_sms_verify,qr_code_verify"}`})
+	decision := `{"account_flow":"verify","url":"https://lf-douyin-pc-web.douyinstatic.com/obj/passport-fe/verify.js","event_params":{"verify_reason":"gateway_biz_verify","verify_scene":"/aweme/v1/web/commit/item/digg/"},"verify_way_name_list":"mobile_sms_verify,qr_code_verify"}`
+	held, _ := json.Marshal(map[string]any{"http": 200, "code": nil, "text": "", "passport": decision})
 	w := &fakeWeb{replies: []string{string(held)}, cookies: []Cookie{{Name: "sessionid", Value: "s"}}}
 	c := &Client{}
 	c.SetWeb(w)
 	err := c.SetLiked("7", true)
 	var pe *PassportError
-	if !errors.Is(err, ErrVerifyPassport) || !errors.As(err, &pe) || pe.Scene != "/aweme/v1/web/commit/item/digg/" {
-		t.Fatalf("held like: %v", err)
+	if !errors.Is(err, ErrVerifyPassport) || !errors.As(err, &pe) || pe.Scene != "/aweme/v1/web/commit/item/digg/" || pe.Decision != decision {
+		t.Fatalf("held like: %v (scene=%q decision=%q)", err, pe.Scene, pe.Decision)
 	}
 	if len(w.scripts) != 1 || !strings.Contains(w.scripts[0], `r.headers.get("x-tt-verify-passport-decision")`) {
 		t.Fatalf("held like asked %d times", len(w.scripts))
 	}
-	// Still held: the same write goes, and is held again.
-	if _, err := pe.Resend(context.Background()); !errors.Is(err, ErrVerifyPassport) || w.scripts[1] != w.scripts[0] {
+	// Still held: the same write goes, and is held again with Decision preserved.
+	_, err = pe.Resend(context.Background())
+	var pe2 *PassportError
+	if !errors.Is(err, ErrVerifyPassport) || !errors.As(err, &pe2) || pe2.Decision != decision || w.scripts[1] != w.scripts[0] {
 		t.Fatalf("resend while held: %v", err)
 	}
 	w.replies = []string{reply(`{"status_code":0,"is_digg":0}`)}
@@ -303,5 +365,86 @@ func TestWriteHeldForPassportVerification(t *testing.T) {
 	b, err = pe.Resend(context.Background())
 	if st, ferr := FollowStatus(b, true); err != nil || ferr != nil || st != 2 {
 		t.Fatalf("follow resent: st=%d %v %v", st, err, ferr)
+	}
+}
+
+func TestLiveRoomShareThroughWeb(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	room := Video{
+		ID:     "live:7001",
+		Author: "主播",
+		Live:   &Live{RoomID: "7001", WebRID: "80017709309"},
+	}
+	if got := room.PageURL(); got != "https://live.douyin.com/80017709309" {
+		t.Fatalf("live PageURL = %q", got)
+	}
+	missing := Video{ID: "live:", Live: &Live{}}
+	if got := missing.PageURL(); got != "" {
+		t.Fatalf("empty live WebRID PageURL = %q", got)
+	}
+
+	receipt := func(body pb) string {
+		b, _ := json.Marshal(map[string]imSendReply{"receipt": {HTTP: 200, Body: body}})
+		return string(b)
+	}
+	w := &fakeWeb{
+		replies: []string{
+			`{"dry":true,"reply":"演练：发送已拦下"}`,
+			receipt(pb(nil).bytes(6, pb(nil).bytes(100, pb(nil).uint(1, 123)))),
+			receipt(pb(nil).bytes(6, pb(nil).bytes(100, pb(nil).uint(3, 3).str(6, `{"status_code":8610}`)))),
+		},
+		cookies: []Cookie{{Name: "sessionid", Value: "s"}},
+	}
+	c := &Client{}
+	c.SetWeb(w)
+
+	if err := c.PrepareShare(missing); err == nil {
+		t.Fatal("PrepareShare with empty WebRID succeeded")
+	}
+	if err := c.ShareTo(missing, Sharee{ID: "u1", Name: "甲"}, true); err == nil {
+		t.Fatal("ShareTo with empty WebRID succeeded")
+	}
+	if len(w.loads) != 0 {
+		t.Fatalf("missing WebRID triggered loads: %+v", w.loads)
+	}
+
+	if err := c.PrepareShare(room); err != nil {
+		t.Fatalf("PrepareShare: %v", err)
+	}
+	if len(w.loads) != 1 || w.loads[0] != (loadCall{url: "https://live.douyin.com/80017709309", layout: false}) {
+		t.Fatalf("PrepareShare loads = %+v", w.loads)
+	}
+
+	if err := c.ShareTo(room, Sharee{ID: "u1", Name: "甲", Avatar: "https://p/aweme-avatar/a1.jpg"}, true); err != nil {
+		t.Fatalf("ShareTo dry: %v", err)
+	}
+	if len(w.loads) != 3 ||
+		w.loads[1] != (loadCall{url: "https://live.douyin.com/80017709309", layout: true}) ||
+		w.loads[2] != (loadCall{url: "", layout: false}) {
+		t.Fatalf("ShareTo loads = %+v", w.loads)
+	}
+	line, _, _ := strings.Cut(w.scripts[0], ";\n")
+	if !strings.HasPrefix(line, "const [name, avatar, dry, live] = ") {
+		t.Fatalf("unexpected shareJS header: %q", line)
+	}
+	var args []any
+	if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "const [name, avatar, dry, live] = ")), &args); err != nil {
+		t.Fatal(err)
+	}
+	if len(args) != 4 || args[0] != "甲" || args[2] != true || args[3] != true {
+		t.Fatalf("shareJS args = %#v, want [甲, avatar, true, true]", args)
+	}
+	if !strings.Contains(w.scripts[0], `.__leftContainer`) || !strings.Contains(w.scripts[0], `rooom-info-bar-anchor`) {
+		t.Fatalf("shareJS missing live room share trigger lookup")
+	}
+
+	if err := c.ShareTo(room, Sharee{ID: "u1", Name: "甲"}, false); err != nil {
+		t.Fatalf("ShareTo send: %v", err)
+	}
+	if got := c.cookies().cookie; got != "sessionid=s" {
+		t.Fatalf("cookies after ShareTo = %q", got)
+	}
+	if err := c.ShareTo(room, Sharee{ID: "u1", Name: "甲"}, false); err == nil || !strings.Contains(err.Error(), "私信发送受限（8610）") {
+		t.Fatalf("restricted share = %v", err)
 	}
 }

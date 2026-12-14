@@ -1630,6 +1630,8 @@ type Tray interface {
 	SetID(id string)
 	// Dark reports whether the bar the icon shows on is dark.
 	Dark() bool
+	// SetVisible shows or hides the icon.
+	SetVisible(visible bool)
 	SetImage(png []byte, template bool) error
 	SetTitle(title string)
 	// SetTitleMonospaced draws the title in the system's monospaced font,

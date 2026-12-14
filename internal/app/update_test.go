@@ -2,9 +2,14 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/egoist/mygo/ui"
 )
 
 // A newer version shows as a compact pill in the top-right bar (never over the
@@ -101,6 +106,18 @@ func TestUpdatePillAndDialog(t *testing.T) {
 	if _, ok := tt.Find("有新版本 v9.9.9"); ok {
 		t.Fatal("dismissed update pill should hide until next check")
 	}
+
+	tt.SetTitleBar(ui.TitleBar{Height: 56, Right: 138, Bottom: 56})
+	tt.Frame()
+	a.upd.dismissed = false
+	tt.Frame()
+	pillRect, ok = tt.Find("有新版本 v9.9.9")
+	if !ok {
+		t.Fatalf("missing top-right update pill with right caption buttons: %q", tt.Texts())
+	}
+	if searchRect, ok := tt.Find("搜索"); ok && searchRect.X+searchRect.W > pillRect.X {
+		t.Fatalf("update pill overlaps search box with right caption buttons: search=%+v pill=%+v", searchRect, pillRect)
+	}
 }
 
 // A download on a slow network is never cut off by a deadline over the whole
@@ -177,5 +194,158 @@ func TestUpdateDownloadsBehindTheVideo(t *testing.T) {
 	tt.Frame()
 	if !tt.HasText("v9.9.9 已下载好") || !tt.HasText("立即重启") || !tt.HasText("稍后重启") {
 		t.Fatalf("the dialog should offer the relaunch: %q", tt.Texts())
+	}
+}
+
+// #504: relaunchUpdated and hideToTray must synchronously flush debounced
+// settings before the updated process starts or an installer terminates a
+// tray-hidden app.
+func TestRelaunchUpdatedAndHideToTrayFlushPendingSettings(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "settings.json")
+	factory, _ := fakeTrayFactory()
+	a := withRoots(&app{
+		pages:   []*page{stub("推荐", 1)},
+		newTray: factory,
+	})
+	a.loadSettings(file)
+
+	// Queue a debounced setting change without calling flushSettings manually.
+	a.autoNext = true
+	a.setVolume(0.65, false)
+	a.saveSettings()
+
+	origRelaunch := relaunchApp
+	t.Cleanup(func() { relaunchApp = origRelaunch })
+
+	var sawFlushed bool
+	relaunchApp = func(_ ...string) {
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			return
+		}
+		var s settings
+		if json.Unmarshal(raw, &s) == nil && s.AutoNext && s.Volume == 0.65 {
+			sawFlushed = true
+		}
+	}
+	a.relaunchUpdated()
+	if !sawFlushed {
+		t.Fatal("relaunchUpdated did not flush pending debounced settings before relaunching")
+	}
+
+	// Queue another debounced setting change and hide to tray.
+	a.closeToTray = true
+	a.setVolume(0.45, false)
+	a.saveSettings()
+	if !a.hideToTray() {
+		t.Fatal("hideToTray returned false")
+	}
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatalf("read settings after hideToTray: %v", err)
+	}
+	var s settings
+	if err := json.Unmarshal(raw, &s); err != nil {
+		t.Fatalf("unmarshal settings after hideToTray: %v", err)
+	}
+	if !s.CloseToTray || s.Volume != 0.45 {
+		t.Fatalf("hideToTray did not flush pending settings: closeToTray=%v volume=%v", s.CloseToTray, s.Volume)
+	}
+}
+
+func TestInstallUpdateJumpsDirectlyToLatestVersion(t *testing.T) {
+	a := withRoots(&app{pages: []*page{stub("推荐", 1)}, posted: make(chan func(), 16)})
+	tt := newTester(a)
+	drain := func(until func() bool, what string) {
+		deadline := time.After(2 * time.Second)
+		for !until() {
+			select {
+			case fn := <-a.posted:
+				fn()
+				tt.Frame()
+			case <-deadline:
+				t.Fatalf("timed out waiting for %s", what)
+			}
+		}
+	}
+
+	origRelaunch := relaunchApp
+	t.Cleanup(func() { relaunchApp = origRelaunch })
+	var relaunched bool
+	relaunchApp = func(_ ...string) { relaunched = true }
+
+	var installed []string
+	var serverVer = "0.3.11"
+	a.upd.check = func(context.Context) (*release, error) {
+		v := serverVer
+		return &release{
+			Version: v,
+			Notes:   "- 发布 " + v,
+			install: func(_ context.Context, progress func(done, total int64)) error {
+				installed = append(installed, v)
+				progress(100, 100)
+				return nil
+			},
+		}, nil
+	}
+
+	// Earlier check cached 0.3.11, then 0.3.12 was published before the user clicked update.
+	a.checkUpdate(false)
+	drain(func() bool { return a.upd.found != nil && a.upd.found.Version == "0.3.11" }, "cached 0.3.11")
+	serverVer = "0.3.12"
+
+	a.upd.dialogOpen = true
+	tt.Frame()
+	if err := tt.Click("更新并重启"); err != nil {
+		t.Fatal(err)
+	}
+	drain(func() bool { return relaunched }, "relaunch into 0.3.12")
+
+	if len(installed) != 1 || installed[0] != "0.3.12" {
+		t.Fatalf("installed versions = %v, want [0.3.12] directly without hopping through 0.3.11", installed)
+	}
+	if a.upd.found == nil || a.upd.found.Version != "0.3.12" || !a.upd.ready {
+		t.Fatalf("unexpected final update state: found=%+v ready=%v", a.upd.found, a.upd.ready)
+	}
+}
+
+func TestUpdateRecheckSupersedesReadyAndDialogRefresh(t *testing.T) {
+	t.Parallel()
+	a := withRoots(&app{pages: []*page{stub("推荐", 1)}, posted: make(chan func(), 16)})
+	tt := newTester(a)
+	drain := func(until func() bool, what string) {
+		deadline := time.After(2 * time.Second)
+		for !until() {
+			select {
+			case fn := <-a.posted:
+				fn()
+				tt.Frame()
+			case <-deadline:
+				t.Fatalf("timed out waiting for %s", what)
+			}
+		}
+	}
+
+	serverVer := "0.3.11"
+	a.upd.check = func(context.Context) (*release, error) {
+		v := serverVer
+		return &release{Version: v, Notes: "- " + v}, nil
+	}
+	a.upd.found = &release{Version: "0.3.11", Notes: "- 0.3.11"}
+	a.upd.ready = true
+	a.upd.checkedAt = time.Now().Add(-updateStaleAfter - time.Minute)
+	tt.Frame()
+
+	// Opening the update dialog after the cache goes stale should refresh to 0.3.12 and clear ready.
+	serverVer = "0.3.12"
+	if err := tt.Click("有新版本 v0.3.11"); err != nil {
+		t.Fatal(err)
+	}
+	drain(func() bool { return a.upd.found != nil && a.upd.found.Version == "0.3.12" && !a.upd.checking }, "stale dialog refresh to 0.3.12")
+	if a.upd.ready {
+		t.Fatal("ready flag should clear when a newer release supersedes the staged one")
+	}
+	if !tt.HasText("发现新版本 v0.3.12") || !tt.HasText("更新并重启") {
+		t.Fatalf("dialog did not switch to 0.3.12: %q", tt.Texts())
 	}
 }

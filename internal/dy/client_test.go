@@ -831,6 +831,83 @@ type funcRT func(*http.Request) (*http.Response, error)
 
 func (f funcRT) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
+const videoDetailReply = `{"aweme_detail":{"aweme_id":"42","video":{"play_addr":{"url_list":["https://cdn/aweme/v1/play/42"]}}}}`
+
+func TestVideoUsesVerifiedPage(t *testing.T) {
+	n := 0
+	c := &Client{http: &http.Client{Transport: verifyRT{&n}}, signer: sign.New(ua), configDir: t.TempDir()}
+	c.login.Store(&login{cookie: "sessionid=test"})
+	web := &fakeWeb{replies: []string{reply(videoDetailReply), `{"http":403}`}}
+	c.SetWeb(web)
+	if _, err := c.Video("42"); !errors.Is(err, ErrVerify) || len(web.scripts) != 0 {
+		t.Fatalf("unverified page: %v, calls=%d", err, len(web.scripts))
+	}
+	c.KeepReplyPage()
+	if v, err := c.Video("42"); err != nil || v.ID != "42" || len(web.scripts) != 1 {
+		t.Fatalf("verified page: %v, calls=%d", err, len(web.scripts))
+	}
+	_, err := c.Video("42")
+	if denied, ok := errors.AsType[*VideoForbiddenError](err); !ok || !denied.SignedIn {
+		t.Fatalf("page refused: %v", err)
+	}
+}
+
+func TestVideoRefreshesOnlyGuestDeviceOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name                    string
+		status                  int
+		verify, signed, blocked bool
+	}{
+		{name: "403", status: 403},
+		{name: "empty", status: 200},
+		{name: "verify", status: 200, verify: true},
+		{name: "still forbidden", status: 403, blocked: true},
+		{name: "signed in", status: 403, signed: true, blocked: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requests, registrations := 0, 0
+			c := &Client{configDir: t.TempDir(), signer: sign.New(ua)}
+			initial := "ttwid=old"
+			if tc.signed {
+				initial += "; sessionid=test"
+			}
+			c.login.Store(&login{cookie: initial})
+			c.http = &http.Client{Transport: funcRT(func(r *http.Request) (*http.Response, error) {
+				h := make(http.Header)
+				status, body := 200, ""
+				switch r.URL.Path {
+				case "/ttwid/union/register/":
+					registrations++
+					h.Set("Set-Cookie", "ttwid=new; Path=/")
+				case "/aweme/v1/web/aweme/detail/":
+					requests++
+					if requests == 1 || tc.blocked {
+						status = tc.status
+						if tc.verify {
+							h.Set("X-Vc-Bdturing-Parameters", "verify")
+						}
+					} else if r.Header.Get("Cookie") == "ttwid=new" {
+						body = videoDetailReply
+					}
+				default:
+					return nil, fmt.Errorf("unexpected path %s", r.URL.Path)
+				}
+				return &http.Response{StatusCode: status, Status: http.StatusText(status), Header: h, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})}
+			v, err := c.Video("42")
+			if tc.signed {
+				if registrations != 0 || requests != 1 || c.cookies().cookie != initial || err == nil {
+					t.Fatalf("account changed or retried: registrations=%d requests=%d err=%v", registrations, requests, err)
+				}
+				return
+			}
+			if registrations != 1 || requests != 2 || (err != nil) != tc.blocked || !tc.blocked && v.PlayURL != "https://cdn/aweme/v1/play/42" {
+				t.Fatalf("registrations=%d requests=%d video=%s err=%v", registrations, requests, v.ID, err)
+			}
+		})
+	}
+}
+
 func TestCheckLogin(t *testing.T) {
 	var gotQuery, gotCookie, gotUIFID string
 	var body string
@@ -1074,6 +1151,22 @@ func TestVideosCommentSearchPrompt(t *testing.T) {
 	}
 }
 
+func TestVideosPublicVisibility(t *testing.T) {
+	for status, want := range map[string]bool{
+		`{"private_status":0}`: true, `{"private_status":1}`: false,
+		`{"private_status":2}`: false, `{"private_status":0,"part_see":1}`: false, `{}`: false,
+	} {
+		var list awemeList
+		raw := fmt.Sprintf(`{"aweme_list":[{"aweme_id":"v","status":%s,"video":{"play_addr":{"url_list":["https://example.org/aweme/v1/play?id=v"]}}}]}`, status)
+		if err := json.Unmarshal([]byte(raw), &list); err != nil {
+			t.Fatal(err)
+		}
+		if vs := videos(list.List); len(vs) != 1 || vs[0].Public != want {
+			t.Errorf("visibility %s, want public=%v", status, want)
+		}
+	}
+}
+
 func TestVideosRecommendationStatus(t *testing.T) {
 	const play = `"video":{"play_addr":{"url_list":["https://example.org/aweme/v1/play?id=a"]}}`
 	for _, status := range []int{0, 1, 2} {
@@ -1160,6 +1253,37 @@ func TestSelf(t *testing.T) {
 	body = `{"status_code":0,"user":{}}`
 	if _, err := c.Self(); !errors.Is(err, ErrNeedLogin) {
 		t.Fatalf("no account: %v", err)
+	}
+}
+
+func TestCollectedMixes(t *testing.T) {
+	c, _ := fakeDouyin(func(r *http.Request) string {
+		q := r.URL.Query()
+		if r.Method != "GET" || r.URL.Path != "/aweme/v1/web/mix/listcollection/" || q.Get("count") != "20" {
+			t.Fatal("unexpected mix request")
+		}
+		switch q.Get("cursor") {
+		case "0":
+			return `{"cursor":76,"has_more":1,"mix_infos":[{}, {"mix_id":"42","mix_name":"短剧","cover_url":{"url_list":["cover"]},"author":{"nickname":"作者","sec_uid":"sec"},"statis":{"updated_to_episode":7,"total_episode":10}}]}`
+		case "76":
+			return `{"cursor":76,"has_more":true,"mix_infos":[{"mix_id":43,"total_episode":8}]}`
+		default:
+			t.Fatal("wrong cursor")
+			return ""
+		}
+	})
+	next := c.CollectedMixes()
+	first, err := next()
+	want := CollectedMix{Mix: Mix{ID: "42", Name: "短剧", Updated: 7}, Cover: "cover", Author: "作者", AuthorID: "sec", Total: 10}
+	if err != nil || len(first) != 1 || first[0] != want {
+		t.Fatalf("first: %+v %v", first, err)
+	}
+	second, err := next()
+	if err != nil || len(second) != 1 || second[0].ID != "43" || second[0].Total != 8 {
+		t.Fatalf("second: %+v %v", second, err)
+	}
+	if more, err := next(); err != nil || len(more) > 0 {
+		t.Fatalf("end: %+v %v", more, err)
 	}
 }
 
@@ -1488,4 +1612,178 @@ func TestNoticesReadMarksFirstPageOnlyAndDecodesID(t *testing.T) {
 	if len(*reqs) != 2 || (*reqs)[0].URL.Query().Get("is_mark_read") != "1" || (*reqs)[1].URL.Query().Get("is_mark_read") != "0" {
 		t.Fatalf("NoticesRead flags: p1=%q p2=%q", (*reqs)[0].URL.Query().Get("is_mark_read"), (*reqs)[1].URL.Query().Get("is_mark_read"))
 	}
+}
+
+func TestPostsNewer(t *testing.T) {
+	type mockPost struct {
+		id     string
+		sec    int64
+		pinned bool
+	}
+	baseSec := int64(1790000000)
+	// Build a realistic creator timeline: 2 pinned (old timestamps) +
+	// 50 chronological posts spanning a 90-day empty gap, a 25-post dense burst
+	// inside 1 day, and steady daily posts.
+	pinned := []mockPost{
+		{id: "pin1", sec: baseSec - 500*86400, pinned: true},
+		{id: "pin2", sec: baseSec - 400*86400, pinned: true},
+	}
+	var chrono []mockPost // newest-first
+	// Newest 10 steady daily posts
+	for i := 0; i < 10; i++ {
+		chrono = append(chrono, mockPost{id: fmt.Sprintf("n%02d", i), sec: baseSec - int64(i)*86400})
+	}
+	// Dense burst: 25 posts inside 1 day (30 minutes apart) after a 5-day gap
+	burstTop := baseSec - 15*86400
+	for i := 0; i < 25; i++ {
+		chrono = append(chrono, mockPost{id: fmt.Sprintf("b%02d", i), sec: burstTop - int64(i)*1800})
+	}
+	// 90-day empty gap, then 15 older posts 2 days apart
+	oldTop := burstTop - 90*86400
+	for i := 0; i < 15; i++ {
+		chrono = append(chrono, mockPost{id: fmt.Sprintf("o%02d", i), sec: oldTop - int64(i)*2*86400})
+	}
+
+	encodePost := func(p mockPost) string {
+		top := 0
+		if p.pinned {
+			top = 1
+		}
+		return fmt.Sprintf(`{"aweme_id":%q,"desc":%q,"create_time":%d,"is_top":%d,"video":{"play_addr":{"url_list":["https://x/aweme/v1/play/?id=%s"]}}}`,
+			p.id, p.id, p.sec, top, p.id)
+	}
+
+	servePosts := func(r *http.Request) string {
+		q := r.URL.Query()
+		var maxC, minC int64
+		fmt.Sscan(q.Get("max_cursor"), &maxC)
+		fmt.Sscan(q.Get("min_cursor"), &minC)
+		var out []mockPost
+		hasMore := 0
+		if maxC == 0 {
+			out = append(out, pinned...)
+			lim := min(18, len(chrono))
+			out = append(out, chrono[:lim]...)
+			if len(chrono) > 18 {
+				hasMore = 1
+			}
+		} else {
+			maxSec := maxC / 1000
+			minSec := minC / 1000
+			var matched []mockPost
+			for _, p := range chrono {
+				if p.sec < maxSec && (minC == 0 || p.sec > minSec) {
+					matched = append(matched, p)
+				}
+			}
+			if len(matched) > 18 {
+				out = matched[:18]
+				hasMore = 1
+			} else {
+				out = matched
+			}
+		}
+		var nextMax int64
+		if len(out) > 0 {
+			nextMax = out[len(out)-1].sec * 1000
+		}
+		var items []string
+		for _, p := range out {
+			items = append(items, encodePost(p))
+		}
+		return fmt.Sprintf(`{"status_code":0,"has_more":%d,"max_cursor":%d,"aweme_list":[%s]}`,
+			hasMore, nextMax, strings.Join(items, ","))
+	}
+
+	t.Run("reconstructs full timeline across gap, burst, and pinned posts", func(t *testing.T) {
+		c, _ := fakeDouyin(servePosts)
+		c.login.Store(&login{cookie: "sessionid=s"})
+		c.nowFunc = func() time.Time { return time.Unix(baseSec+3600, 0) }
+
+		// Anchor at o05 (index 40 in chrono)
+		anchor := chrono[40]
+		olderPage, err := c.PostsFrom("au", anchor.sec*1000+1000)()
+		if err != nil || len(olderPage) == 0 || olderPage[0].ID != anchor.id {
+			t.Fatalf("PostsFrom: err=%v len=%d", err, len(olderPage))
+		}
+		hintSpan := olderPage[0].Created.UnixMilli() - olderPage[len(olderPage)-1].Created.UnixMilli()
+		prev := c.PostsNewer("au", anchor.sec*1000, 0, hintSpan)
+
+		got := olderPage
+		steps := 0
+		for {
+			steps++
+			if steps > 20 {
+				t.Fatalf("too many upward pages (%d)", steps)
+			}
+			batch, more, err := prev()
+			if err != nil {
+				t.Fatalf("step %d: %v", steps, err)
+			}
+			got = append(batch, got...)
+			if !more {
+				break
+			}
+		}
+		// Ground truth from pinned + chrono[0..end]
+		var want []string
+		for _, p := range pinned {
+			want = append(want, p.id)
+		}
+		for _, p := range chrono {
+			want = append(want, p.id)
+		}
+		var gotIDs []string
+		for _, v := range got {
+			gotIDs = append(gotIDs, v.ID)
+		}
+		if !slices.Equal(gotIDs, want) {
+			t.Fatalf("reconstructed %d items, want %d:\n got=%v\nwant=%v", len(gotIDs), len(want), gotIDs, want)
+		}
+		// Subsequent call stays cleanly done.
+		if vs, more, err := prev(); err != nil || more || len(vs) != 0 {
+			t.Fatalf("after done: vs=%d more=%v err=%v", len(vs), more, err)
+		}
+	})
+
+	t.Run("stops at ceilMs without fetching max_cursor=0 and MyPostsNewer drops strategy", func(t *testing.T) {
+		c, reqs := fakeDouyin(servePosts)
+		c.login.Store(&login{cookie: "sessionid=s"})
+		c.nowFunc = func() time.Time { return time.Unix(baseSec+3600, 0) }
+
+		anchor := chrono[40]
+		ceil := chrono[17] // oldest item of page 1
+		prev := c.MyPostsNewer("me", anchor.sec*1000, ceil.sec*1000, 10*86400*1000)
+
+		var got []Video
+		for {
+			batch, more, err := prev()
+			if err != nil {
+				t.Fatal(err)
+			}
+			got = append(batch, got...)
+			if !more {
+				break
+			}
+		}
+		for _, r := range *reqs {
+			if r.URL.Query().Get("max_cursor") == "0" {
+				t.Fatalf("unexpected max_cursor=0 request with ceilMs set: %s", r.URL.RawQuery)
+			}
+			if r.URL.Query().Has("publish_video_strategy_type") {
+				t.Fatalf("MyPostsNewer sent publish_video_strategy_type: %s", r.URL.RawQuery)
+			}
+		}
+		// Should cover chrono[17..39] inclusive of ceil (chrono[17]) and exclusive of anchor (chrono[40]).
+		var want, gotIDs []string
+		for _, p := range chrono[17:40] {
+			want = append(want, p.id)
+		}
+		for _, v := range got {
+			gotIDs = append(gotIDs, v.ID)
+		}
+		if !slices.Equal(gotIDs, want) {
+			t.Fatalf("ceil range mismatch:\n got=%v\nwant=%v", gotIDs, want)
+		}
+	})
 }

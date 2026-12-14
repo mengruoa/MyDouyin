@@ -46,6 +46,7 @@ type Cookie struct {
 	Expires  int64  `json:"expires"`
 	Secure   bool   `json:"secure"`
 	HTTPOnly bool   `json:"httpOnly"`
+	LocalWeb bool   `json:"localWeb,omitempty"` // session issued in Android's WebView
 }
 
 // LoggedIn tells whether cookies hold a login.
@@ -168,23 +169,28 @@ var (
 	ErrVerifyPassport = errors.New("抖音要求先完成身份验证（短信或扫码）")
 )
 
-// PassportError is ErrVerifyPassport with the write it held, which Resend
-// sends again once the verification is up in a page the user sees.
+// PassportError is ErrVerifyPassport with the write it held and Douyin's raw
+// x-tt-verify-passport-decision header, which drives the passport verification
+// UI on a visible Douyin page before Resend sends the write again.
 type PassportError struct {
-	Scene string // the endpoint Douyin verifies for, as its decision names it
-	c     *Client
-	js    string
+	Scene    string // the endpoint Douyin verifies for, as its decision names it
+	Decision string // raw x-tt-verify-passport-decision JSON header
+	c        *Client
+	js       string
 }
 
 func (e *PassportError) Error() string        { return ErrVerifyPassport.Error() }
 func (e *PassportError) Is(target error) bool { return target == ErrVerifyPassport }
+
+// CanResend is false for IM. Its protobuf send must stay under user control.
+func (e *PassportError) CanResend() bool { return e.c != nil && e.js != "" }
 
 // Resend sends the held write once more from the page, as it is now, and
 // returns Douyin's answer when it took it. It does not wait for writeGate:
 // it runs while the verification panel holds the page, and Douyin's SDK
 // may keep the fetch pending until the user is through, as long as ctx.
 func (e *PassportError) Resend(ctx context.Context) ([]byte, error) {
-	if e.c.web == nil {
+	if !e.CanResend() || e.c.web == nil {
 		return nil, errNoWeb
 	}
 	b, err := e.c.web.Eval(ctx, e.js)
@@ -232,23 +238,31 @@ func (r writeReply) outcome() ([]byte, error) {
 	case r.Code != nil && *r.Code == 8:
 		return nil, ErrNeedLogin
 	}
+	if pe := passportDecision(r.Passport); pe != nil {
+		return nil, pe
+	}
+	return nil, errRetry
+}
+
+func passportDecision(raw string) *PassportError {
 	var d struct {
 		Flow  string `json:"account_flow"`
 		Event struct {
 			Scene string `json:"verify_scene"`
 		} `json:"event_params"`
 	}
-	if r.Passport != "" && json.Unmarshal([]byte(r.Passport), &d) == nil && d.Flow == "verify" {
-		return nil, &PassportError{Scene: d.Event.Scene}
+	if raw != "" && json.Unmarshal([]byte(raw), &d) == nil && d.Flow == "verify" {
+		return &PassportError{Scene: d.Event.Scene, Decision: raw}
 	}
-	return nil, errRetry
+	return nil
 }
 
 var errRetry = errors.New("retry")
 
 const (
-	form      = "application/x-www-form-urlencoded; charset=UTF-8"
-	writeHost = "https://www-hj.douyin.com"
+	form           = "application/x-www-form-urlencoded; charset=UTF-8"
+	writeHost      = "https://www-hj.douyin.com"
+	followEndpoint = "https://www.douyin.com/aweme/v1/web/commit/follow/user/"
 )
 
 // write sends a form to a write endpoint.
@@ -293,8 +307,20 @@ func (c *Client) sendResult(endpoint, query, body, typ string, tries int, intera
 	args, _ := json.Marshal([]string{u, typ, body})
 	// Douyin exposes x-tt-verify-passport-decision to the page across
 	// origins (#260's log read it so).
-	js := "const [u, type, body] = " + string(args) + `;
-const r = await fetch(u, { method: "POST", credentials: "include", headers: { "content-type": type }, body });
+	js := "const [u, type, body] = " + string(args) + ";\n"
+	if interactive {
+		// Android's onPageFinished doesn't wait for the signing scripts.
+		// Full pages, unlike the desktop signPage, may not expose getStatus.
+		js += `for (let i = 0; ; i++) {
+  const sdk = window.ucSecureConsumerSDK;
+  const status = sdk && typeof sdk.getStatus === "function" && sdk.getStatus();
+  if (document.readyState === "complete" && window.bdms && (!status || status.state === "ready")) break;
+  if (i === 20) throw new Error("抖音网页签名尚未就绪，请稍后重试");
+  await new Promise(resolve => setTimeout(resolve, 100));
+}
+`
+	}
+	js += `const r = await fetch(u, { method: "POST", credentials: "include", headers: { "content-type": type }, body });
 const t = await r.text();
 let code = null;
 try { code = JSON.parse(t).status_code; } catch {}
@@ -330,6 +356,9 @@ return { http: r.status, code, text: code === 0 ? t : t.slice(0, 300), passport:
 	}
 	if err != nil {
 		return nil, err
+	}
+	if endpoint == followEndpoint && r.HTTP == 403 && r.Text == "" {
+		return nil, errors.New("抖音拒绝了关注操作（HTTP 403），请在抖音网页确认登录和验证状态后重试")
 	}
 	return nil, fmt.Errorf("抖音没接受（HTTP %d）：%.200s", r.HTTP, r.Text)
 }
@@ -411,6 +440,8 @@ return await new Promise((resolve, reject) => {
 	switch {
 	case r.Verify:
 		return nil, ErrVerify // hidden page mounted or stalled on verification captcha
+	case r.HTTP == 403 && path == videoDetailPath:
+		return nil, &VideoForbiddenError{SignedIn: hasLoggedInOrTicketGuardCookie(c.cookies().cookie)}
 	case r.HTTP != 200:
 		return nil, fmt.Errorf("dy: %s HTTP %d", path, r.HTTP)
 	case r.Text == "":
@@ -502,7 +533,7 @@ func (c *Client) SetFollowed(uid, _ string, on bool) (int, error) {
 		return 0, errors.New("缺少作者 UID")
 	}
 	body := url.Values{"user_id": {uid}, "type": {strconv.Itoa(b2i(on))}}
-	b, err := c.sendResult("https://www.douyin.com/aweme/v1/web/commit/follow/user/", "", body.Encode(), form, 3, true, true)
+	b, err := c.sendResult(followEndpoint, "", body.Encode(), form, 3, true, true)
 	if err != nil {
 		return 0, err
 	}
@@ -590,6 +621,7 @@ func (c *Client) SendDanmaku(id, uid string, at time.Duration, text string) erro
 // user is in.
 type Sharee struct {
 	ID           string // the account's sec_uid, or the group's conversation short ID
+	UID          string // the account's numeric user_id, empty for groups
 	Name, Avatar string
 	Group        bool
 }
@@ -643,8 +675,12 @@ func (c *Client) ShareFriends() ([]Sharee, error) {
 		short := cmp.Or(e.ShortID, e.ConvID)
 		take(cmp.Or(e.SecUID, short), entry{SecUID: e.SecUID, ShortID: short})
 	}
+	followingUID := make(map[string]string, len(r.Followings))
 	var byStatus [3][]Sharee
 	for _, u := range r.Followings {
+		if u.SecUID != "" && u.UID != "" {
+			followingUID[u.SecUID] = string(u.UID)
+		}
 		if u.SecUID == "" || seen[u.SecUID] || u.Blocked || u.FollowStatus < 0 || u.FollowStatus > 2 {
 			continue
 		}
@@ -662,7 +698,11 @@ func (c *Client) ShareFriends() ([]Sharee, error) {
 	var out []Sharee
 	for _, e := range chatted {
 		if u, ok := users[e.SecUID]; ok && !u.Blocked {
-			out = append(out, u.sharee())
+			sh := u.sharee()
+			if sh.UID == "" {
+				sh.UID = followingUID[e.SecUID]
+			}
+			out = append(out, sh)
 		} else if g, ok := groups[e.ShortID]; ok && e.SecUID == "" {
 			out = append(out, g)
 		}
@@ -679,43 +719,57 @@ func (c *Client) PrepareShare(v Video) error {
 	if c.web == nil {
 		return errNoWeb
 	}
+	pageURL := v.PageURL()
+	if pageURL == "" {
+		return errors.New("直播间信息还没准备好")
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	return c.web.Load(ctx, v.PageURL(), false)
+	return c.web.Load(ctx, pageURL, false)
 }
 
-// ShareTo sends the video with the given ID to one of ShareFriends in a
-// direct message, as the web page's share panel does. With dry it goes as
-// far as the message leaving and stops it there, which tests the way
-// without sending anything. A 图文 post shares from its own page, /note/.
+// ShareTo sends the video or live room to one of ShareFriends in a direct
+// message, as the web page's share panel does. With dry it goes as far as
+// the message leaving and stops it there, which tests the way without
+// sending anything. A 图文 post shares from /note/, a live room from
+// live.douyin.com/{webRID}.
 func (c *Client) ShareTo(v Video, to Sharee, dry bool) error {
 	writeGate.lock(true)
 	defer writeGate.unlock()
 	if c.web == nil {
 		return errNoWeb
 	}
+	pageURL := v.PageURL()
+	if pageURL == "" {
+		return errors.New("直播间信息还没准备好")
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	if err := c.web.Load(ctx, v.PageURL(), true); err != nil {
+	if err := c.web.Load(ctx, pageURL, true); err != nil {
 		return err
 	}
 	defer c.web.Load(context.Background(), "", false) // hidden again, where it is
-	args, _ := json.Marshal([]any{to.Name, to.Avatar, dry})
-	b, err := c.web.Eval(ctx, "const [name, avatar, dry] = "+string(args)+";\n"+shareJS)
+	args, _ := json.Marshal([]any{to.Name, to.Avatar, dry, v.Live != nil})
+	b, err := c.web.Eval(ctx, "const [name, avatar, dry, live] = "+string(args)+";\n"+shareJS)
 	if err != nil {
 		return err
 	}
 	var r struct {
-		OK, Dry bool
+		Dry     bool
 		Reply   string
+		Receipt *imSendReply
 	}
 	if err := json.Unmarshal(b, &r); err != nil {
 		return err
 	}
 	switch {
-	case r.OK && dry && !r.Dry:
+	case r.Receipt != nil && dry:
 		return errors.New("演练没拦住发送")
-	case !r.OK:
+	case r.Receipt != nil:
+		if err := r.Receipt.outcome(); err != nil {
+			return err
+		}
+	case !dry || !r.Dry:
 		return fmt.Errorf("没分享出去：%.200s", r.Reply)
 	}
 	c.syncCookies()
@@ -725,24 +779,18 @@ func (c *Client) ShareTo(v Video, to Sharee, dry bool) error {
 // shareJS, in the video's page, opens its share panel as hovering the share
 // button does, finds the friend's row, scrolling the list on for rows it has
 // not drawn yet, clicks its 分享 and reads what the message's sending (imapi
-// /v1/message/send, protobuf) answered: status is field 3, its message
-// field 4. Names compare without spaces and with full-width bars as plain
+// /v1/message/send) answered for the same decoder as chat replies.
+// Names compare without spaces and with full-width bars as plain
 // ones: the page shows "斑斓Lab｜AIGC" for the API's "斑斓Lab | AIGC". A row
 // whose name the page keeps from before a rename ("李守洲（11.27广州线下" for
 // "李守洲（1.15杭州线下") is found by its avatar's file instead. The panel's
 // search is no way to a row: it finds no one, not even the first listed (#53).
 const shareJS = `
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
-const decode = (b) => {
-  let i = 0, st = -1, msg = "";
-  const varint = () => { let x = 0, s = 0, c; do { c = b[i++]; x += (c & 0x7f) * 2 ** s; s += 7; } while (c & 0x80); return x; };
-  while (i < b.length) {
-    const k = varint(), f = Math.floor(k / 8), t = k & 7;
-    if (t == 0) { const v = varint(); if (f == 3) st = v; }
-    else if (t == 2) { const n = varint(); if (f == 4) msg = new TextDecoder().decode(b.slice(i, i + n)); i += n; }
-    else if (t == 1) i += 8; else if (t == 5) i += 4; else break;
-  }
-  return { ok: st === 0, reply: st === 0 ? "OK" : "status " + st + " " + msg };
+const receipt = (http, buffer) => {
+  let binary = "";
+  for (const byte of new Uint8Array(buffer)) binary += String.fromCharCode(byte);
+  return {receipt: {http, body: btoa(binary)}};
 };
 const norm = (s) => s.replace(/\s+/g, "").replace(/｜/g, "|");
 const leaves = (root, text) => [...root.querySelectorAll("*")].filter(e => e.children.length === 0 && norm(e.textContent) === norm(text) && e.getBoundingClientRect().width > 0);
@@ -779,7 +827,7 @@ if (!window.__mdHooked) {
   window.fetch = function (input, init) {
     if (!isSend(typeof input === "string" ? input : input && input.url)) return of.apply(this, arguments);
     if (window.__mdDry) { window.__mdShare = { ok: true, dry: true, reply: "演练：发送已拦下" }; return Promise.reject(new TypeError("blocked")); }
-    return of.apply(this, arguments).then(r => { r.clone().arrayBuffer().then(b => { window.__mdShare = window.__mdDecode(new Uint8Array(b)); }); return r; });
+    return of.apply(this, arguments).then(r => { r.clone().arrayBuffer().then(b => { window.__mdShare = receipt(r.status, b); }); return r; });
   };
   const open = XMLHttpRequest.prototype.open, send = XMLHttpRequest.prototype.send;
   XMLHttpRequest.prototype.open = function (m, u) { this.__mdSend = isSend(u); return open.apply(this, arguments); };
@@ -788,19 +836,37 @@ if (!window.__mdHooked) {
     if (window.__mdDry) { window.__mdShare = { ok: true, dry: true, reply: "演练：发送已拦下" }; return; }
     this.addEventListener("loadend", () => {
       const r = this.response;
-      window.__mdShare = r instanceof ArrayBuffer ? window.__mdDecode(new Uint8Array(r)) : { ok: this.status === 200, reply: "HTTP " + this.status };
+      window.__mdShare = receipt(this.status, r instanceof ArrayBuffer ? r : new TextEncoder().encode(typeof r === "string" ? r : ""));
     });
     return send.apply(this, arguments);
   };
 }
-window.__mdDecode = decode;
 // Looked for at once and then every 100 ms: the page is often up already (#134).
-let icon = document.querySelector('[data-e2e="video-share-icon-container"]');
-for (let i = 0; i < 200 && !icon; i++) { await sleep(100); icon = document.querySelector('[data-e2e="video-share-icon-container"]'); }
-if (!icon) return { reply: "视频页没载入分享按钮" };
+// On live.douyin.com, the share popover opens by hovering the circular icon in
+// RoomInfoBar's .__leftContainer beside [data-e2e="rooom-info-bar-anchor"] (#497).
+const findShareIcon = () => {
+  if (!live) return document.querySelector('[data-e2e="video-share-icon-container"]');
+  const explicit = document.querySelector('[data-e2e="video-share-icon-container"], [data-e2e="live-room-share"], [data-e2e="room-share"]');
+  if (explicit) return explicit;
+  const anchor = document.querySelector('[data-e2e="rooom-info-bar-anchor"]');
+  const bar = document.querySelector(".__leftContainer") || (anchor && anchor.parentElement && anchor.parentElement.parentElement);
+  if (bar) {
+    const spans = [...bar.children].filter(e => e.tagName === "SPAN" && e.querySelector("svg"));
+    const last = spans[spans.length - 1];
+    if (last) return last.querySelector("svg") || last;
+  }
+  return document.querySelector('[data-e2e*="share"]');
+};
+let icon = findShareIcon();
+for (let i = 0; i < 200 && !icon; i++) { await sleep(100); icon = findShareIcon(); }
+if (!icon) return { reply: live ? "直播间页没载入分享按钮" : "视频页没载入分享按钮" };
 document.querySelectorAll("video").forEach(v => { v.muted = true; v.pause(); });
 const hover = (e) => { for (const t of ["pointerover", "pointerenter", "mouseover", "mouseenter", "mousemove"]) e.dispatchEvent(new MouseEvent(t, { bubbles: t !== "mouseenter" && t !== "pointerenter", cancelable: true, view: window })); };
-hover(icon);
+const trigger = (e) => {
+  hover(e);
+  if (live && e.parentElement && e.parentElement.tagName === "SPAN") hover(e.parentElement);
+};
+trigger(icon);
 // Douyin's panel comes 0.35–0.5 s after the hover, often only after a second
 // one; a row past the first screen after a scroll. Hovering again every
 // 200 ms, scrolling every 150 ms and looking every 50 ms found the 1st and
@@ -814,7 +880,11 @@ for (let i = 0; i < 400 && !(btn instanceof Element); i++) {
   seen = seen || btn !== "no panel";
   const now = performance.now() - t0;
   if (btn === "no panel" && now - hovered >= 200) { // open it, or again where it closed; clicked once at 2 s, as a press would
-    if (now >= 2000 && !clicked) { clicked = true; icon.click(); } else hover(icon);
+    if (now >= 2000 && !clicked) {
+      clicked = true;
+      if (typeof icon.click === "function") icon.click();
+      else icon.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, view: window }));
+    } else trigger(icon);
     hovered = now;
   }
   if (btn === "not listed" && now - scrolled >= 150) {

@@ -479,6 +479,7 @@ func (a *app) startLogin() {
 		}
 		a.post(func() {
 			a.acctBusy = false
+			defer dmLoginChanged(a)
 			if a.isTikTok() {
 				if a.dySnap == nil {
 					a.dySnap = &platformSnapshot{}
@@ -580,6 +581,34 @@ func (w *web) captchaState(ctx context.Context) captchaState {
 	return s
 }
 
+type passportVerifyState string
+
+const (
+	passportVerifyPassed      passportVerifyState = "passed"
+	passportVerifyFailed      passportVerifyState = "failed"
+	passportVerifyUnavailable passportVerifyState = "unavailable"
+)
+
+type passportVerifyResult struct {
+	State   passportVerifyState `json:"state"`
+	Message string              `json:"message"`
+}
+
+func (w *web) runPassportVerify(ctx context.Context, decision string) (passportVerifyResult, error) {
+	b, err := w.Eval(ctx, dy.PassportVerifyJS(decision))
+	if err != nil {
+		return passportVerifyResult{}, err
+	}
+	var res passportVerifyResult
+	if err := json.Unmarshal(b, &res); err != nil {
+		return passportVerifyResult{State: passportVerifyUnavailable, Message: err.Error()}, nil
+	}
+	if res.State == "" {
+		res.State = passportVerifyUnavailable
+	}
+	return res, nil
+}
+
 // sessionID is the session cookie of cs, or "".
 func sessionID(cs []dy.Cookie) string {
 	for _, c := range cs {
@@ -614,6 +643,9 @@ func (w *web) checkSignedIn(ctx context.Context) loginCheck {
 // under the app, to scan with the Douyin app. The login is in once Douyin,
 // asked from the page, says so; a cookie alone is not enough.
 func (a *app) openLogin() {
+	if !a.signedIn && !a.isTikTok() {
+		dmLoginChanged(a) // an expired login also ends its notification session
+	}
 	if a.loginOpen {
 		return
 	}
@@ -788,6 +820,7 @@ func (a *app) finishLogin(gen int, confirmed bool) {
 			return
 		}
 		a.signedIn = true
+		dmLoginChanged(a)
 		a.toast = "已登录"
 		a.loadAccount()
 		a.liveReloadPlatformCells("douyin")
@@ -926,6 +959,12 @@ func (a *app) verify(path string, retry func()) {
 // an active verification panel) so callers can pause automatic retries until
 // retry or onCancel runs (#421).
 func (a *app) verifyFor(key any, path string, retry, onCancel func()) bool {
+	return a.verifyPanel(key, retry, onCancel, func(ctx context.Context, gen int) bool {
+		return a.passVerification(ctx, gen, path)
+	})
+}
+
+func (a *app) verifyPanel(key any, retry, onCancel func(), verify func(context.Context, int) bool) bool {
 	if a.loginOpen {
 		if a.login.verify && a.login.stop != nil { // one verification open already: runs this too once passed
 			if key != nil && slices.ContainsFunc(a.login.retry, func(r verifyRetry) bool { return r.key == key }) {
@@ -956,7 +995,7 @@ func (a *app) verifyFor(key any, path string, retry, onCancel func()) bool {
 			case <-time.After(500 * time.Millisecond):
 			}
 		}
-		passed := a.passVerification(ctx, gen, path)
+		passed := verify(ctx, gen)
 		if passed && a.c != nil {
 			a.c.SyncCookies()
 			_ = a.c.RefreshGuard()

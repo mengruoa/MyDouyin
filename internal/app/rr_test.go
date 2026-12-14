@@ -1639,7 +1639,7 @@ func TestRRSearchSharedQueryAndClear(t *testing.T) {
 	var searchMu sync.Mutex
 	var searched []string
 	sugStarted := make(chan struct{})
-	sugRelease := make(chan struct{})
+	sugCanceled := make(chan struct{})
 	var sugOnce sync.Once
 
 	svc := &stubRRService{
@@ -1651,10 +1651,13 @@ func TestRRSearchSharedQueryAndClear(t *testing.T) {
 				Items: []rr.Drama{{ID: "58458", Title: keyword + " 第一季"}},
 			}, nil
 		},
-		suggestFn: func(_ context.Context, prefix string) ([]string, error) {
+		suggestFn: func(ctx context.Context, prefix string) ([]string, error) {
 			if prefix == "黑镜" {
-				sugOnce.Do(func() { close(sugStarted) })
-				<-sugRelease
+				sugOnce.Do(func() {
+					close(sugStarted)
+					<-ctx.Done()
+					close(sugCanceled)
+				})
 				return []string{"黑镜第一季"}, nil
 			}
 			return nil, nil
@@ -1720,8 +1723,11 @@ func TestRRSearchSharedQueryAndClear(t *testing.T) {
 	if a.query != "" {
 		t.Fatalf("a.query after clear = %q, want empty", a.query)
 	}
-	close(sugRelease)
-	drainPost(t, a)
+	select {
+	case <-sugCanceled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("clearing search did not cancel the pending request")
+	}
 	if err := tt.Click("搜索人人视频"); err != nil {
 		t.Fatalf("refocus Renren search after clear: %v", err)
 	}
@@ -1772,7 +1778,7 @@ func TestRRSearchRecentDropdownAndKeepFocus(t *testing.T) {
 	if !tt.Focused("搜索人人视频") {
 		t.Fatal("expected 搜索人人视频 to be focused")
 	}
-	for _, want := range []string{"最近搜索", "绝命毒师", "风骚律师", "人人视频热搜", "怪奇物语"} {
+	for _, want := range []string{"搜索历史", "绝命毒师", "风骚律师", "人人视频热搜", "怪奇物语"} {
 		if !tt.HasText(want) {
 			t.Fatalf("dropdown missing %q, texts=%q", want, tt.Texts())
 		}
@@ -1785,21 +1791,21 @@ func TestRRSearchRecentDropdownAndKeepFocus(t *testing.T) {
 	if !tt.Focused("搜索人人视频") {
 		t.Fatal("deleting one recent entry dropped focus from 搜索人人视频")
 	}
-	if tt.HasText("绝命毒师") || !tt.HasText("风骚律师") || !tt.HasText("最近搜索") {
+	if tt.HasText("绝命毒师") || !tt.HasText("风骚律师") || !tt.HasText("搜索历史") {
 		t.Fatalf("after deleting one recent entry, texts=%q", tt.Texts())
 	}
 	if got := a.hub.Searches(5); len(got) != 1 || got[0].Text != "风骚律师" {
 		t.Fatalf("hub searches after single delete = %+v", got)
 	}
 
-	if err := tt.Click("清空最近搜索"); err != nil {
-		t.Fatalf("click 清空最近搜索: %v, texts=%q", err, tt.Texts())
+	if err := tt.Click("清空搜索历史"); err != nil {
+		t.Fatalf("click 清空搜索历史: %v, texts=%q", err, tt.Texts())
 	}
 	tt.Frame()
 	if !tt.Focused("搜索人人视频") {
 		t.Fatal("clearing recent searches dropped focus from 搜索人人视频")
 	}
-	if len(a.hub.Searches(0)) != 0 || tt.HasText("最近搜索") || tt.HasText("风骚律师") {
+	if len(a.hub.Searches(0)) != 0 || tt.HasText("搜索历史") || tt.HasText("风骚律师") {
 		t.Fatalf("after clearing recent searches: hub=%+v texts=%q", a.hub.Searches(0), tt.Texts())
 	}
 	if !tt.HasText("人人视频热搜") || !tt.HasText("怪奇物语") {

@@ -8,6 +8,63 @@ import (
 	"testing"
 )
 
+func TestLoudnessNormDefaultsOnAndPersistsOptOut(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tv-settings.json")
+	if !openSettings(path).Get().LoudnessNorm {
+		t.Fatal("new installs should normalize loudness")
+	}
+	if err := os.WriteFile(path, []byte(`{"theme":"dark"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store := openSettings(path)
+	if !store.Get().LoudnessNorm {
+		t.Fatal("upgrades should normalize loudness")
+	}
+	if _, _, err := store.Patch([]byte(`{"loudnessNorm":false}`)); err != nil {
+		t.Fatal(err)
+	}
+	if openSettings(path).Get().LoudnessNorm {
+		t.Fatal("explicit opt-out lost on restart")
+	}
+}
+
+func TestDefaultSpeedMigrationAndValidation(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tv-settings.json")
+	if got := openSettings(path).Get().DefaultSpeed; got != 1 {
+		t.Fatalf("new install speed = %v", got)
+	}
+	for _, raw := range []string{`{}`, `{"defaultSpeed":0}`, `{"defaultSpeed":1.75}`} {
+		if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := openSettings(path).Get().DefaultSpeed; got != 1 {
+			t.Errorf("loaded %s with speed %v, want 1", raw, got)
+		}
+	}
+	store := openSettings(path)
+	for _, speed := range []float64{0.5, 0.75, 1, 1.25, 1.5, 2} {
+		patch, err := json.Marshal(map[string]float64{"defaultSpeed": speed})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := store.Patch(patch); err != nil {
+			t.Fatal(err)
+		}
+		if got := openSettings(path).Get().DefaultSpeed; got != speed {
+			t.Errorf("saved speed = %v, want %v", got, speed)
+		}
+	}
+	if _, _, err := store.Patch([]byte(`{"defaultSpeed":1.75}`)); err == nil || asError(err).Code != "bad_request" {
+		t.Errorf("unsupported speed error = %v", err)
+	}
+	if got := openSettings(path).Get().DefaultSpeed; got != 2 {
+		t.Errorf("invalid patch changed saved speed to %v", got)
+	}
+	if _, _, err := store.Patch([]byte(`{"defaultSpeed":0}`)); err != nil || openSettings(path).Get().DefaultSpeed != 1 {
+		t.Errorf("zero should reset speed to 1, err = %v", err)
+	}
+}
+
 func TestOpenSettingsLegacyAndFreshPopulateKnownModesWithoutHiding(t *testing.T) {
 	// Fresh install (no file on disk).
 	fresh := openSettings(filepath.Join(t.TempDir(), "tv-settings.json")).Get()
@@ -16,6 +73,9 @@ func TestOpenSettingsLegacyAndFreshPopulateKnownModesWithoutHiding(t *testing.T)
 	}
 	if fresh.NewModesDisabled {
 		t.Fatal("fresh NewModesDisabled = true, want false")
+	}
+	if fresh.TVBoxUseProxy {
+		t.Fatal("fresh TVBoxUseProxy = true, want false")
 	}
 	if !slices.Equal(fresh.KnownModes, AllModes) {
 		t.Fatalf("fresh KnownModes = %v, want %v", fresh.KnownModes, AllModes)
@@ -29,6 +89,9 @@ func TestOpenSettingsLegacyAndFreshPopulateKnownModesWithoutHiding(t *testing.T)
 	legacy := openSettings(legacyPath).Get()
 	if legacy.DefaultMode != ModeBili || legacy.TikTokRegion != "JP" {
 		t.Fatalf("legacy fields lost: %+v", legacy)
+	}
+	if legacy.TVBoxUseProxy {
+		t.Fatal("legacy TVBoxUseProxy = true, want false")
 	}
 	if len(legacy.HiddenModes) != 0 {
 		t.Fatalf("legacy upgrade hid modes unexpectedly: %v", legacy.HiddenModes)
@@ -186,5 +249,82 @@ func TestSettingsPatchHiddenModesValidationAndDefaultFallback(t *testing.T) {
 	call(t, c, "GET", "/api/v1/settings", nil, &fetched)
 	if len(fetched.HiddenModes) != 0 {
 		t.Fatalf("GET after clearing hiddenModes: %v", fetched.HiddenModes)
+	}
+}
+
+func TestShortVideoScaleDefaultsPersistenceAndValidation(t *testing.T) {
+	// Fresh install defaults to fit_center.
+	freshPath := filepath.Join(t.TempDir(), "tv-settings.json")
+	if got := openSettings(freshPath).Get().ShortVideoScale; got != VideoScaleFitCenter {
+		t.Fatalf("fresh ShortVideoScale = %q, want %q", got, VideoScaleFitCenter)
+	}
+
+	// Legacy file without shortVideoScale normalizes to fit_center.
+	legacyPath := filepath.Join(t.TempDir(), "legacy-settings.json")
+	if err := os.WriteFile(legacyPath, []byte(`{"theme":"dark","defaultMode":"hongguo"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := openSettings(legacyPath).Get().ShortVideoScale; got != VideoScaleFitCenter {
+		t.Fatalf("legacy ShortVideoScale = %q, want %q", got, VideoScaleFitCenter)
+	}
+
+	// Corrupted/unknown persisted value normalizes to fit_center on open.
+	corruptPath := filepath.Join(t.TempDir(), "corrupt-settings.json")
+	if err := os.WriteFile(corruptPath, []byte(`{"shortVideoScale":"bogus_scale"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := openSettings(corruptPath).Get().ShortVideoScale; got != VideoScaleFitCenter {
+		t.Fatalf("unknown persisted ShortVideoScale = %q, want %q", got, VideoScaleFitCenter)
+	}
+
+	// Valid patch persists across openSettings for all 4 modes.
+	storePath := filepath.Join(t.TempDir(), "persisted-settings.json")
+	st := openSettings(storePath)
+	allModes := []string{
+		VideoScaleFitCenter,
+		VideoScaleFitTop,
+		VideoScaleCropZoom,
+		VideoScaleStretchFill,
+	}
+	for _, mode := range allModes {
+		patch, err := json.Marshal(map[string]any{"shortVideoScale": mode})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, cur, err := st.Patch(patch)
+		if err != nil {
+			t.Fatalf("Patch(%q) failed: %v", mode, err)
+		}
+		if cur.ShortVideoScale != mode {
+			t.Fatalf("Patch(%q) returned %q", mode, cur.ShortVideoScale)
+		}
+		reloaded := openSettings(storePath).Get()
+		if reloaded.ShortVideoScale != mode {
+			t.Fatalf("reloaded ShortVideoScale = %q, want %q", reloaded.ShortVideoScale, mode)
+		}
+	}
+
+	// Empty string normalizes to fit_center over HTTP PUT /api/v1/settings.
+	c := startCore(t, Config{})
+	var s Settings
+	if status := call(t, c, "PUT", "/api/v1/settings", map[string]any{"shortVideoScale": VideoScaleFitTop}, &s); status != 200 || s.ShortVideoScale != VideoScaleFitTop {
+		t.Fatalf("PUT fit_top: status=%d got=%q", status, s.ShortVideoScale)
+	}
+	if status := call(t, c, "PUT", "/api/v1/settings", map[string]any{"shortVideoScale": ""}, &s); status != 200 || s.ShortVideoScale != VideoScaleFitCenter {
+		t.Fatalf("PUT empty shortVideoScale: status=%d got=%q, want %q", status, s.ShortVideoScale, VideoScaleFitCenter)
+	}
+
+	// Set to stretch_fill, then verify unknown value is rejected with 400 without mutating saved state.
+	if status := call(t, c, "PUT", "/api/v1/settings", map[string]any{"shortVideoScale": VideoScaleStretchFill}, &s); status != 200 || s.ShortVideoScale != VideoScaleStretchFill {
+		t.Fatalf("PUT stretch_fill: status=%d got=%q", status, s.ShortVideoScale)
+	}
+	var env struct{ Error Error }
+	if status := call(t, c, "PUT", "/api/v1/settings", map[string]any{"shortVideoScale": "invalid_zoom"}, &env); status != 400 || env.Error.Code != "bad_request" {
+		t.Fatalf("PUT unknown shortVideoScale: status=%d err=%+v", status, env.Error)
+	}
+	var after Settings
+	call(t, c, "GET", "/api/v1/settings", nil, &after)
+	if after.ShortVideoScale != VideoScaleStretchFill {
+		t.Fatalf("ShortVideoScale mutated after rejected patch: got %q, want %q", after.ShortVideoScale, VideoScaleStretchFill)
 	}
 }

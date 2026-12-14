@@ -597,6 +597,7 @@ type tray struct {
 	dark     bool
 	image    []byte
 	template bool
+	hidden   bool
 	// title, tip and spec are the title, tooltip and menu the app set
 	// last, and pending tells that some waited for the watcher
 	// (trayhost.go).
@@ -693,6 +694,19 @@ func (t *tray) SetImage(data []byte, template bool) error {
 // Dark reports whether the desktop prefers dark. AppIndicator tells
 // nothing of the panel itself, whose theme can differ from the desktop's.
 func (t *tray) Dark() bool { return desktopDark() }
+
+// SetVisible shows or hides the icon through the indicator's status.
+func (t *tray) SetVisible(visible bool) {
+	if t.ind == 0 || visible == !t.hidden {
+		return
+	}
+	t.hidden = !visible
+	if visible {
+		appIndicatorSetStatus(t.ind, 1) // ACTIVE
+	} else {
+		appIndicatorSetStatus(t.ind, 0) // PASSIVE
+	}
+}
 
 // desktopDark reads the desktop's color scheme from the settings portal:
 // the system's, not the app's own (Theme.SetSource), which the panel does

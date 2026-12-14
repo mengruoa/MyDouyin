@@ -1618,6 +1618,14 @@ func (t *tray) Dark() bool {
 	return dark
 }
 
+// SetVisible shows or hides the status item.
+func (t *tray) SetVisible(visible bool) {
+	if t.item == 0 {
+		return
+	}
+	withPool(func() { send(t.item, "setVisible:", boolArg(visible)) })
+}
+
 // SetID gives the status item an autosave name: macOS keeps under it where
 // the user dragged the item with ⌘, and puts it there as it is made again.
 func (t *tray) SetID(name string) {

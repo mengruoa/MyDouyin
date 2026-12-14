@@ -22,6 +22,7 @@ import (
 	"github.com/beilunyang/openhongguo/sdk"
 	"github.com/egoist/mygo/ui"
 
+	"douyin/internal/bili"
 	"douyin/internal/hg"
 	"douyin/internal/media"
 	"douyin/internal/tvbox"
@@ -195,14 +196,13 @@ func newHGPlayerTestEnv(t *testing.T, svc *playerStubHGService, dur time.Duratio
 	var opened []openedStreamRecord
 
 	a := withRoots(&app{
-		pages:        []*page{stub("推荐", 1)},
-		posted:       make(chan func(), 128),
-		settingsFile: filepath.Join(dir, "settings.json"),
-		hgDirect:     true,
-		volume:       0.8,
-		newHGService: func(hg.Config) (hg.Service, error) {
-			return svc, nil
-		},
+		pages:          []*page{stub("推荐", 1)},
+		posted:         make(chan func(), 128),
+		settingsFile:   filepath.Join(dir, "settings.json"),
+		hgDirect:       true,
+		volume:         0.8,
+		newBiliService: func(bili.Config) bili.Service { return &stubBiliService{} },
+		newHGService:   func(hg.Config) (hg.Service, error) { return svc, nil },
 		openHGStream: func(_ context.Context, rawURL string, opts media.StreamOptions, _ bool) (players, error) {
 			fp := &fakeHGVideoPlayer{url: rawURL, opts: opts, dur: dur}
 			mu.Lock()
@@ -215,6 +215,7 @@ func newHGPlayerTestEnv(t *testing.T, svc *playerStubHGService, dur time.Duratio
 		if a.hg != nil && a.hg.hist != nil {
 			_ = a.hg.hist.Flush()
 		}
+		flushTestSettings(t, a)
 	})
 	return a, newTester(a), &opened, &mu
 }
@@ -1563,6 +1564,119 @@ func TestHGPlayerListEpisodesErrorDoesNotLoopLoading(t *testing.T) {
 	}
 }
 
+func TestHGPlayerSeasonPreview(t *testing.T) {
+	var calls atomic.Int32
+	cancelled := make(chan struct{})
+	svc := &playerStubHGService{resolveFn: func(_ context.Context, id string) (hg.Playback, error) {
+		return hg.Playback{EpisodeID: id, Duration: time.Minute, Streams: []hg.Stream{{Definition: "720p", Codec: "h264", URL: "https://cdn.example/" + id + ".mp4"}}}, nil
+	}}
+	svc.seasonsFn = func(context.Context, string) ([]hg.Season, error) {
+		return []hg.Season{{SeriesID: "a", Label: "第1季", Current: true}, {SeriesID: "b", Label: "第2季", Title: "第二季"}}, nil
+	}
+	svc.episodesFn = func(ctx context.Context, id string) ([]hg.Episode, error) {
+		if calls.Add(1) == 1 {
+			<-ctx.Done()
+			close(cancelled)
+			return nil, ctx.Err()
+		}
+		return []hg.Episode{{ID: id + "1", Index: 1}, {ID: id + "2", Index: 2}, {ID: id + "3", Index: 3}}, nil
+	}
+	a, tt, _, _ := newHGPlayerTestEnv(t, svc, time.Minute)
+	a.switchMode(modeHongguo)
+	tt.Frame()
+	if err := a.hg.hist.RecordProgress(hg.Series{ID: "b"}, hg.Episode{ID: "b2", Index: 2}, time.Second); err != nil {
+		t.Fatal(err)
+	}
+	a.hgOpenPlayer(hg.Series{ID: "a", Title: "第一季"}, []hg.Episode{{ID: "a1", Index: 1}}, 0)
+	hp := a.hg.player
+	hp.showEpisodes()
+	waitUntil(t, a, tt, "first season", func() bool { return hp.pl.vp != nil && len(hp.seasons) == 2 })
+	vp := hp.pl.vp
+	click := func(label string) {
+		t.Helper()
+		if err := tt.Click(label); err != nil {
+			t.Fatalf("%v: %q", err, tt.Texts())
+		}
+		tt.Frame()
+	}
+	click("第2季")
+	if !tt.HasText("正在加载剧集列表…") || hp.pl.vp != vp {
+		t.Fatal(tt.Texts())
+	}
+	click("收起选集")
+	select {
+	case <-cancelled:
+	case <-time.After(time.Second):
+		t.Fatal("preview request still running")
+	}
+	hp.showEpisodes()
+	tt.Frame()
+	if hp.preview != nil || !tt.HasText("第1集") || tt.HasText("第2集") {
+		t.Fatal(tt.Texts())
+	}
+	click("第2季")
+	waitUntil(t, a, tt, "preview grid", func() bool { return tt.HasText("第3集") })
+	if hp.pl.vp != vp || !vp.Playing() || hp.series.ID != "a" || a.hg.top().seriesID != "a" || !hp.seasons[0].Current || svc.totalResolves() != 1 {
+		t.Fatal("season preview changed playback")
+	}
+	mark, ok := tt.Find("看过")
+	cell, _ := tt.Find("第2集")
+	if !ok || mark.X < cell.X || mark.X >= cell.X+cell.W || mark.Y < cell.Y || mark.Y >= cell.Y+cell.H {
+		t.Fatalf("watched marker %+v outside %+v", mark, cell)
+	}
+	click("第3集")
+	waitUntil(t, a, tt, "selected episode", func() bool { return hp.series.ID == "b" && hp.pl.vp != nil && !hp.loading })
+	if hp.epIdx != 2 || hp.preview != nil || svc.resolveCount("b3") != 1 || svc.totalResolves() != 2 || calls.Load() != 2 || a.hg.top().epIdx != 2 || !hp.seasons[1].Current {
+		t.Fatalf("selected %s/%d, resolves=%d lists=%d", hp.series.ID, hp.epIdx, svc.totalResolves(), calls.Load())
+	}
+	shot(t, tt, "hg-watched.png")
+}
+
+func TestHGPlayerWrappedEpisodeDrawer(t *testing.T) {
+	a, _, _, _ := newHGPlayerTestEnv(t, &playerStubHGService{}, time.Minute)
+	a.switchMode(modeHongguo)
+	hp := &hgPlayer{series: hg.Series{ID: "s1", Title: "千集短剧"}, episodes: make([]hg.Episode, 1000), drawerOpen: true}
+	a.hg.player = hp
+	for i := range 16 {
+		hp.seasons = append(hp.seasons, hg.Season{SeriesID: fmt.Sprintf("s%d", i+1), Label: fmt.Sprintf("第%d季", i+1)})
+	}
+	for i := range hp.episodes {
+		hp.episodes[i] = hg.Episode{ID: fmt.Sprintf("ep%d", i+1), Index: i + 1}
+	}
+	const height = 460
+	tt := ui.NewTester(func(c *ui.Context) {
+		ui.Row(c).Fill().AlignItems(ui.Stretch).Children(func() { a.hgEpisodeDrawer(c, a.hg, hp) })
+	}, hgDrawerWidth, height)
+	tt.Frame()
+	find := func(label string) ui.Rect {
+		t.Helper()
+		r, ok := tt.Find(label)
+		if !ok || r.X < 0 || r.X+r.W > hgDrawerWidth {
+			t.Fatalf("%s %+v %q", label, r, tt.Texts())
+		}
+		return r
+	}
+	if find("第16季").Y <= find("第1季").Y || find("991-1000").Y <= find("1-30").Y {
+		t.Fatal("season or range row did not wrap")
+	}
+	shot(t, tt, "hg-wrapped.png")
+	tt.Wheel(160, 340, 0, 900)
+	tt.Advance(time.Second)
+	last := find("991-1000")
+	if last.Y+last.H > find("第1集").Y || last.Y < find("选集").Y {
+		t.Fatalf("ranges overlap: %+v", last)
+	}
+	if err := tt.Click("991-1000"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(time.Second)
+	r := find("第1000集")
+	if hp.epGroup != 33 || r.Y+r.H > height || r.Y < find("991-1000").Y+last.H {
+		t.Fatalf("last episode not reachable: %+v", r)
+	}
+	shot(t, tt, "hg-wrapped-last.png")
+}
+
 func TestHGPlayerUpcomingSeasonKeepsPlaybackAndEmptySeriesShowsNotice(t *testing.T) {
 	t.Parallel()
 	var epCalls atomic.Int32
@@ -2298,6 +2412,24 @@ func TestHGPlayerPip(t *testing.T) {
 	}
 	pip.Move(160, 90) // its bar shows under the pointer
 	pip.Frame()
+	pip.ClickAt(160, 90)
+	pip.Frame()
+	if !a.hg.player.paused {
+		t.Fatal("clicking the picture did not pause the episode")
+	}
+	pip.Advance(time.Second) // two separate single clicks
+	pip.ClickAt(160, 90)
+	pip.Frame()
+	if a.hg.player.paused {
+		t.Fatal("clicking the picture again did not resume")
+	}
+	pip.Press(160, 90)
+	pip.Move(195, 100)
+	pip.Release(160, 90)
+	pip.Frame()
+	if a.hg.player.paused {
+		t.Fatal("dragging the window paused the episode")
+	}
 	if err := pip.Click("暂停"); err != nil {
 		t.Fatal(err)
 	}
@@ -2385,6 +2517,22 @@ func TestHGPipControlsAndDanmaku(t *testing.T) {
 	}
 	if a.hg.player.epIdx != 1 || !a.pipOn {
 		t.Fatalf("下一集: episode %d, 小窗 %v", a.hg.player.epIdx, a.pipOn)
+	}
+	// Only the main window drains the resolved episode. Inspect the gap first.
+	pip.Frame()
+	if a.hg.player.pl.vp != nil || pip.HasText("在主窗口里") || !pip.HasText("闪婚总裁 · 第2集") {
+		t.Fatalf("waiting for episode 2: %q", pip.Texts())
+	}
+	if _, ok := pip.Find("进度"); !ok {
+		t.Fatal("progress disappeared between episodes")
+	}
+	click(t, pip, "倍速：1.0x")
+	if err := pip.Click("1.25x"); err != nil || a.speedOf(modeHongguo) != 1.25 {
+		t.Fatalf("红果 speed %g, click: %v", a.speedOf(modeHongguo), err)
+	}
+	pip.Wheel(240, 100, 0, -40)
+	if a.hg.player.epIdx != 0 {
+		t.Fatal("wheel could not return to episode 1 while loading")
 	}
 }
 
@@ -2590,6 +2738,53 @@ func TestHGNextDramaKeyInFeed(t *testing.T) {
 	}
 }
 
+func TestHGWheelVolumeAndDrawer(t *testing.T) {
+	svc := &playerStubHGService{resolveFn: func(_ context.Context, id string) (hg.Playback, error) {
+		return hg.Playback{EpisodeID: id, Duration: time.Minute, ExpiresAt: time.Now().Add(time.Hour),
+			Streams: []hg.Stream{{Definition: "720p", Codec: "h264", URL: "https://cdn.example/" + id + ".mp4"}}}, nil
+	}}
+	a, tt, _, _ := newHGPlayerTestEnv(t, svc, time.Minute)
+	a.switchMode(modeHongguo)
+	a.hgWheelVolume = true
+	tt.SetSize(1600, 390)
+	eps := make([]hg.Episode, 30)
+	for i := range eps {
+		eps[i] = hg.Episode{ID: fmt.Sprint(i + 1), Index: i + 1}
+	}
+	a.hgOpenPlayer(hg.Series{ID: "wheel", Title: "滚轮短剧"}, eps, 0)
+	hp := a.hg.player
+	hp.showEpisodes()
+	tt.Frame()
+	waitUntil(t, a, tt, "first episode", func() bool { return hp.pl.vp != nil && !hp.loading })
+	a.setVolume(0.5, false)
+	tt.Move(300, 200)
+	tt.Advance(250 * time.Millisecond)
+	tt.Wheel(300, 200, 0, -40)
+	if hp.epIdx != 0 || a.volume != 0.6 || !tt.HasText("60%") {
+		t.Fatalf("volume mode: episode %d, volume %v, want first episode and 60%%", hp.epIdx, a.volume)
+	}
+	for _, label := range []string{"弹幕内容", "第7集"} {
+		r, ok := tt.Find(label)
+		if !ok {
+			t.Fatalf("missing %s", label)
+		}
+		tt.Wheel(r.X+r.W/2, r.Y+r.H/2, 0, 40)
+		tt.Advance(300 * time.Millisecond)
+		if hp.epIdx != 0 || a.volume != 0.6 {
+			t.Fatalf("wheel over %s reached picture: episode %d, volume %v", label, hp.epIdx, a.volume)
+		}
+		if after, ok := tt.Find(label); label == "第7集" && ok && after.Y >= r.Y {
+			t.Fatal("episode list did not scroll")
+		}
+	}
+	tt.HoldModifiers(ui.Alt)
+	tt.Wheel(300, 200, 0, 40)
+	tt.HoldModifiers(0)
+	if hp.epIdx != 1 || a.volume != 0.6 {
+		t.Fatalf("Alt+wheel in volume mode: episode %d, volume %v", hp.epIdx, a.volume)
+	}
+}
+
 func TestHGPictureWheelAndDoubleClick(t *testing.T) {
 	t.Parallel()
 	drama := hg.Series{ID: "ser-w", Title: "滚轮短剧"}
@@ -2630,6 +2825,13 @@ func TestHGPictureWheelAndDoubleClick(t *testing.T) {
 	a.setVolume(0.5, false)
 	const x, y = 300, 300
 
+	tt.HoldModifiers(ui.Alt)
+	tt.Wheel(x, y, 0, 40)
+	tt.HoldModifiers(0)
+	if hp.epIdx != 0 || a.volume != 0.4 || !tt.HasText("40%") {
+		t.Fatalf("Alt+wheel: episode %d, volume %v, want first episode and 40%%", hp.epIdx, a.volume)
+	}
+	a.setVolume(0.5, false)
 	tt.Wheel(x, y, 0, 40)
 	tt.Frame()
 	if hp.epIdx != 1 || a.volume != 0.5 {
@@ -2915,4 +3117,101 @@ func TestHGPlayerByteVC2OnlyShowsHonestBannerAndExternalHandoff(t *testing.T) {
 	if !tt.HasText("ByteVC2") || tt.HasText("HEVC") {
 		t.Fatalf("async bytevc2 error banner wrong: texts=%q", tt.Texts())
 	}
+}
+
+// #502: auto-advancing at EOF and clicking toolbar prev/next switch episodes
+// within the same series seamlessly without vertical slide animation or cover
+// flash, keeping the outgoing player held paused until the next episode opens.
+func TestHGPlayerAutoNextAndNavButtonsAreSeamlessWithoutSlide(t *testing.T) {
+	t.Parallel()
+	gateEp2 := make(chan struct{})
+	svc := &playerStubHGService{
+		resolveFn: func(_ context.Context, epID string) (hg.Playback, error) {
+			if epID == "ep-2" {
+				<-gateEp2
+			}
+			return hg.Playback{
+				EpisodeID: epID,
+				Duration:  60 * time.Second,
+				ExpiresAt: time.Now().Add(10 * time.Minute),
+				Streams:   []hg.Stream{{Definition: "720p", Codec: "h264", URL: "https://cdn.example/" + epID + ".mp4", Height: 720}},
+			}, nil
+		},
+	}
+
+	a, tt, opened, mu := newHGPlayerTestEnv(t, svc, 60*time.Second)
+	a.switchMode(modeHongguo)
+	tt.Frame()
+	a.hg.img.m["red"] = solidCover(red)
+	a.hg.img.m["blue"] = solidCover(blue)
+
+	series := hg.Series{ID: "ser-seamless", Title: "无缝连播剧", EpisodeCount: 2}
+	eps := []hg.Episode{
+		{ID: "ep-1", Index: 1, Duration: 60 * time.Second, CoverURL: "red"},
+		{ID: "ep-2", Index: 2, Duration: 60 * time.Second, CoverURL: "blue"},
+	}
+	a.hgOpenPlayer(series, eps, 0)
+	tt.Frame()
+	waitUntil(t, a, tt, "ep-1 ready", func() bool {
+		return a.hg.player != nil && a.hg.player.pl.vp != nil && !a.hg.player.loading
+	})
+
+	mu.Lock()
+	vp1 := (*opened)[0].player
+	mu.Unlock()
+
+	// Trigger EOF auto-next while ep-2 is still loading.
+	vp1.setErr(io.EOF)
+	tt.Frame()
+	waitUntil(t, a, tt, "ep-2 started loading", func() bool {
+		return a.hg.player.epIdx == 1 && a.hg.player.loading
+	})
+
+	if a.slide != nil {
+		t.Fatalf("EOF auto-next triggered vertical slide animation: %+v", a.slide)
+	}
+	if a.hg.player.holdPl.vp != vp1 {
+		t.Fatalf("expected outgoing vp1 held during seamless load, got holdPl.vp=%v", a.hg.player.holdPl.vp)
+	}
+	vp1.mu.Lock()
+	vp1ClosedWhileLoading, vp1PlayingWhileLoading := vp1.closed, vp1.playing
+	vp1.mu.Unlock()
+	if vp1ClosedWhileLoading || vp1PlayingWhileLoading {
+		t.Fatalf("outgoing player during load: closed=%v playing=%v; want paused and held", vp1ClosedWhileLoading, vp1PlayingWhileLoading)
+	}
+	// Render mid-transition frame: neither red nor blue cover should flash over the held video.
+	tt.Frame()
+	if px := tt.Image().RGBAAt(300, 300); isRed(px) || isBlue(px) {
+		t.Fatalf("seamless auto-next flashed cover pixel %v while ep-2 loaded", px)
+	}
+
+	// Let ep-2 finish opening -> outgoing vp1 must now be closed and cleared.
+	close(gateEp2)
+	waitUntil(t, a, tt, "ep-2 playing", func() bool {
+		return a.hg.player.epIdx == 1 && a.hg.player.pl.vp != nil && !a.hg.player.loading
+	})
+	if a.slide != nil {
+		t.Fatalf("slide appeared after ep-2 opened: %+v", a.slide)
+	}
+	if a.hg.player.holdPl.vp != nil {
+		t.Fatalf("holdPl was not released after ep-2 opened")
+	}
+	vp1.mu.Lock()
+	vp1ClosedAfter := vp1.closed
+	vp1.mu.Unlock()
+	if !vp1ClosedAfter {
+		t.Fatal("outgoing vp1 was not closed after ep-2 opened")
+	}
+
+	// Clicking 上一集 button also switches seamlessly without triggering a vertical slide.
+	if err := tt.Click("上一集"); err != nil {
+		t.Fatalf("click 上一集: %v", err)
+	}
+	tt.Frame()
+	if a.slide != nil {
+		t.Fatalf("clicking 上一集 triggered vertical slide animation: %+v", a.slide)
+	}
+	waitUntil(t, a, tt, "back to ep-1", func() bool {
+		return a.hg.player.epIdx == 0 && a.hg.player.pl.vp != nil && !a.hg.player.loading
+	})
 }

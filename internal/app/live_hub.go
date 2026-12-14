@@ -242,19 +242,24 @@ type liveApp struct {
 	huyaLoggedIn   bool
 	douyuLoggedIn  bool
 
+	windows   []*liveWindow
+	nextWinID uint64
+
 	// Multi-pane stage state
-	layout        liveGridLayout
-	colPct        float32 // 20..80 (percent for SplitPercent; 50 = 0.5 ratio)
-	rowPct        float32 // 20..80 (percent for SplitVerticalPercent; 50 = 0.5 ratio)
-	focusedSlot   int     // 0..3
-	maximizedSlot int     // -1 = none, 0..3 = temporarily maximized cell
-	soloSlot      int     // -1 = off, 0..3 = solo audio slot
-	globalMuted   bool
-	autoHighest   bool
-	danmakuOn     bool
-	chatOpen      bool
-	pipSlot       int // the cell 小窗 plays, -1 for none
-	cells         [4]liveCell
+	layout                 liveGridLayout
+	colPct                 float32 // 20..80 (percent for SplitPercent; 50 = 0.5 ratio)
+	rowPct                 float32 // 20..80 (percent for SplitVerticalPercent; 50 = 0.5 ratio)
+	focusedSlot            int     // 0..3
+	maximizedSlot          int     // -1 = none, 0..3 = temporarily maximized cell
+	fullscreenRestoresGrid bool    // entering fullscreen from multi-cell grid temporarily set maximizedSlot
+	soloSlot               int     // -1 = off, 0..3 = solo audio slot
+	globalMuted            bool
+	autoHighest            bool
+	danmakuOn              bool
+	dmSettingsOpen         bool
+	chatOpen               bool
+	pipSlot                int          // the cell 小窗 plays, -1 for none
+	cells                  [4]*liveCell // Moving a room keeps its player and in-flight callbacks together.
 
 	// A delete asked once: its button's key and when (liveConfirmBtn).
 	confirmKey string
@@ -336,13 +341,7 @@ func newLiveApp() *liveApp {
 		statuses:      map[string]livepkg.RoomStatus{},
 	}
 	for i := range l.cells {
-		l.cells[i] = liveCell{
-			idx:       i,
-			volume:    1.0,
-			muted:     i > 0, // slot 0 audible by default; slots 1..3 start muted so multi-open doesn't blast 4 streams at once
-			videoFit:  "contain",
-			danmakuOn: true,
-		}
+		l.cells[i] = newLiveCell(i)
 	}
 	return l
 }
@@ -601,15 +600,9 @@ func (a *app) liveEnsureActiveLoaded() {
 		}
 	}
 	if wasSuspended {
-		for i := range l.cells {
-			cell := &l.cells[i]
-			if cell.hasRoom() && cell.occludedSuspended {
-				cell.occludedSuspended = false
-				cell.occludedSince = time.Time{}
-				if !cell.paused && !a.liveCellIsOccluded(l, i) {
-					a.liveLoadCellStream(i, false)
-					a.liveConnectCellDanmaku(i)
-				}
+		for i, cell := range l.cells {
+			if cell.hasRoom() && cell.occludedSuspended && !a.liveCellIsOccluded(l, i) {
+				a.liveResumeOccludedCell(cell)
 			}
 		}
 	}
@@ -619,8 +612,7 @@ func (a *app) liveDetachCellSurfaces() {
 	if a.ml == nil {
 		return
 	}
-	for i := range a.ml.cells {
-		cell := &a.ml.cells[i]
+	for _, cell := range a.ml.cells {
 		cell.menuOpen = ""
 		cell.surface.hide()
 		cell.surface.player = nil
@@ -633,16 +625,18 @@ func (a *app) liveSuspend() {
 		a.liveCloseAuthDialog()
 		a.liveClosePip()
 		l.modeSuspended = true
-		for i := range l.cells {
-			cell := &l.cells[i]
+		l.dmSettingsOpen = false
+		l.fullscreenRestoresGrid = false
+		for _, cell := range l.cells {
 			cell.menuOpen = ""
 			cell.surface.hide()
 			cell.surface.player = nil
 			if cell.hasRoom() && (cell.pl.vp != nil || cell.loading || cell.wsCancel != nil) {
 				cell.suspendForOcclusion()
+				cell.stopDanmaku()
 			}
 		}
-		if l.img != nil {
+		if l.img != nil && len(l.windows) == 0 {
 			l.img.clear()
 		}
 	}
@@ -650,6 +644,7 @@ func (a *app) liveSuspend() {
 }
 
 func (a *app) liveClose() {
+	a.liveCloseAllWindows()
 	a.liveSuspend()
 	if a.ml != nil {
 		for i := range a.ml.cells {
@@ -710,18 +705,19 @@ func (a *app) liveEscape() {
 		return
 	}
 	if a.theater || a.fullScreen() {
-		a.setFullScreen(false)
+		a.liveExitFullScreen()
 		return
 	}
 	if l.maximizedSlot >= 0 {
 		l.maximizedSlot = -1
+		l.fullscreenRestoresGrid = false
 		return
 	}
 }
 
 func (a *app) liveKeys(c *ui.Context) {
 	l := a.ml
-	if l == nil {
+	if l == nil || l.inputFocused(c) {
 		return
 	}
 	soloKeys := [4]ui.Key{ui.Key1, ui.Key2, ui.Key3, ui.Key4}
@@ -783,11 +779,19 @@ func (a *app) liveKeys(c *ui.Context) {
 			a.liveTogglePip(l.focusedPlaySlot())
 		}
 	})
-	for id, d := range map[keyActionID]float64{actVolumeUp: 0.1, actVolumeDown: -0.1} {
-		for _, k := range a.bound(id).combos {
-			c.OnShortcut(k.mods, k.key, func() { a.liveNudgeCellVolume(l.focusedPlaySlot(), d) })
+	c.OnShortcut(0, ui.KeyF, func() {
+		if !c.ShortcutRepeated() {
+			a.liveToggleFullScreen(l.focusedPlaySlot())
 		}
+	})
+	for _, k := range a.bound(actFullscreen).combos {
+		c.OnShortcut(k.mods, k.key, func() {
+			if !c.ShortcutRepeated() {
+				a.liveToggleFullScreen(l.focusedPlaySlot())
+			}
+		})
 	}
+	a.volumeKeys(c, false, func(d float64) { a.liveNudgeCellVolume(l.focusedPlaySlot(), d) })
 }
 
 // leaveDiscover goes from 全网搜索's results back to the subscriptions, the
@@ -1234,7 +1238,7 @@ func (a *app) liveSubscribeCell(slotIdx int) {
 	if slotIdx < 0 || slotIdx >= len(l.cells) || l.follows == nil {
 		return
 	}
-	cell := &l.cells[slotIdx]
+	cell := l.cells[slotIdx]
 	if !cell.hasRoom() {
 		return
 	}
@@ -1517,9 +1521,12 @@ func (l *liveApp) liveCounts() (liveNow, total int) {
 }
 
 func (l *liveApp) isChannelPlaying(ch livepkg.Channel) bool {
+	if l.findRoomWindow(ch.Platform, ch.RoomID) != nil {
+		return true
+	}
 	vis := l.layout.visibleCount()
 	for i := range vis {
-		c := &l.cells[i]
+		c := l.cells[i]
 		if c.hasRoom() && c.platform == ch.Platform && strings.EqualFold(c.roomID, ch.RoomID) {
 			return true
 		}
@@ -1920,6 +1927,14 @@ func (a *app) liveDiscoverShelf(c *ui.Context, l *liveApp) {
 	}).Grow(1).Padding(6, 8)
 }
 
+func (a *app) liveRoomMenu(room liveChanDrag) func(*ui.Menu) {
+	return func(m *ui.Menu) {
+		if m.Item(tl("独立窗口打开")).Chosen() {
+			a.liveOpenRoomInWindow(room.Platform, room.RoomID, room.Title, room.Name, room.Cover, room.ChanID)
+		}
+	}
+}
+
 func (a *app) liveDiscoverRow(c *ui.Context, l *liveApp, rm livepkg.SearchRoom) {
 	isLive := rm.State == livepkg.StateLive || rm.State == livepkg.StateReplay
 	playing := l.isChannelPlaying(livepkg.Channel{Platform: rm.Platform, RoomID: rm.RoomID})
@@ -1952,7 +1967,7 @@ func (a *app) liveDiscoverRow(c *ui.Context, l *liveApp, rm livepkg.SearchRoom) 
 			AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).
 			Label(rawStr(firstNonEmptyStr(rm.Anchor, rm.Title))).
 			Tooltip(tl("点击观看，或直接拖入右侧画面分区")).
-			Drag(dragPayload)
+			Drag(dragPayload).ContextMenu(a.liveRoomMenu(dragPayload))
 		openBtn.Children(func() {
 			livePlatformIconTile(c, rm.Platform, isLive)
 
@@ -2086,7 +2101,7 @@ func (a *app) liveChannelRow(c *ui.Context, l *liveApp, ch livepkg.Channel) {
 			AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).
 			Label(rawStr(ch.Name)).
 			Tooltip(tl("点击切换，或拖动到右侧画面自动分屏")).
-			Drag(dragPayload)
+			Drag(dragPayload).ContextMenu(a.liveRoomMenu(dragPayload))
 		mainBtn.Children(func() {
 			livePlatformIconTile(c, ch.Platform, isLive)
 

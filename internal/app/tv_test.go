@@ -56,11 +56,14 @@ type fakeTVService struct {
 	detailCalls []string // site|id
 
 	// ExtraCineService
-	everyfilm  *tvbox.EveryfilmMeta
-	movy       *tvbox.MovyResult
-	movyErr    error
-	onlineSubs []tvbox.SubtitleTrack
-	subHeaders []map[string]string // per FetchSubtitle call
+	everyfilm    *tvbox.EveryfilmMeta
+	everyfilmErr error
+	tmdbMeta     *tvbox.EveryfilmMeta
+	tmdbErr      error
+	movy         *tvbox.MovyResult
+	movyErr      error
+	onlineSubs   []tvbox.SubtitleTrack
+	subHeaders   []map[string]string // per FetchSubtitle call
 
 	siteLog []string // home:key / search:keys
 
@@ -286,10 +289,28 @@ func (f *fakeTVService) FetchSubtitle(_ context.Context, tr tvbox.SubtitleTrack,
 
 func (f *fakeTVService) LookupEveryfilm(_ context.Context, title, year string, isTV bool) (*tvbox.EveryfilmMeta, error) {
 	f.record(fmt.Sprintf("everyfilm:%s|%s|%v", title, year, isTV))
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.everyfilmErr != nil {
+		return nil, f.everyfilmErr
+	}
 	if f.everyfilm == nil {
-		return nil, errors.New("not on every.film")
+		return nil, tvbox.ErrEveryfilmNotFound
 	}
 	m := *f.everyfilm
+	return &m, nil
+}
+func (f *fakeTVService) LookupTMDB(_ context.Context, key, title, year string, isTV bool) (*tvbox.EveryfilmMeta, error) {
+	f.record(fmt.Sprintf("tmdbLookup:%s|%s|%s|%v", key, title, year, isTV))
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.tmdbErr != nil {
+		return nil, f.tmdbErr
+	}
+	if f.tmdbMeta == nil {
+		return nil, tvbox.ErrTMDBNotFound
+	}
+	m := *f.tmdbMeta
 	return &m, nil
 }
 func (f *fakeTVService) FetchMovy4K(_ context.Context, tmdbID int, imdbID, title, _ string, isTV bool, provider string, season, episode int) (*tvbox.MovyResult, error) {
@@ -635,6 +656,65 @@ func TestTVRightClickInSearchResultsSearchesAgain(t *testing.T) {
 		if top := a.tv.top(); top.kind != tvPageSearch || top.search.query != "复仇者联盟2" {
 			t.Fatalf("merged=%v: query=%q", merged, top.search.query)
 		}
+	}
+}
+
+func TestTVNetdiskTranscodeAfterPlayerError(t *testing.T) {
+	svc := newFakeTVService()
+	svc.detail.Routes = append(svc.detail.Routes,
+		tvbox.PlayRoute{Flag: "夸克转码", Episodes: []tvbox.Episode{{Name: "第1集", URL: "wrong"}}},
+		tvbox.PlayRoute{Flag: "夸父智能转码", Episodes: []tvbox.Episode{{Name: "第2集", URL: "t2"}}},
+	)
+	a, tt, opened := newTVTestApp(t, svc)
+	a.switchMode(modeTVBox)
+	a.tvAddSubscription("", "http://nas/t4/tok")
+	waitTV(t, a, tt, "config", func() bool { return a.tv.loaded != nil })
+	a.tvOpenVodAt("alist", svc.detail.Vod, 1, "夸克原画", 0)
+	waitTV(t, a, tt, "original", func() bool { return a.tv.player.pl.vp != nil })
+	_, _, _, fp := opened.last()
+	fp.Seek(6 * time.Minute)
+	fp.setErr(errors.New("stream failed"))
+	waitTV(t, a, tt, "transcoded", func() bool { return a.tv.player.pl.vp != nil && a.tv.player.pl.vp != fp })
+	_, _, plays, _ := svc.snapshot()
+	_, _, _, next := opened.last()
+	if strings.Join(plays, ",") != "夸克原画|q2,夸父智能转码|t2" || next.Position() != 6*time.Minute {
+		t.Fatalf("unexpected routes %v or position %v", plays, next.Position())
+	}
+}
+
+func TestTVNetdiskTranscodeFallback(t *testing.T) {
+	svc := newFakeTVService()
+	svc.detail.Routes = append(svc.detail.Routes,
+		tvbox.PlayRoute{Flag: "115智能转码", Episodes: []tvbox.Episode{{Name: "第2集", URL: "other"}}},
+		tvbox.PlayRoute{Flag: "夸克智能转码", Episodes: []tvbox.Episode{{Name: "第2集.mp4", URL: "t2"}, {Name: "第1集", URL: "t1"}}},
+	)
+	a, tt, opened := newTVTestApp(t, svc)
+	a.switchMode(modeTVBox)
+	a.tvAddSubscription("", "http://nas/t4/tok")
+	waitTV(t, a, tt, "config", func() bool { return a.tv.loaded != nil })
+	open := a.openTVStream
+	attempts := 0
+	a.openTVStream = func(ctx context.Context, url string, opts media.StreamOptions, muted, vod bool) (players, error) {
+		attempts++
+		if attempts != 2 {
+			return players{}, errors.New("Cannot Open (-12847)")
+		}
+		return open(ctx, url, opts, muted, vod)
+	}
+	a.tvOpenVodAt("alist", svc.detail.Vod, 1, "夸克原画", 8*time.Minute)
+	waitTV(t, a, tt, "fallback", func() bool { return a.tv.player.pl.vp != nil || a.tv.player.errMsg != "" })
+	_, _, plays, _ := svc.snapshot()
+	if got := strings.Join(plays, ","); got != "夸克原画|q2,夸克智能转码|t2" {
+		t.Fatalf("wrong fallback: %s", got)
+	}
+	if _, _, _, fp := opened.last(); fp == nil || fp.Position() != 8*time.Minute {
+		t.Fatal("lost resume position")
+	}
+	a.tvPlayEpisode(0, 0, 0)
+	waitTV(t, a, tt, "both routes failed", func() bool { return a.tv.player.errMsg != "" })
+	_, _, plays, _ = svc.snapshot()
+	if got := strings.Join(plays[2:], ","); got != "夸克原画|q1,夸克智能转码|t1" {
+		t.Fatalf("expected one new attempt per route after switching episodes, got %s", got)
 	}
 }
 
@@ -1899,6 +1979,74 @@ func TestTVSpiderDialogsStackWithScanHint(t *testing.T) {
 	}
 }
 
+func TestTVNetdiskDetailRetry(t *testing.T) {
+	for _, login := range []bool{false, true} {
+		t.Run(fmt.Sprintf("login=%t", login), func(t *testing.T) {
+			svc := &fakeTVUI{fakeTVService: newFakeTVService()}
+			svc.cfg.Sites = append(slices.Clone(tvTestSites), tvTestSpiders...)
+			svc.pages["2"] = []tvbox.Vod{{ID: "login", Title: "登入自己网盘", Action: "LoginShow"}}
+			svc.detail = &tvbox.VodDetail{}
+			if login {
+				svc.detail.Routes = []tvbox.PlayRoute{{Flag: "夸克原画#0102"}, {Flag: "百度原画#0103"}}
+			}
+			a, tt, _ := newTVTestApp(t, svc)
+			a.switchMode(modeTVBox)
+			a.tvAddSubscription("", "http://nas/t4/tok")
+			waitTV(t, a, tt, "config", func() bool { return a.tv.loaded != nil })
+			a.tvOpenVod(tvbox.Vod{SiteKey: "玩偶", ID: "disk", Title: "火旺"})
+			waitTV(t, a, tt, "empty detail", func() bool { return a.tv.player.detailErr != "" })
+			tvFrames(a, tt, 2)
+			if !tt.HasText("打开内置配置中心") || login && !tt.HasText("百度原画#0103") {
+				t.Fatalf("no setup path: %v", tt.Texts())
+			}
+			svc.fakeTVService.mu.Lock()
+			svc.detail = &tvbox.VodDetail{Routes: []tvbox.PlayRoute{{Flag: "夸克原画#0102", Episodes: []tvbox.Episode{{Name: "[1.13GB] E01.iso", URL: "q1"}}}}}
+			svc.fakeTVService.mu.Unlock()
+			if login {
+				if err := tt.Click("打开内置配置中心"); err != nil {
+					t.Fatal(err)
+				}
+				waitTV(t, a, tt, "login", func() bool { _, act := svc.log(); return act == "MDrive:LoginShow" })
+				a.tvApplyCompanionUIEvent(a.tv, tvbox.CompanionUIEvent{Type: "show", Dialog: tvQRDialog(t, 1)})
+				a.tvApplyCompanionUIEvent(a.tv, tvbox.CompanionUIEvent{Type: "dismiss", ID: 1})
+			} else if err := tt.Click("重试"); err != nil {
+				t.Fatal(err)
+			}
+			waitTV(t, a, tt, "reloaded episode", func() bool { return a.tv.player.pl.vp != nil && tt.HasText("E01") })
+			if _, _, plays, _ := svc.snapshot(); strings.Join(plays, ",") != "夸克原画#0102|q1" {
+				t.Fatalf("play = %v", plays)
+			}
+		})
+	}
+}
+
+func TestTVNetdiskUnlockAnotherRoute(t *testing.T) {
+	svc := &fakeTVUI{fakeTVService: newFakeTVService()}
+	svc.cfg.Sites = append(slices.Clone(tvTestSites), tvTestSpiders...)
+	svc.pages["2"] = []tvbox.Vod{{ID: "login", Title: "登入自己网盘", Action: "LoginShow"}}
+	ready := tvbox.PlayRoute{Flag: "夸克原画#0102", Episodes: []tvbox.Episode{{Name: "E01.iso", URL: "q1"}}}
+	svc.detail = &tvbox.VodDetail{Routes: []tvbox.PlayRoute{{Flag: "百度原画#0103"}, ready}}
+	a, tt, _ := newTVTestApp(t, svc)
+	a.switchMode(modeTVBox)
+	a.tvAddSubscription("", "http://nas/t4/tok")
+	waitTV(t, a, tt, "config", func() bool { return a.tv.loaded != nil })
+	a.tvOpenVod(tvbox.Vod{SiteKey: "玩偶", ID: "disk", Title: "火旺"})
+	waitTV(t, a, tt, "ready drive", func() bool { return a.tv.player.pl.vp != nil })
+	if err := tt.Click("百度原画#0103 · 网盘配置"); err != nil {
+		t.Fatal(err)
+	}
+	waitTV(t, a, tt, "login", func() bool { _, act := svc.log(); return act == "MDrive:LoginShow" })
+	svc.fakeTVService.mu.Lock()
+	svc.detail = &tvbox.VodDetail{Routes: []tvbox.PlayRoute{ready, {Flag: "百度原画#0103", Episodes: []tvbox.Episode{{Name: "E01.iso", URL: "b1"}}}}}
+	svc.fakeTVService.mu.Unlock()
+	a.tvApplyCompanionUIEvent(a.tv, tvbox.CompanionUIEvent{Type: "show", Dialog: tvQRDialog(t, 2)})
+	a.tvApplyCompanionUIEvent(a.tv, tvbox.CompanionUIEvent{Type: "dismiss", ID: 2})
+	waitTV(t, a, tt, "selected drive", func() bool {
+		_, _, plays, _ := svc.snapshot()
+		return strings.Join(plays, ",") == "夸克原画#0102|q1,百度原画#0103|b1"
+	})
+}
+
 // When playing a netdisk title pops the spider's login code and it expires,
 // the error offers 重新扫码 rather than a config page the spider does not
 // have. 饭太硬's spider shows that code once per run, so 重新扫码 opens its
@@ -2487,6 +2635,143 @@ func TestTVMovy4KSwitch(t *testing.T) {
 	}
 }
 
+func TestTVMovy4KTMDBFallbackSeasonAndDiscoverHint(t *testing.T) {
+	t.Parallel()
+	svc := newFakeTVService()
+	svc.everyfilmErr = errors.New("every.film unreachable")
+	svc.movy = &tvbox.MovyResult{
+		Provider: "Miami",
+		Streams: []tvbox.MovyStream{
+			{Quality: "2160p", Height: 2160, URL: "http://movy/2160.m3u8"},
+		},
+	}
+	a, tt, opened := newTVTestApp(t, svc)
+	a.switchMode(modeTVBox)
+	a.tvAddSubscription("", "http://nas/t4/tok")
+	waitTV(t, a, tt, "config", func() bool { return a.tv.loaded != nil })
+	a.tv.state.TMDBKey = "good-v4"
+
+	// 1) Noisy movie title falls back to LookupTMDB when every.film fails.
+	svc.detail = &tvbox.VodDetail{
+		Vod: tvbox.Vod{ID: "dune2", Title: "沙丘2 [4K中字]", Year: "2024"},
+		Routes: []tvbox.PlayRoute{
+			{Flag: "HD", Episodes: []tvbox.Episode{{Name: "正片", URL: "d1"}}},
+		},
+	}
+	svc.tmdbMeta = &tvbox.EveryfilmMeta{TMDBID: "693134", OriginalTitle: "Dune: Part Two", Year: "2024"}
+	a.tvOpenVod(tvbox.Vod{SiteKey: "cms", ID: "dune2", Title: "沙丘2 [4K中字]", Year: "2024"})
+	waitTV(t, a, tt, "dune2 playing", func() bool { return a.tv.player != nil && a.tv.player.pl.vp != nil })
+
+	if err := tt.Click("4K 海外源"); err != nil {
+		t.Fatal(err)
+	}
+	waitTV(t, a, tt, "dune2 4K", func() bool {
+		u, _, _, _ := opened.last()
+		return u == "http://movy/2160.m3u8" && a.tv.player.movy4K
+	})
+	calls := strings.Join(svc.calls(), "\n")
+	for _, want := range []string{
+		"everyfilm:沙丘2|2024|false",
+		"tmdbLookup:good-v4|沙丘2|2024|false",
+		"movy:693134||沙丘2|false||1|1",
+	} {
+		if !strings.Contains(calls, want) {
+			t.Fatalf("calls %q missing %q", calls, want)
+		}
+	}
+
+	// 2) Multi-season TV title ("怪奇物语 第四季") resolves via TMDB and passes season 4 to FetchMovy4K.
+	svc.mu.Lock()
+	svc.detail = &tvbox.VodDetail{
+		Vod: tvbox.Vod{ID: "st4", Title: "怪奇物语 第四季", Year: "2022"},
+		Routes: []tvbox.PlayRoute{
+			{Flag: "线路1", Episodes: []tvbox.Episode{{Name: "第01集", URL: "s1"}, {Name: "第02集", URL: "s2"}}},
+		},
+	}
+	svc.tmdbMeta = &tvbox.EveryfilmMeta{TMDBID: "66732", Type: "tv", OriginalTitle: "Stranger Things", Year: "2016"}
+	svc.mu.Unlock()
+	a.tvOpenVod(tvbox.Vod{SiteKey: "cms", ID: "st4", Title: "怪奇物语 第四季", Year: "2022"})
+	waitTV(t, a, tt, "st4 playing", func() bool {
+		return a.tv.player != nil && a.tv.player.vod.ID == "st4" && a.tv.player.pl.vp != nil
+	})
+	tp := a.tv.player
+	a.tvPlayEpisode(tp.routeIdx, 1, 0)
+	waitTV(t, a, tt, "st4 ep2", func() bool { return tp.epIdx == 1 && tp.pl.vp != nil && !tp.movy4K })
+
+	if err := tt.Click("4K 海外源"); err != nil {
+		t.Fatal(err)
+	}
+	waitTV(t, a, tt, "st4 4K", func() bool { return tp.movy4K && !tp.movyLoading })
+	calls = strings.Join(svc.calls(), "\n")
+	for _, want := range []string{
+		"tmdbLookup:good-v4|怪奇物语|2022|true",
+		"movy:66732||怪奇物语|true||4|2",
+	} {
+		if !strings.Contains(calls, want) {
+			t.Fatalf("calls %q missing %q", calls, want)
+		}
+	}
+
+	// 3) Clicking a TMDB card on Discover remembers its exact TMDB ID for matched domestic search hits.
+	a.tvOpenDiscoverItem(tvbox.DiscoverItem{
+		Source: "tmdb",
+		ID:     "872585",
+		Title:  "奥本海默",
+		Year:   "2023",
+		IsTV:   false,
+	})
+	beforeHint := len(svc.calls())
+	svc.mu.Lock()
+	svc.detail = &tvbox.VodDetail{
+		Vod: tvbox.Vod{ID: "opp", Title: "奥本海默 HD中字", Year: "2023"},
+		Routes: []tvbox.PlayRoute{
+			{Flag: "HD", Episodes: []tvbox.Episode{{Name: "正片", URL: "op1"}}},
+		},
+	}
+	svc.mu.Unlock()
+	a.tvOpenVod(tvbox.Vod{SiteKey: "cms", ID: "opp", Title: "奥本海默 HD中字", Year: "2023"})
+	waitTV(t, a, tt, "opp playing", func() bool {
+		return a.tv.player != nil && a.tv.player.vod.ID == "opp" && a.tv.player.pl.vp != nil
+	})
+	if err := tt.Click("4K 海外源"); err != nil {
+		t.Fatal(err)
+	}
+	waitTV(t, a, tt, "opp 4K", func() bool { return a.tv.player.movy4K && !a.tv.player.movyLoading })
+	recentCalls := strings.Join(svc.calls()[beforeHint:], "\n")
+	if !strings.Contains(recentCalls, "movy:872585||奥本海默|false||1|1") {
+		t.Fatalf("discover hint did not feed FetchMovy4K: %q", recentCalls)
+	}
+	if strings.Contains(recentCalls, "everyfilm:") || strings.Contains(recentCalls, "tmdbLookup:") {
+		t.Fatalf("discover hint should skip network ID lookup, got: %q", recentCalls)
+	}
+
+	// 4) Without a TMDB key, an every.film network failure surfaces an actionable metadata error instead of "没有 TMDB ID".
+	a.tv.state.TMDBKey = ""
+	svc.mu.Lock()
+	svc.everyfilmErr = context.DeadlineExceeded
+	svc.detail = &tvbox.VodDetail{
+		Vod: tvbox.Vod{ID: "dpw", Title: "死侍与金刚狼（4K国英双语）", Year: "2024"},
+		Routes: []tvbox.PlayRoute{
+			{Flag: "HD", Episodes: []tvbox.Episode{{Name: "正片", URL: "dp1"}}},
+		},
+	}
+	svc.mu.Unlock()
+	a.tvOpenVod(tvbox.Vod{SiteKey: "cms", ID: "dpw", Title: "死侍与金刚狼（4K国英双语）", Year: "2024"})
+	waitTV(t, a, tt, "dpw playing", func() bool {
+		return a.tv.player != nil && a.tv.player.vod.ID == "dpw" && a.tv.player.pl.vp != nil
+	})
+	n := len(svc.calls())
+	if err := tt.Click("4K 海外源"); err != nil {
+		t.Fatal(err)
+	}
+	wantToast := "4K 海外源匹配失败：元数据查询失败（请求超时，请稍后重试）"
+	sawMetaFail := false
+	waitTV(t, a, tt, "dpw metadata failure", func() bool {
+		sawMetaFail = sawMetaFail || a.toast == wantToast || tt.HasText(wantToast)
+		return len(svc.calls()) > n && !a.tv.player.movyLoading && sawMetaFail
+	})
+}
+
 // The 字幕 button shows for VOD without site subtitles; 在线搜索字幕 adds the
 // web's tracks once each, and a picked one loads without the stream's headers.
 func TestTVOnlineSubtitleSearch(t *testing.T) {
@@ -2796,6 +3081,62 @@ func TestTVCompanionDownloadLinks(t *testing.T) {
 	tvClickScrolled(t, a, tt, "GitHub 备用下载")
 	if got := tt.OpenedURLs(); !slices.Equal(got, []string{primary, mirror}) {
 		t.Fatalf("opened URLs = %v", got)
+	}
+}
+
+type versionedFakeTVService struct {
+	*fakeTVService
+	latestVer string
+}
+
+func (v *versionedFakeTVService) CompanionLatestVersion(context.Context) (string, error) {
+	return v.latestVer, nil
+}
+
+func TestTVSiteTimeoutAndCompanionUpdateBanner(t *testing.T) {
+	t.Parallel()
+	spider := tvbox.Site{Key: "moyu", Type: tvbox.SiteSpider}
+	cms := tvbox.Site{Key: "cms", Type: tvbox.SiteCMSJSON}
+	if got := tvSiteTimeout(spider, true); got != tvSpiderInitTimeout {
+		t.Fatalf("spider home timeout = %v, want %v", got, tvSpiderInitTimeout)
+	}
+	if got := tvSiteTimeout(spider, false); got != tvSpiderRequestTimeout {
+		t.Fatalf("spider non-home timeout = %v, want %v", got, tvSpiderRequestTimeout)
+	}
+	if got := tvSiteTimeout(cms, true); got != tvRequestTimeout {
+		t.Fatalf("cms home timeout = %v, want %v", got, tvRequestTimeout)
+	}
+
+	base := newFakeTVService()
+	base.compSt = tvbox.CompanionStatus{
+		Installed:      true,
+		EngineDir:      "/engine",
+		JavaPath:       "/engine/jre/bin/java",
+		PackageVersion: "1.3.1",
+	}
+	base.compNext = tvbox.CompanionStatus{
+		Installed:      true,
+		Running:        true,
+		EngineDir:      "/engine",
+		JavaPath:       "/engine/jre/bin/java",
+		PackageVersion: "1.3.3",
+	}
+	svc := &versionedFakeTVService{fakeTVService: base, latestVer: "1.3.3"}
+	a, tt, _ := newTVTestApp(t, svc)
+	a.switchMode(modeTVBox)
+	tv := a.tv
+	tvOpenSettings(t, a, tt)
+	waitTV(t, a, tt, "engine update hint", func() bool {
+		return tt.HasText("v1.3.1") && tt.HasText("发现新版安卓源引擎（v1.3.3），请点击「更新引擎」升级")
+	})
+
+	// Upgrading clears the outdated hint and displays the new package version tag.
+	tvClickScrolled(t, a, tt, "更新引擎")
+	waitTV(t, a, tt, "engine updated to 1.3.3", func() bool {
+		return !tv.compInstallBusy && tt.HasText("v1.3.3") && !tt.HasText("发现新版安卓源引擎（v1.3.3）")
+	})
+	if got := english("发现新版安卓源引擎（v1.3.3），请点击「更新引擎」升级"); !strings.Contains(got, "1.3.3") || hasHan(got) {
+		t.Fatalf("english update banner = %q", got)
 	}
 }
 
@@ -3116,6 +3457,16 @@ func TestTVExplainErrWindowsWinsock(t *testing.T) {
 	netUnreach := fmt.Errorf("connectex: %w", syscall.Errno(10051))
 	if got := tvErrorText(netUnreach); !strings.Contains(got, "网络不可达") {
 		t.Fatalf("WSAENETUNREACH = %q", got)
+	}
+}
+
+// TestTVErrorTextFirewallBlocked: a source whose firewall refuses the
+// address says to change the proxy node, not that a link expired.
+func TestTVErrorTextFirewallBlocked(t *testing.T) {
+	t.Parallel()
+	err := fmt.Errorf("tvbox: 4K 海外源（Vegas）：%w", tvbox.ErrFirewallBlocked)
+	if got := tvErrorText(err); !strings.Contains(got, "防火墙") || !strings.Contains(got, "代理节点") {
+		t.Fatalf("tvErrorText = %q", got)
 	}
 }
 

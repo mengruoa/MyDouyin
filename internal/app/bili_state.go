@@ -27,6 +27,7 @@ const (
 	biliRootRank
 	biliRootPGC
 	biliRootLive
+	biliRootLiveFollowing
 	biliRootMine
 )
 
@@ -42,6 +43,8 @@ func (r biliRootKind) title() string {
 		return "番剧"
 	case biliRootLive:
 		return "直播"
+	case biliRootLiveFollowing:
+		return "关注直播"
 	case biliRootMine:
 		return "我的"
 	default:
@@ -56,6 +59,7 @@ const (
 	biliPageSearch biliPageKind = iota
 	biliPagePlayer
 	biliPageSpace
+	biliPageDynamic
 	biliPageLive
 )
 
@@ -197,6 +201,7 @@ type biliPage struct {
 	userResults *biliUserList
 	video       bili.Video
 	space       *biliSpaceState
+	post        *biliPostState
 	live        bili.LiveRoom
 }
 
@@ -248,8 +253,9 @@ type biliApp struct {
 	pgcFollows    map[int]*biliPGCList
 
 	// Live lobby & active live room controller
-	liveLobby *biliLiveList
-	live      *biliLivePlayer
+	liveLobby     *biliLiveList
+	liveFollowing *biliLiveList
+	live          *biliLivePlayer
 
 	// Personal library (history / favorites / watch later)
 	mine *biliMineState
@@ -259,15 +265,17 @@ type biliApp struct {
 	searchFieldEl ui.Element
 	sugs          []string
 	sugFor        string
-	sugSeq        int
 	suggestDelay  time.Duration
 	hot           []bili.HotWord
 	hotLoaded     bool
 	hotLoading    bool
 	hotFailed     bool // waits for a root re-click, not the next frame
 
-	// Active 16:9 video / PGC player controller
-	player *biliPlayer
+	// Active 16:9 video / PGC player controller in the main window, plus
+	// independent video player windows opened in multi-window mode (#541).
+	player    *biliPlayer
+	windows   []*biliWindow
+	nextWinID uint64
 
 	// Authentication & QR login state
 	authChecked    bool
@@ -303,6 +311,7 @@ func newBiliApp(cfg bili.Config) *biliApp {
 		pgcLists:      map[int]*biliPGCList{},
 		pgcFollowList: bili.PGCFollowAnime,
 		liveLobby:     newBiliLiveList(),
+		liveFollowing: newBiliLiveList(),
 		mine:          newBiliMineState(),
 		suggestDelay:  biliSuggestDelay,
 	}
@@ -405,8 +414,8 @@ func (a *app) biliEnsureActiveLoaded() {
 		if l := b.pgcActiveList(); !l.loaded && !l.loading && l.err == "" {
 			a.biliLoadPGCActive(false)
 		}
-	case biliRootLive:
-		if b.liveLobby != nil && !b.liveLobby.loaded && !b.liveLobby.loading && b.liveLobby.err == "" {
+	case biliRootLive, biliRootLiveFollowing:
+		if l := b.activeLiveList(); !l.loaded && !l.loading && l.err == "" {
 			a.biliLoadLiveLobby(false)
 		}
 	case biliRootMine:
@@ -432,6 +441,9 @@ func (a *app) biliSelectRoot(root biliRootKind) {
 		b.mine.resetFavBatch()
 	}
 	b.root = root
+	if root == biliRootLiveFollowing {
+		b.liveFollowing.reset()
+	}
 	a.biliEnsureActiveLoaded()
 }
 
@@ -452,7 +464,7 @@ func (a *app) biliRefreshRoot(b *biliApp) {
 		a.biliLoadRank(b.rankRID)
 	case biliRootPGC:
 		a.biliLoadPGCActive(true)
-	case biliRootLive:
+	case biliRootLive, biliRootLiveFollowing:
 		a.biliLoadLiveLobby(true)
 	case biliRootMine:
 		if b.mine != nil {
@@ -474,8 +486,15 @@ func (a *app) biliRefreshKey() {
 		a.biliRefreshRoot(b)
 	case top.kind == biliPageSearch:
 		a.biliLoadActiveSearchTab(top, true)
+	case top.kind == biliPageDynamic:
+		a.biliLoadComments(top.post.panel.comments, true)
 	case top.kind == biliPageSpace && top.space != nil:
-		a.biliLoadSpaceVideos(top.space, true)
+		if top.space.showPosts {
+			top.space.posts.resetFeed()
+			a.biliLoadPosts(top.space.posts)
+		} else {
+			a.biliLoadSpaceVideos(top.space, true)
+		}
 	}
 }
 
@@ -830,33 +849,11 @@ func (a *app) biliSuggest() {
 	if b == nil || b.svc == nil {
 		return
 	}
-	q := strings.TrimSpace(a.query)
-	b.sugSeq++
-	if q == "" {
-		b.sugs, b.sugFor = nil, ""
-		return
-	}
-	seq := b.sugSeq
-	delay := b.suggestDelay
-	if delay <= 0 {
-		delay = biliSuggestDelay
-	}
-	svc := b.svc
-	go func() {
-		time.Sleep(delay)
-		ctx, cancel := context.WithTimeout(context.Background(), biliRequestTimeout)
-		words, err := svc.Suggest(ctx, q)
-		cancel()
-		a.post(func() {
-			if a.bili != b || b.sugSeq != seq {
-				return
-			}
-			if err != nil {
-				return
-			}
+	a.scheduleSuggestions(b.suggestDelay, biliRequestTimeout, b.svc.Suggest, func(q string, words []string) {
+		if a.bili == b {
 			b.sugs, b.sugFor = words, q
-		})
-	}()
+		}
+	})
 }
 
 var (
@@ -954,7 +951,7 @@ func (a *app) biliSearch(raw string) {
 		return
 	}
 	a.query = q
-	b.sugSeq++
+	a.cancelSuggestions()
 	b.sugs, b.sugFor = nil, ""
 
 	if a.biliOpenLink(q) {
@@ -1006,6 +1003,7 @@ func (a *app) biliSearchWord(q string) {
 	if b == nil || strings.TrimSpace(q) == "" {
 		return
 	}
+	a.biliFocusMainForBrowse()
 	a.biliHidePlayer()
 	a.biliStopLive()
 	a.biliPushSearch(b, strings.TrimSpace(q))

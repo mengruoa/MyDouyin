@@ -303,12 +303,15 @@ func (a *app) ensureHG() *hgApp {
 		res, _ = hg.NewReservationStore("")
 	}
 	h.res = res
-	for _, ch := range hgDiscoverChannels {
-		a.loadHGDiscoverCache(h, ch)
-	}
-	a.hgPrefetchOrbitCovers(h)
-	a.hgPrefetchDiscoverCovers(h, hgDiscoverChannels[0])
 	a.hg = h
+	// Split view can load Discover before the main window checks cloud data.
+	if api := a.hgAccount(); api == nil || !api.LoggedIn() {
+		for _, ch := range hgDiscoverChannels {
+			a.loadHGDiscoverCache(h, ch)
+		}
+		a.hgPrefetchOrbitCovers(h)
+		a.hgPrefetchDiscoverCovers(h, hgDiscoverChannels[0])
+	}
 	return h
 }
 
@@ -347,6 +350,7 @@ func (a *app) reconfigureHG() {
 		return
 	}
 	a.hg.svc, a.hg.cfg, a.hg.err = svc, cfg, ""
+	a.hgAccount()
 	a.hg.initImages(a)
 	a.hgRetryIfErrored()
 }
@@ -392,6 +396,7 @@ func (a *app) hgSuspend() {
 			hp.releasePlayer()
 			hp.closePrefetch()
 		}
+		a.hgFlushDeferredUploads(a.hg, a.hg.auth.gen)
 		a.hg.img.clear()
 	}
 	a.dropPicture(modeHongguo)
@@ -401,6 +406,7 @@ func (a *app) hgSuspend() {
 func (a *app) hgClose() {
 	a.hgSuspend()
 	if a.hg != nil {
+		a.hgFlushSyncUploads(hgCloseFlushTimeout)
 		a.hg.discardStack()
 		if a.hg.hist != nil {
 			_ = a.hg.hist.Flush()
@@ -464,13 +470,16 @@ func (a *app) biliSuspend() {
 		if a.bili.live != nil {
 			a.bili.live.closeAll()
 		}
-		a.bili.img.clear()
+		if !a.biliHasWindows() {
+			a.bili.img.clear()
+		}
 	}
 	a.dropPicture(modeBili)
 }
 
 // biliClose cleans up Bilibili resources on window close.
 func (a *app) biliClose() {
+	a.biliCloseAllWindows()
 	a.biliSuspend()
 	a.bili = nil
 }
@@ -488,7 +497,7 @@ func (a *app) ytConfig() yt.Config {
 		ProxyURL:   strings.TrimSpace(a.proxyURL),
 		AllowAV1:   ytSupportsAV1Hardware(),
 		PreferH264: !ytSupportsAV1Hardware(),
-		WebCookies: ytWebSignIn,
+		WebCookies: a.ytWebSignIn,
 	}
 }
 
@@ -708,6 +717,10 @@ func (a *app) ensureFQ() *fqApp {
 	}
 	cfg := a.fqConfig()
 	f := newFQApp(cfg)
+	// Publish a.fq before newSvc(cfg) because reading OS secrets via
+	// mygo.Secrets pumps the native event loop on the main thread and may
+	// trigger a reentrant fqView() frame before newSvc returns.
+	a.fq = f
 	newSvc := a.newFQService
 	if newSvc == nil {
 		newSvc = fq.NewService
@@ -720,7 +733,6 @@ func (a *app) ensureFQ() *fqApp {
 		f.initImages(a)
 		f.reloadLocal()
 	}
-	a.fq = f
 	return f
 }
 
@@ -828,7 +840,7 @@ func (a *app) switchMode(next appMode) {
 	}
 	a.closeAISubSession()
 	a.sheet, a.notes, a.dms = nil, nil, nil
-	a.sugSeq++
+	a.cancelSuggestions()
 	a.ttWeb.layout = false
 	a.shareOpen, a.moreOpen, a.qualityOpen, a.speedOpen, a.volumeOpen, a.dmSettingsOpen = false, false, false, false, false, false
 	a.orbit.hotOpen = false
@@ -1513,21 +1525,35 @@ func (a *app) brandMenuLeft() float32 {
 
 const brandHoverLinger = 220 * time.Millisecond
 
-// brandSwitcher renders the unified top-left brand pill button that opens the
-// mode-switching popover menu, plus compact sibling quick-tab pill(s) on hover
-// when the active mode belongs to a multi-mode group. Keeping brand-switcher
-// as the first child of a zero-padded Row preserves exact X == a.brandMenuLeft().
+// brandSwitcher renders direct actions for one visible mode, or the top-left
+// mode switcher with sibling tabs on hover for multiple visible modes.
 func (a *app) brandSwitcher(c *ui.Context) {
+	groups := a.visibleModeGroups()
+	cluster := ui.Row(c.Key("brand-cluster")).Height(34).Gap(4).AlignItems(ui.Center)
+	if len(groups) == 1 && len(groups[0].modes) == 1 {
+		a.brandHoverAt = time.Time{}
+		cluster.Children(func() {
+			a.brandActions(c)
+			if a.split.on && a.split.detached {
+				a.brandSplitWindowBadge(c)
+			}
+		})
+		return
+	}
+
 	var sibs []appMode
-	if g, ok := a.visibleModeGroupOf(a.mode); ok && len(g.modes) > 1 {
+	for _, g := range groups {
+		if !slices.Contains(g.modes, a.mode) {
+			continue
+		}
 		for _, m := range g.modes {
 			if m != a.mode {
 				sibs = append(sibs, m)
 			}
 		}
+		break
 	}
 
-	cluster := ui.Row(c.Key("brand-cluster")).Height(34).Gap(4).AlignItems(ui.Center)
 	now := c.Now()
 	_, _, clusterOver := cluster.PointerPosition()
 	showSibs := false
@@ -1746,6 +1772,195 @@ func (a *app) modeLogoWithBadge(c *ui.Context, primary, sibling appMode, size, b
 	})
 }
 // click-catcher backdrop while a.brandMenuOpen is true.
+func (a *app) quitConfirmDialog(c *ui.Context) {
+	width, _ := c.Size()
+	ui.DialogBase(c.Key("quit-confirm"), &a.quitConfirmOpen, func(back, panel ui.Element) {
+		back.Background(ui.RGBA(0, 0, 0, 0.5))
+		panel.Width(min(360, width-32)).Radius(16).Padding(20).Gap(12).Background(pal.popover).Label(tl("确定退出 MyDouyin？"))
+		ui.Text(c, tl("确定退出 MyDouyin？")).FontSize(17).FontWeight(700).TextColor(pal.strong)
+		ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
+			if ui.Button(c.Key("cancel"), tl("取消")).Clicked() {
+				a.quitConfirmOpen = false
+			}
+			if ui.Button(c.Key("confirm"), tl("退出")).Clicked() && a.quitConfirmOpen {
+				a.quitConfirmOpen = false
+				a.quit()
+			}
+		})
+	})
+}
+
+func (a *app) brandMenuGroupRow(c *ui.Context, g modeGroup, groupIdx int) {
+	keyText := modeGroupKeyName(groupIdx)
+	if len(g.modes) == 1 {
+		m := g.modes[0]
+		active := a.mode == m
+		subtitle := a.modeAboutOf(m).sub
+		if a.split.on && m == a.split.side {
+			subtitle = onOff(a.split.detached, "在副屏窗口播放 · 点这里换到主屏", "在副栏播放 · 点这里换到主栏")
+		}
+		row := ui.Row(c.Key("mode-row:"+m.String())).MinHeight(50).Padding(0, 8, 0, 0).Gap(4).Radius(10).AlignItems(ui.Center)
+		_, _, rowOver := row.PointerPosition()
+		switch {
+		case row.Hovered() || rowOver:
+			row.Background(pal.hover)
+		case active:
+			row.Background(pal.press)
+		}
+		row.Children(func() {
+			b := ui.ButtonBase(c.Key("mode:"+m.String())).Row().Grow(1).Shrink(1).MinWidth(0).MinHeight(50).Padding(9, 4, 9, 10).Gap(10).Radius(10).
+				AlignItems(ui.Center).FocusRing(false).Label(tl("切换到 " + a.modeTitle(m))).Drag(modeDrag{mode: m})
+			b.Children(func() {
+				ui.Image(c, a.modeLogo(m)).Size(28, 28)
+				ui.Column(c).Gap(2).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+					ui.Text(c, tl(a.modeTitle(m))).FontSize(13.5).FontWeight(onOff(active, 700, 600)).
+						TextColor(onOff(active, pal.strong, pal.text)).SingleLine()
+					ui.Text(c, tl(subtitle)).FontSize(11.5).TextColor(pal.muted).SingleLine()
+				})
+			})
+			if b.Clicked() {
+				a.switchMode(m)
+			}
+			if b.Dragging() { // the menu and its backdrop go, for the drop targets under them
+				a.brandMenuOpen = false
+			}
+			ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
+				if keyText != "" {
+					ui.Text(c, tl(keyText)).FontSize(11).TextColor(pal.faint).SingleLine()
+				}
+				ui.Box(c).Size(14, 14).Center().Children(func() {
+					if active {
+						ui.Icon(c, iconCheck).Size(14, 14).TextColor(pal.accent)
+					}
+				})
+			})
+		})
+		return
+	}
+
+	primary := a.groupPrimary(g)
+	groupActive := slices.Contains(g.modes, a.mode)
+	var siblings []appMode
+	for _, m := range g.modes {
+		if m != primary {
+			siblings = append(siblings, m)
+		}
+	}
+
+	row := ui.Row(c.Key("mode-group:"+g.id.String())).Height(50).Padding(0, 10, 0, 6).Gap(6).Radius(10).AlignItems(ui.Center)
+	_, _, rowOver := row.PointerPosition()
+	wantHover := row.Hovered() || rowOver
+	// Do not morph a row's layout while a pointer button is held down; keeping
+	// the pre-press layout prevents a draggable button's X from shifting
+	// mid-click and being mistaken for a drag.
+	hovered := a.brandMenuHover[g.id]
+	if !a.brandMenuDown {
+		hovered = wantHover
+		a.brandMenuHover[g.id] = hovered
+	}
+	switch {
+	case hovered:
+		row.Background(pal.hover)
+	case groupActive:
+		row.Background(pal.press)
+	}
+	row.Children(func() {
+		// Keep mode buttons under one stable strip container in both unhovered
+		// and hovered states so pointer press/click/drag state survives the
+		// transition without unmounting or resetting widget identity.
+		strip := ui.Row(c.Key("mode-strip:" + g.id.String())).Grow(1).Shrink(1).MinWidth(0).AlignItems(ui.Center)
+		if !hovered {
+			strip.Height(44).Gap(6)
+			strip.Children(func() {
+				subtitle := a.modeAboutOf(primary).sub
+				if a.split.on && primary == a.split.side {
+					subtitle = onOff(a.split.detached, "在副屏窗口播放 · 点这里换到主屏", "在副栏播放 · 点这里换到主栏")
+				}
+				pb := ui.ButtonBase(c.Key("mode:"+primary.String())).Row().Grow(1).Shrink(1).MinWidth(0).Height(44).
+					Padding(0, 4).Gap(9).Radius(8).AlignItems(ui.Center).FocusRing(false).
+					Label(tl("切换到 " + a.modeTitle(primary))).Drag(modeDrag{mode: primary})
+				pb.Children(func() {
+					a.modeLogoWithBadge(c, primary, siblings[0], 28, 14)
+					ui.Column(c).Gap(2).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+						ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
+							ui.Text(c, tl(a.modeTitle(primary))).FontSize(13.5).FontWeight(onOff(groupActive, 700, 600)).
+								TextColor(onOff(groupActive, pal.strong, pal.text)).SingleLine()
+							ui.Box(c).Padding(1, 5).Radius(4).Background(pal.pillBg).Shrink(0).Children(func() {
+								ui.Text(c, tl(g.name)).FontSize(10).TextColor(pal.muted).SingleLine()
+							})
+						})
+						ui.Text(c, tl(subtitle)).FontSize(11.5).TextColor(pal.muted).SingleLine()
+					})
+				})
+				if pb.Clicked() {
+					a.switchMode(primary)
+				}
+				if pb.Dragging() {
+					a.brandMenuOpen = false
+				}
+				for _, sib := range siblings {
+					sb := ui.ButtonBase(c.Key("mode:"+sib.String())).Size(22, 22).Radius(6).Center().FocusRing(false).
+						Label(tl("切换到 "+a.modeTitle(sib))).Tooltip(tl("切换到 "+a.modeTitle(sib))).Drag(modeDrag{mode: sib}).
+						Background(pal.pillBg).Border(1, onOff(a.split.on && sib == a.split.side, pal.accent, pal.hairline))
+					if sb.Hovered() {
+						sb.Background(pal.press)
+					}
+					sb.Children(func() {
+						ui.Image(c, a.modeLogo(sib)).Size(15, 15)
+					})
+					if sb.Clicked() {
+						a.switchMode(sib)
+					}
+					if sb.Dragging() {
+						a.brandMenuOpen = false
+					}
+				}
+			})
+		} else {
+			strip.Height(38).Padding(3).Gap(3).Radius(9).Background(pal.pillBg).Border(1, pal.hairline)
+			strip.Children(func() {
+				for _, m := range g.modes {
+					selected := m == a.mode || (!groupActive && m == primary)
+					name := a.modeAboutOf(m).short
+					if a.split.on && m == a.split.side {
+						name = name + "·副"
+					}
+					tb := ui.ButtonBase(c.Key("mode:"+m.String())).Row().Grow(1).Shrink(1).MinWidth(0).Height(32).
+						Padding(0, 6).Gap(5).Radius(7).AlignItems(ui.Center).Justify(ui.Center).FocusRing(false).
+						Label(tl("切换到 " + a.modeTitle(m))).Drag(modeDrag{mode: m})
+					switch {
+					case tb.Hovered():
+						tb.Background(pal.press)
+					case selected:
+						tb.Background(pal.raised).Border(1, pal.hairline)
+					}
+					tb.Children(func() {
+						ui.Image(c, a.modeLogo(m)).Size(16, 16)
+						ui.Text(c, tl(name)).FontSize(12.5).FontWeight(onOff(selected, 700, 500)).
+							TextColor(onOff(selected || tb.Hovered(), pal.strong, pal.text)).SingleLine()
+					})
+					if tb.Clicked() {
+						a.switchMode(m)
+					}
+					if tb.Dragging() {
+						a.brandMenuOpen = false
+					}
+				}
+			})
+		}
+
+		ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
+			if keyText != "" {
+				ui.Text(c, tl(keyText)).FontSize(11).TextColor(pal.faint).SingleLine()
+			}
+			ui.Box(c).Size(14, 14).Center().Children(func() {
+				if groupActive {
+					ui.Icon(c, iconCheck).Size(14, 14).TextColor(pal.accent)
+				}
+			})
+		})
+	})
+}
 
 // modeDock is the mode switcher that comes out of the window's left edge
 // while a player shows (#197), so that another mode is a click away however
@@ -1779,8 +1994,8 @@ var dockMotion = ui.ElementTransition{
 }
 
 // edgeDock brings the dock out, or puts it away, by where the pointer is
-// in the window (px, py, over), and draws it while it is out. offered is false
-// where it has no place: no player showing, or a dialog or menu over it.
+// in the window (px, py, over), and draws it while it is out. offered is true
+// when leftEdge grants the window's left edge to the cross-mode switcher.
 func (a *app) edgeDock(c *ui.Context, px, py float32, over, offered bool) {
 	d := &a.edge
 	if !offered || a.dockOff {

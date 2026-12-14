@@ -2,6 +2,7 @@ package dev.margbug.mydouyin.tv.core
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.Bitmap
 import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
@@ -12,6 +13,8 @@ import android.os.Looper
 import android.view.View
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
@@ -34,6 +37,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.encodeToJsonElement
@@ -47,7 +51,7 @@ internal const val DESKTOP_CHROME_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Wi
 
 internal enum class WebLoginSite(
     val mode: Mode,
-    private val domain: String,
+    val domain: String,
     val loginUrl: String,
     private val sessionCookies: Set<String>,
     val cookieUrl: String = "https://www.$domain/",
@@ -85,7 +89,8 @@ internal enum class WebLoginSite(
             if (separator < 0) return@mapNotNull null
             val name = pair.substring(0, separator).trim()
             val value = pair.substring(separator + 1).trim()
-            if (name.isEmpty() || value.isEmpty()) null else WebAuthCookie(name, value)
+            val localWeb = if (this == DOUYIN && name == "sessionid") true else null
+            if (name.isEmpty() || value.isEmpty()) null else WebAuthCookie(name, value, localWeb)
         }
         return cookies.takeIf { it.any { cookie -> cookie.name in sessionCookies } }
     }
@@ -106,6 +111,17 @@ class NativeReverseBridge(
     private val scope: CoroutineScope,
 ) {
     private val connectivity = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+    @Volatile private var spider: LocalSpider? = null
+
+    @Synchronized fun setLocalT3(enabled: Boolean) {
+        if (enabled && spider == null) spider = LocalSpider(context.applicationContext)
+        if (!enabled) {
+            val old = spider
+            spider = null
+            old?.close()
+        }
+    }
+
     private var lastProxy: String? = null
     private var bridgeJob: Job? = null
     private val proxyCallback = object : ConnectivityManager.NetworkCallback() {
@@ -129,6 +145,7 @@ class NativeReverseBridge(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             runCatching { connectivity?.unregisterNetworkCallback(proxyCallback) }
         }
+        setLocalT3(false)
         bridgeJob?.cancel()
         Handler(Looper.getMainLooper()).post {
             webView?.destroy()
@@ -150,7 +167,7 @@ class NativeReverseBridge(
             val socket = client.bridgeSocket(object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) { attempt = 0 }
                 override fun onMessage(webSocket: WebSocket, text: String) {
-                    scope.launch { webSocket.send(handle(text)) }
+                    scope.launch(Dispatchers.IO) { webSocket.send(handle(text)) }
                 }
                 override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
                     webSocket.close(1000, null)
@@ -169,13 +186,19 @@ class NativeReverseBridge(
     }
 
     /** Answers one bridge frame; failures become the reply's `error`, never a dropped request. */
-    private suspend fun handle(frame: String): String {
+    internal suspend fun handle(frame: String): String {
         val request = runCatching { CoreJson.decodeFromString(BridgeRequest.serializer(), frame) }
             .getOrElse { return CoreJson.encodeToString(BridgeResponse.serializer(), BridgeResponse("", error = "bad request frame")) }
         val response = when (request.method) {
+            "/health", "/spider/call", "/spider/cancel", "/spider/reset" -> {
+                val runtime = spider
+                if (runtime == null) BridgeResponse(request.id, error = "local T3 disabled")
+                else BridgeResponse(request.id, runtime.handle(request.method, request.params))
+            }
             "webview.eval" -> runCatching {
                 val params = CoreJson.decodeFromJsonElement<WebEvalParams>(request.params)
-                BridgeResponse(request.id, CoreJson.encodeToJsonElement(evalInWebView(params)))
+                val seeds = request.params["seedCookies"]?.let { CoreJson.decodeFromJsonElement<List<SeedCookie>>(it) }.orEmpty()
+                BridgeResponse(request.id, CoreJson.encodeToJsonElement(evalInWebView(params, seeds)))
             }.getOrElse { BridgeResponse(request.id, error = it.message ?: it.toString()) }
             else -> BridgeResponse(request.id, error = "unsupported method: ${request.method}")
         }
@@ -208,25 +231,40 @@ class NativeReverseBridge(
         }
     }
 
+    private class PageReloadedException : IllegalStateException("页面正在跳转刷新")
+
     /**
      * Runs [WebEvalParams.js] (an expression whose value may be a Promise resolving to a JSON string,
      * internal/core/web.go bridgeEval) in the page at [WebEvalParams.url]. `evaluateJavascript` does not
      * await Promises, so the settled value comes back through a JS interface keyed by call id.
      */
-    private suspend fun evalInWebView(params: WebEvalParams): WebEvalResult = evalLock.withLock {
+    private suspend fun evalInWebView(params: WebEvalParams, seeds: List<SeedCookie>): WebEvalResult = evalLock.withLock {
         withContext(Dispatchers.Main) {
             oldWebView?.let { throw IllegalStateException(it) }
             withTimeout(params.timeoutMs) {
-                val view = page(params.url, params.blank)
-                val value = suspendCancellableCoroutine { cont ->
-                    val id = "e${++seq}"
-                    pending[id] = cont
-                    cont.invokeOnCancellation { pending.remove(id) }
-                    view.evaluateJavascript(awaitScript(id, params.js), null)
+                if (seeds.isNotEmpty() && !params.blank) {
+                    val manager = CookieManager.getInstance()
+                    val changedLogin = withContext(Dispatchers.IO) { seedWebCookies(manager, params.url, seeds) }
+                    if (changedLogin) pageUrl = null
                 }
-                val cookies = runCatching { CookieManager.getInstance().getCookie(params.url) }.getOrNull()
-                    ?.split(";")?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
-                WebEvalResult(value, cookies)
+                var value: String? = null
+                for (attempt in 0..1) {
+                    val view = page(params.url, params.blank)
+                    try {
+                        value = suspendCancellableCoroutine { cont ->
+                            val id = "e${++seq}"
+                            pending[id] = cont
+                            cont.invokeOnCancellation { pending.remove(id) }
+                            view.evaluateJavascript(awaitScript(id, params.js), null)
+                        }
+                        break
+                    } catch (e: PageReloadedException) {
+                        // WAF or redirect reloaded the page mid-eval: await the new navigation and retry once (#574).
+                        if (attempt == 1) throw e
+                    }
+                }
+                val cookies = collectCookiesForUrl(params.url)
+                WebEvalResult(value.orEmpty(), cookies)
             }
         }
     }
@@ -237,6 +275,7 @@ class NativeReverseBridge(
         val view = webView ?: try {
             WebView(context).also { v ->
                 configureReverseWebView(v)
+                v.webChromeClient = WebChromeClient()
                 v.addJavascriptInterface(object {
                     @JavascriptInterface fun done(id: String, value: String?) { pending.remove(id)?.resume(value.orEmpty()) }
                     @JavascriptInterface fun fail(id: String, message: String?) {
@@ -244,7 +283,20 @@ class NativeReverseBridge(
                     }
                 }, JS_CALLBACK)
                 v.webViewClient = object : WebViewClient() {
-                    override fun onPageFinished(view: WebView, finished: String?) { pageReady?.complete(Unit) }
+                    override fun onPageStarted(view: WebView, startedUrl: String?, favicon: Bitmap?) {
+                        // A WAF challenge or redirect navigating the page invalidates any in-flight
+                        // evaluateJavascript promise; fail it immediately instead of waiting out the
+                        // full timeout, and make subsequent evals await the new page load (#574).
+                        if (pageReady?.isCompleted == true) {
+                            pageReady = CompletableDeferred()
+                        }
+                        cancelPendingEvals(PageReloadedException())
+                    }
+
+                    override fun onPageFinished(view: WebView, finished: String?) {
+                        runCatching { CookieManager.getInstance().flush() }
+                        pageReady?.complete(Unit)
+                    }
                     @RequiresApi(Build.VERSION_CODES.M)
                     override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
                         if (request.isForMainFrame) failPage(error.description.toString())
@@ -255,9 +307,24 @@ class NativeReverseBridge(
                         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) failPage(description.orEmpty())
                     }
 
+                    @RequiresApi(Build.VERSION_CODES.O)
+                    override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                        if (webView === view) {
+                            webView = null
+                            pageUrl = null
+                            pageReady?.completeExceptionally(IllegalStateException("WebView 渲染进程已重启"))
+                            pageReady = null
+                            cancelPendingEvals(IllegalStateException("WebView 渲染进程已重启"))
+                        }
+                        runCatching { view.destroy() }
+                        return true
+                    }
+
                     private fun failPage(description: String) {
                         pageUrl = null // load it again next time
-                        pageReady?.completeExceptionally(IllegalStateException("页面打不开：$description"))
+                        val err = IllegalStateException("页面打不开：$description")
+                        pageReady?.completeExceptionally(err)
+                        cancelPendingEvals(err)
                     }
                 }
                 webView = v
@@ -292,6 +359,13 @@ class NativeReverseBridge(
         }
         pageReady?.await()
         return view
+    }
+
+    private fun cancelPendingEvals(cause: Throwable) {
+        val keys = pending.keys.toList()
+        for (k in keys) {
+            pending.remove(k)?.resumeWithException(cause)
+        }
     }
 
     companion object {
@@ -332,6 +406,72 @@ class NativeReverseBridge(
     }
 }
 
+@Serializable
+internal class SeedCookie(
+    val name: String,
+    val value: String,
+    val domain: String = "",
+    val path: String = "/",
+    val httpOnly: Boolean = false,
+    val expires: Long = 0,
+)
+
+private val douyinWriteCookies = setOf("sessionid", "sessionid_ss", "sid_tt", "sid_guard", "passport_csrf_token", "passport_csrf_token_default")
+
+/** Returns true when the page must reload under a different login. Called under evalLock, before page(). */
+internal fun seedWebCookies(manager: CookieManager, url: String, seeds: List<SeedCookie>): Boolean {
+    val site = WebLoginSite.entries.firstOrNull { it.allowsNavigation(url) } ?: return false
+    if (site != WebLoginSite.DOUYIN && site != WebLoginSite.TIKTOK) return false
+    val now = System.currentTimeMillis() / 1000
+    val valid = seeds.filter { cookie ->
+        val domain = cookie.domain.trimStart('.').lowercase()
+        (domain.isEmpty() || domain == site.domain ||
+            (domain.endsWith(".${site.domain}") && domain.all { it.isLetterOrDigit() || it in "-." })) &&
+            cookie.name.isNotBlank() && '=' !in cookie.name && cookie.value.isNotEmpty() &&
+            (cookie.expires <= 0 || cookie.expires > now) && (cookie.path.isEmpty() || cookie.path.startsWith('/')) &&
+            listOf(cookie.name, cookie.value, cookie.path).none { it.any { ch -> ch == ';' || ch.isISOControl() } }
+    }
+    val session = valid.firstOrNull { it.name == "sessionid" }
+        ?: valid.firstOrNull { it.name == "sid_tt" || it.name == "sessionid_ss" } ?: return false
+    manager.setAcceptCookie(true)
+    val headers = mutableMapOf<String, Map<String, String>>()
+    fun current(origin: String) = headers.getOrPut(origin) {
+        manager.getCookie(origin).orEmpty().split(';').associate { part ->
+            part.substringBefore('=').trim() to part.substringAfter('=', "").trim()
+        }
+    }
+    val changedLogin = current(site.cookieUrl)[session.name] != session.value
+    val writeOrigin = "https://www-hj.douyin.com/"
+    val writeLoginChanged = site == WebLoginSite.DOUYIN && current(writeOrigin)[session.name] != session.value
+    var wrote = false
+    for (cookie in valid) {
+        val domain = cookie.domain.trimStart('.').lowercase().ifEmpty { site.domain }
+        val path = cookie.path.ifEmpty { "/" }
+        val origin = if (domain == site.domain) site.cookieUrl.removeSuffix("/") + path else "https://$domain$path"
+        val existing = current(origin)[cookie.name]
+        val sharedLogin = site == WebLoginSite.DOUYIN && path == "/" && cookie.name in douyinWriteCookies &&
+            (domain == site.domain || domain == "www.douyin.com")
+        val writeValue = if (sharedLogin) current(writeOrigin)[cookie.name] else null
+        val repair = sharedLogin && (changedLogin || writeLoginChanged || writeValue.isNullOrEmpty())
+        if (!changedLogin && !repair && !existing.isNullOrEmpty()) continue
+        val value = if (!changedLogin && !existing.isNullOrEmpty()) existing else cookie.value
+        fun header(scoped: Boolean) = buildString {
+            append("${cookie.name}=$value")
+            if (scoped) append("; Domain=.$domain")
+            append("; Path=$path; Secure")
+            if (cookie.httpOnly || (sharedLogin && !cookie.name.startsWith("passport_csrf"))) append("; HttpOnly")
+        }
+        if (changedLogin || existing.isNullOrEmpty() || domain == site.domain) {
+            manager.setCookie(origin, header(scoped = true))
+        }
+        // An explicitly www-scoped export stays scoped. Only the write host needs a second copy.
+        if (repair && domain != site.domain) manager.setCookie(writeOrigin, header(scoped = false))
+        wrote = true
+    }
+    if (wrote) manager.flush()
+    return changedLogin
+}
+
 /**
  * Configures the hidden reverse-bridge WebView with storage and third-party cookie support so
  * cross-origin QR sessions (e.g. creator.douyin.com <-> sso.douyin.com) work on Android 9 TV (#477).
@@ -345,8 +485,42 @@ internal fun configureReverseWebView(
     view.settings.javaScriptEnabled = true
     view.settings.domStorageEnabled = true
     view.settings.databaseEnabled = true
+    view.settings.useWideViewPort = true
+    view.settings.loadWithOverviewMode = true
+    view.settings.javaScriptCanOpenWindowsAutomatically = false
     runCatching {
         cookieManager?.setAcceptCookie(true)
         cookieManager?.setAcceptThirdPartyCookies(view, true)
     }
+}
+
+/**
+ * Reads cookies for [url] plus the site's primary cookie origin when [url] is a subdomain
+ * (e.g. creator.douyin.com / sso.douyin.com -> https://www.douyin.com/) so cross-subdomain
+ * login cookies like `sessionid` are never missed on Android 9/10 WebViews (#574).
+ */
+internal fun collectCookiesForUrl(
+    url: String,
+    cookieManager: CookieManager? = runCatching { CookieManager.getInstance() }.getOrNull(),
+): List<String> {
+    if (cookieManager == null) return emptyList()
+    runCatching { cookieManager.flush() }
+    val urls = buildList {
+        add(url)
+        val site = WebLoginSite.entries.firstOrNull { it.allowsNavigation(url) }
+        if (site != null && site.cookieUrl != url) add(site.cookieUrl)
+    }
+    val merged = LinkedHashMap<String, String>()
+    for (u in urls) {
+        val raw = runCatching { cookieManager.getCookie(u) }.getOrNull().orEmpty()
+        for (part in raw.split(';')) {
+            val trimmed = part.trim()
+            val eq = trimmed.indexOf('=')
+            if (eq > 0) {
+                val name = trimmed.substring(0, eq).trim()
+                if (name.isNotEmpty()) merged[name] = trimmed
+            }
+        }
+    }
+    return merged.values.toList()
 }

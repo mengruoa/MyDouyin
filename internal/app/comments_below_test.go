@@ -26,8 +26,10 @@ func TestCommentsBelowTheVideo(t *testing.T) {
 	}
 	click("设置")
 	click("播放与弹幕")
-	click("互动面板位置选择")
-	click("下方")
+	tvClickScrolled(t, a, tt, "互动面板位置选择")
+	tt.Frame()
+	tvClickScrolled(t, a, tt, "下方")
+	tt.Frame()
 	click("关闭设置")
 	if !a.commentsBelow {
 		t.Fatal("互动面板位置 下方 not chosen")
@@ -143,6 +145,47 @@ func TestCommentsWidthBesideTheVideo(t *testing.T) {
 	settle()
 	if a.commentsW != 0 || 1100-16-panelX() != sideW(1100) {
 		t.Fatalf("double click: kept %v, %v wide", a.commentsW, 1100-16-panelX())
+	}
+}
+
+// The comments' edge stays under the pointer: dragged past the widest they go
+// and back to where the press began, they are as wide as they were.
+func TestCommentsEdgeFollowsThePointerBack(t *testing.T) {
+	t.Parallel()
+	p := stub("推荐", 3)
+	a := withRoots(&app{pages: []*page{p}, settingsFile: t.TempDir() + "/settings.json"})
+	tt := newTester(a)
+	a.sheet = &sheet{done: true, v: p.list[0].v, items: []dy.Comment{{ID: "a", Author: "网友", Text: "第一条评论"}}}
+	settle := func() {
+		tt.Frame()
+		tt.Advance(videoSheetMotion.Duration)
+		tt.Advance(videoSheetMotion.Duration)
+	}
+	settle()
+	edgeX := func() float32 {
+		t.Helper()
+		edge, ok := tt.Access("评论区宽度分隔条")
+		if !ok {
+			t.Fatalf("no edge to drag beside the video: %q", tt.Texts())
+		}
+		return edge.Bounds.X
+	}
+	x0 := edgeX()
+	tt.Press(x0+4, 300)
+	for x := x0 + 4; x > x0-600; x -= 50 { // far past the widest the comments go
+		tt.Move(x, 300)
+	}
+	if w := 1100 - 16 - edgeX(); w > commentsMaxW {
+		t.Fatalf("the comments went %v wide, past the widest, %v", w, commentsMaxW)
+	}
+	for x := x0 - 600; x < x0+4; x += 50 {
+		tt.Move(x, 300)
+	}
+	tt.Move(x0+4, 300)
+	tt.Release(x0+4, 300)
+	settle()
+	if got := edgeX(); got < x0-1 || got > x0+1 {
+		t.Fatalf("back where the press began, the edge is at %v, want %v", got, x0)
 	}
 }
 

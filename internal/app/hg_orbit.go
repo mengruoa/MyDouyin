@@ -110,12 +110,12 @@ func (h *hgApp) orbitStep() int {
 }
 
 func (h *hgApp) trackOrbitCards() []hgOrbitCard {
-	if h == nil || h.hist == nil {
+	if h == nil {
 		return nil
 	}
 	seen := map[string]bool{}
 	var out []hgOrbitCard
-	add := func(e hg.WatchEntry, isFav bool) {
+	add := func(e hgTrackEntry, isFav bool) {
 		if e.SeriesID == "" || seen[e.SeriesID] {
 			return
 		}
@@ -128,19 +128,14 @@ func (h *hgApp) trackOrbitCards() []hgOrbitCard {
 			prog = "已追剧"
 		}
 		out = append(out, hgOrbitCard{
-			series: hg.Series{
-				ID:           e.SeriesID,
-				Title:        e.Title,
-				CoverURL:     e.CoverURL,
-				EpisodeCount: e.EpisodeCount,
-			},
+			series:   e.series(),
 			progress: prog,
 		})
 	}
-	for _, e := range h.hist.Favorites() {
+	for _, e := range hgMergedFavorites(h) {
 		add(e, true)
 	}
-	for _, e := range h.hist.Recent() {
+	for _, e := range hgMergedHistory(h) {
 		add(e, false)
 	}
 	return out
@@ -489,6 +484,7 @@ func (a *app) hgOrbitCenterHub(c *ui.Context, h *hgApp, w, hWin float32) {
 			if a.query != "" {
 				if iconButton(c.Key("hg-orbit-clear"), iconClose, 13, pal.muted, "清空搜索").Clicked() {
 					a.query = ""
+					a.cancelSuggestions()
 					h.sugs, h.sugFor = nil, ""
 				}
 				return

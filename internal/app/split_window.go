@@ -72,7 +72,7 @@ func (a *app) toggleSideMute() {
 }
 
 func (a *app) nudgeSideVolume(d float64) {
-	a.setSideVolume(a.sideVolume()+d, false)
+	a.setSideVolume(nudgedVolume(a.sideVolume(), d), false)
 }
 
 // ensureSplitWindow creates a.splitWin on the single running process when
@@ -361,7 +361,7 @@ func (a *app) splitWindowView(c *ui.Context) {
 	t.Accent, t.AccentText = pal.accent, white
 	t.Inverse, t.InverseText = onOff(pal.dark, white, ui.Hex("#11141e")), onOff(pal.dark, ui.Hex("#11141e"), white)
 	t.Selection = pal.accent.Alpha(0.35)
-	t.Font = appFont
+	t.Font = a.effectiveUIFont()
 	if a.splitWin != nil && a.split.winBg != pal.bgHex {
 		a.split.winBg = pal.bgHex
 		_ = a.splitWin.SetBackgroundColor(pal.bgHex)
@@ -393,7 +393,7 @@ func (a *app) splitWindowView(c *ui.Context) {
 	c.OnWindowShortcut(ui.Cmd, ui.KeyMinus, func() { a.stepZoom(-1); a.redraw() })
 	c.OnWindowShortcut(ui.Cmd, ui.Key0, func() { a.stepZoom(0); a.redraw() })
 
-	root := ui.Box(c.Key("split-win-root")).Fill()
+	root := ui.Box(c.Key("split-win-root")).Fill().Font(t.Font)
 	a.dragTrack.watch(root)
 
 	if !textFocused {
@@ -425,21 +425,14 @@ func (a *app) splitWindowView(c *ui.Context) {
 				}
 			})
 		}
+		if book && a.fq != nil && a.fqTTSActiveForReader(a.fq, &a.fq.reader) {
+			a.volumeKeys(c, false, a.nudgeSideVolume)
+		}
 		if !book && !picking {
-			c.OnShortcut(0, ui.KeyUp, func() {
-				a.nudgeSideVolume(0.1)
+			a.volumeKeys(c, true, func(d float64) {
+				a.nudgeSideVolume(d)
 				a.redraw()
 			})
-			c.OnShortcut(0, ui.KeyDown, func() {
-				a.nudgeSideVolume(-0.1)
-				a.redraw()
-			})
-			for _, k := range a.bound(actVolumeUp).combos {
-				c.OnShortcut(k.mods, k.key, func() { a.nudgeSideVolume(0.1); a.redraw() })
-			}
-			for _, k := range a.bound(actVolumeDown).combos {
-				c.OnShortcut(k.mods, k.key, func() { a.nudgeSideVolume(-0.1); a.redraw() })
-			}
 			if !sp.live && sp.seek != nil {
 				c.OnShortcut(0, ui.KeyLeft, func() {
 					sp.seek(max(0, sp.at-5*time.Second))
@@ -536,6 +529,10 @@ func (a *app) detachedSideHeader(c *ui.Context, sp sidePlay, book bool, sideW fl
 		}
 		if actionBtn("split-win-swap", iconSwap, "与主屏互换", "交换主窗口与副屏窗口的内容和音量", false) {
 			a.splitSwap()
+		}
+		if actionBtn("split-win-close-main", iconCloseMain, "关闭主栏", "关闭主栏，将副屏内容移回主窗口", false) {
+			a.splitCloseMain()
+			return
 		}
 	}
 	if actionBtn("split-win-dock", iconPipBack, "收回分屏", "收回主窗口并排分屏（播放不中断）", false) {

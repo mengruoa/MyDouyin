@@ -235,6 +235,16 @@ type fqMatchRange struct {
 	hi int // exclusive into matches
 }
 
+type fqPagedGesture struct {
+	active bool
+	startX float32
+	startY float32
+}
+
+// fqShieldPointer leaves pointer presses to interactive child widgets inside a
+// paged body while letting wheel events bubble to the enclosing handler.
+func fqShieldPointer(ui.InputEvent) bool { return false }
+
 // fqReaderState holds active chapter-reader state inside fqApp.
 type fqReaderState struct {
 	sourceID string
@@ -270,14 +280,25 @@ type fqReaderState struct {
 	paraMeasured   bool
 	paraYMonotonic bool
 	layoutDone     bool
-	viewportH    float32
-	pageIdx      int
-	totalPages   int
-	pageStep     float32
-	pageSnap     bool
-	lastPageMode string
-	lastWinW     float32
-	lastWinH     float32
+	viewportH      float32
+	pageIdx        int
+	turnID         int
+	turnDir        int
+	totalPages     int
+	pageStep       float32
+	pageSnap       bool
+	lastPageMode   string
+	lastWinW       float32
+	lastWinH       float32
+
+	stageBox         ui.Handle
+	bookLayout       *fqBookLayout
+	dualAnchorPara   int
+	lastDualWheelAt  time.Time
+	lastObservedPage int
+	pagedGesture     fqPagedGesture
+	chromeHidden     bool
+	lastChromeHidden bool
 
 	// Typography local option (default false => indent CJK paragraphs with 2em)
 	noIndent bool
@@ -431,10 +452,19 @@ func (a *app) fqOpenChapterAt(sourceID, bookID, itemID string, order, targetPara
 	rd.paraYMonotonic = false
 	rd.layoutDone = false
 	rd.pageIdx = 0
+	rd.turnID, rd.turnDir = 0, 0
 	rd.totalPages = 1
 	rd.pageSnap = false
+	rd.bookLayout = nil
+	rd.dualAnchorPara = -1
+	rd.lastDualWheelAt = time.Time{}
+	rd.pagedGesture = fqPagedGesture{}
+	if enteringReader || !sameBook {
+		rd.chromeHidden = false
+	}
 	rd.dirtyProgress = false
 	rd.lastObservedY = 0
+	rd.lastObservedPage = 0
 	rd.lastMoveAt = time.Time{}
 
 	rd.fontFamily = ""
@@ -1096,14 +1126,21 @@ func fqReaderTotalPages(maxY, step float32) int {
 	return int(math.Ceil(float64(maxY)/float64(step))) + 1
 }
 
-func (rd *fqReaderState) currentScrollRatio() float64 {
+func (rd *fqReaderState) scrollRatio() float64 {
 	if rd.scroll.MaxY <= 0.5 {
 		return 0
 	}
 	return fqClampRatio(float64(rd.scroll.Y) / float64(rd.scroll.MaxY))
 }
 
-func (rd *fqReaderState) currentParagraphIndex() int {
+func (rd *fqReaderState) currentScrollRatio() float64 {
+	if rd.dualActive() && rd.bookLayout != nil {
+		return rd.bookLayout.ratioAtPage(rd.pageIdx, rd.dualEffectiveCols())
+	}
+	return rd.scrollRatio()
+}
+
+func (rd *fqReaderState) scrollParagraphIndex() int {
 	if rd.chapter == nil || len(rd.chapter.Paragraphs) == 0 {
 		return 0
 	}
@@ -1135,8 +1172,21 @@ func (rd *fqReaderState) currentParagraphIndex() int {
 	if rd.scroll.MaxY <= 0.5 {
 		return 0
 	}
-	idx := int(math.Round(rd.currentScrollRatio() * float64(n-1)))
+	idx := int(math.Round(rd.scrollRatio() * float64(n-1)))
 	return max(0, min(n-1, idx))
+}
+
+func (rd *fqReaderState) currentParagraphIndex() int {
+	if rd.chapter == nil || len(rd.chapter.Paragraphs) == 0 {
+		return 0
+	}
+	if rd.dualActive() && rd.bookLayout != nil {
+		if rd.dualAnchorPara >= 0 && rd.bookLayout.paraOnSpread(rd.dualAnchorPara, rd.pageIdx) {
+			return max(0, min(len(rd.chapter.Paragraphs)-1, rd.dualAnchorPara))
+		}
+		return max(0, min(len(rd.chapter.Paragraphs)-1, rd.bookLayout.paraAtPage(rd.pageIdx)))
+	}
+	return rd.scrollParagraphIndex()
 }
 
 func (rd *fqReaderState) jumpToParagraph(paraIdx int, center, paged bool) {
@@ -1144,6 +1194,19 @@ func (rd *fqReaderState) jumpToParagraph(paraIdx int, center, paged bool) {
 		return
 	}
 	paraIdx = max(0, min(len(rd.chapter.Paragraphs)-1, paraIdx))
+	if rd.dualActive() {
+		rd.dualAnchorPara = paraIdx
+		if rd.bookLayout != nil {
+			rd.pageIdx = rd.bookLayout.spreadStartForPara(paraIdx, rd.dualEffectiveCols())
+			rd.pendingPara = -1
+			rd.pendingRestoreRatio = -1
+			return
+		}
+		rd.pendingPara = paraIdx
+		rd.pendingRestoreRatio = -1
+		rd.pendingJumpCenter = center
+		return
+	}
 	if rd.paraMeasured && paraIdx < len(rd.paraY) && rd.paraY[paraIdx] >= 0 && rd.scroll.MaxY > 0 {
 		targetY := rd.paraY[paraIdx] - 20
 		if center && rd.viewportH > 0 {
@@ -1174,6 +1237,31 @@ func (a *app) fqReaderStepPage(delta int) {
 	rd := &f.reader
 	nb := fqReaderNeighbors(f, rd)
 	total := max(1, rd.totalPages)
+	if a.fqPageModeValue() == fqPageModeDouble {
+		cols := max(1, rd.dualEffectiveCols())
+		rd.dualAnchorPara = -1
+		aligned := (max(0, rd.pageIdx) / cols) * cols
+		next := aligned + delta*cols
+		maxStart := ((total - 1) / cols) * cols
+		if next < 0 {
+			if nb.prevID != "" {
+				a.fqOpenChapter(rd.sourceID, rd.bookID, nb.prevID, nb.prevOrder)
+			} else {
+				rd.pageIdx = 0
+			}
+			return
+		}
+		if next >= total {
+			if nb.nextID != "" {
+				a.fqOpenChapter(rd.sourceID, rd.bookID, nb.nextID, nb.nextOrder)
+			} else {
+				rd.pageIdx = maxStart
+			}
+			return
+		}
+		rd.turnPage(next)
+		return
+	}
 	next := rd.pageIdx + delta
 	if next < 0 {
 		if nb.prevID != "" {
@@ -1195,31 +1283,203 @@ func (a *app) fqReaderStepPage(delta int) {
 		}
 		return
 	}
-	rd.pageIdx = next
+	rd.turnPage(next)
 	if rd.pageStep > 0 {
 		rd.scroll.Y = min(rd.scroll.MaxY, float32(rd.pageIdx)*rd.pageStep)
 	}
 	rd.pageSnap = true
 }
 
+// Only a page turn gets a new view identity. Restoring progress, resizing
+// and changing the font can also change pageIdx without turning a page.
+func (rd *fqReaderState) turnPage(next int) {
+	if next != rd.pageIdx {
+		rd.turnID++
+		rd.turnDir = onOff(next > rd.pageIdx, 1, -1)
+		rd.pageIdx = next
+	}
+}
+
+func (a *app) fqPageBody(c *ui.Context, rd *fqReaderState, rp fqReaderPalette, body func()) {
+	if a.fqPageAnimation == "" || !a.fqIsPagedMode() {
+		body()
+		return
+	}
+	var enter, exit ui.Motion
+	// Fade the old text out before showing the new lines to avoid ghosting.
+	duration := 90 * time.Millisecond
+	if a.fqPageAnimation == "slide" {
+		duration *= 2
+		dx := 100 * float32(rd.turnDir)
+		enter = ui.Motion{XPercent: dx, Opacity: 1}
+		exit = ui.Motion{XPercent: -dx, Opacity: 1}
+	}
+	// mygo retains the outgoing frame without its input handlers. The live
+	// page owns the scroll state even when the next key arrives mid-turn.
+	ui.Box(c.Key("fq-turn:" + rd.itemID + ":" + rd.lastPageMode + ":" + a.fqPageAnimation)).Fill().Clip().ChildExit(exit).Children(func() {
+		ui.Box(c.Key(rd.turnID)).Fill().Background(rp.bg).Transition(ui.ElementTransition{
+			Duration: duration, Enter: &enter, Exit: &exit, AfterExits: a.fqPageAnimation == "fade",
+		}).Children(body)
+	})
+}
+
+func (rd *fqReaderState) applyPageModeTransition(prevMode, nextMode string, step float32) {
+	if prevMode == "" || prevMode == nextMode {
+		rd.lastPageMode = nextMode
+		return
+	}
+	switch {
+	case prevMode == fqPageModeDouble:
+		if rd.chapter != nil && rd.pendingPara < 0 && rd.pendingRestoreRatio < 0 {
+			anchor := 0
+			if rd.bookLayout != nil {
+				anchor = rd.bookLayout.paraAtPage(rd.pageIdx)
+				if rd.dualAnchorPara >= 0 && rd.bookLayout.paraOnSpread(rd.dualAnchorPara, rd.pageIdx) {
+					anchor = rd.dualAnchorPara
+				}
+			}
+			rd.pendingPara = anchor
+			rd.pendingRestoreRatio = -1
+			rd.pendingJumpCenter = false
+		}
+		rd.paraMeasured = false
+		rd.paraYMonotonic = false
+		rd.pendingMeasureTries = 0
+		rd.layoutDone = false
+	case nextMode == fqPageModeDouble:
+		if rd.chapter != nil && rd.pendingPara < 0 && rd.pendingRestoreRatio < 0 {
+			rd.pendingPara = rd.scrollParagraphIndex()
+			rd.pendingRestoreRatio = -1
+			rd.pendingJumpCenter = false
+		}
+	case nextMode == fqPageModePaged && step > 0:
+		total := fqReaderTotalPages(rd.scroll.MaxY, step)
+		rd.totalPages = total
+		rd.pageIdx = max(0, min(total-1, int(math.Round(float64(rd.scroll.Y)/float64(step)))))
+		rd.scroll.Y = min(rd.scroll.MaxY, float32(rd.pageIdx)*step)
+		rd.pageSnap = true
+	}
+	if !isFQPagedMode(nextMode) {
+		rd.chromeHidden = false
+		rd.pagedGesture = fqPagedGesture{}
+	}
+	rd.lastPageMode = nextMode
+}
+
 func (a *app) fqReaderSetPageMode(mode string) {
 	mode = normalizeFQPageMode(mode)
-	if a.fqPageModeValue() == mode {
+	prevMode := a.fqPageModeValue()
+	if prevMode == mode {
+		if a.fq != nil && !isFQPagedMode(mode) {
+			a.fq.reader.chromeHidden = false
+			a.fq.reader.pagedGesture = fqPagedGesture{}
+		}
 		return
 	}
 	a.fqPageMode = mode
-	if a.fq == nil {
-		return
+	if a.fq != nil {
+		a.fq.reader.applyPageModeTransition(prevMode, mode, a.fq.reader.pageStep)
 	}
-	rd := &a.fq.reader
-	if mode == "paged" && rd.pageStep > 0 {
-		total := fqReaderTotalPages(rd.scroll.MaxY, rd.pageStep)
-		rd.totalPages = total
-		rd.pageIdx = max(0, min(total-1, int(math.Round(float64(rd.scroll.Y)/float64(rd.pageStep)))))
-		rd.scroll.Y = min(rd.scroll.MaxY, float32(rd.pageIdx)*rd.pageStep)
-		rd.pageSnap = true
+	a.saveSettings()
+}
+
+func (a *app) fqReaderChromeHidden(rd *fqReaderState) bool {
+	return rd != nil && rd.chromeHidden &&
+		a.fqIsPagedMode() && a.fqTapTurnValue() == fqTapTurnLCR &&
+		!rd.loading && rd.err == "" && rd.chapter != nil &&
+		!a.fqReaderHasOverlay()
+}
+
+func (a *app) fqHandlePagedWheel(c *ui.Context, rd *fqReaderState, ev ui.InputEvent) bool {
+	if ev.Kind != ui.InputScroll || ev.Mods&(ui.Shift|ui.Ctrl|ui.Alt|ui.Super) != 0 {
+		return false
 	}
-	rd.lastPageMode = mode
+	if ev.Momentum || rd == nil || rd.loading || rd.pendingPara >= 0 || rd.pendingRestoreRatio >= 0 {
+		return true
+	}
+	dir := 0
+	switch {
+	case ev.DY > 2 || ev.DX > 2:
+		dir = 1
+	case ev.DY < -2 || ev.DX < -2:
+		dir = -1
+	default:
+		return true
+	}
+	now := ev.Time
+	if now.IsZero() && c != nil {
+		now = c.Now()
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	if !rd.lastDualWheelAt.IsZero() && now.Sub(rd.lastDualWheelAt) < fqDualWheelCooldown {
+		return true
+	}
+	rd.lastDualWheelAt = now
+	a.fqReaderStepPage(dir)
+	return true
+}
+
+func (a *app) fqHandlePagedPointer(rd *fqReaderState, bounds ui.Rect, ev ui.InputEvent) bool {
+	if rd == nil || !a.fqIsPagedMode() || a.fqTapTurnValue() == fqTapTurnOff {
+		return false
+	}
+	switch ev.Kind {
+	case ui.InputPointerDown:
+		if ev.Button != 0 || ev.Mods != 0 {
+			return false
+		}
+		rd.pagedGesture = fqPagedGesture{active: true, startX: ev.X, startY: ev.Y}
+		return true
+	case ui.InputPointerMove:
+		return rd.pagedGesture.active
+	case ui.InputPointerUp:
+		if !rd.pagedGesture.active {
+			return false
+		}
+		startX, startY := rd.pagedGesture.startX, rd.pagedGesture.startY
+		rd.pagedGesture = fqPagedGesture{}
+		if ev.Canceled {
+			return true
+		}
+		dx, dy := ev.X-startX, ev.Y-startY
+		absDX, absDY := math.Abs(float64(dx)), math.Abs(float64(dy))
+		if absDX >= 40 && absDX > absDY*1.2 {
+			if dx < 0 {
+				a.fqReaderStepPage(1)
+			} else {
+				a.fqReaderStepPage(-1)
+			}
+			return true
+		}
+		if dx*dx+dy*dy <= 14*14 && bounds.W > 0 {
+			switch a.fqTapTurnValue() {
+			case fqTapTurnLR:
+				if ev.X < bounds.W/2 {
+					a.fqReaderStepPage(-1)
+				} else {
+					a.fqReaderStepPage(1)
+				}
+			case fqTapTurnLCR:
+				switch {
+				case ev.X < bounds.W/3:
+					a.fqReaderStepPage(-1)
+				case ev.X > bounds.W*2/3:
+					a.fqReaderStepPage(1)
+				default:
+					if rd.autoRead.active {
+						a.fqAutoReadTogglePause()
+					} else if !a.fqReaderHasOverlay() {
+						rd.chromeHidden = !rd.chromeHidden
+					}
+				}
+			}
+		}
+		return true
+	default:
+		return false
+	}
 }
 
 // --- Search helpers ---
@@ -1302,6 +1562,17 @@ func (rd *fqReaderState) ensureChapterMatches() {
 	}
 }
 
+func (rd *fqReaderState) jumpToMatch(m fqSearchMatch, paged bool) {
+	if rd.dualActive() && rd.bookLayout != nil {
+		rd.dualAnchorPara = m.paraIdx
+		rd.pageIdx = rd.bookLayout.spreadStartForParaByte(m.paraIdx, m.start, rd.dualEffectiveCols())
+		rd.pendingPara = -1
+		rd.pendingRestoreRatio = -1
+		return
+	}
+	rd.jumpToParagraph(m.paraIdx, true, paged)
+}
+
 func (rd *fqReaderState) stepMatch(delta int, paged bool) {
 	rd.ensureChapterMatches()
 	n := len(rd.matches)
@@ -1309,7 +1580,7 @@ func (rd *fqReaderState) stepMatch(delta int, paged bool) {
 		return
 	}
 	rd.matchIdx = (rd.matchIdx + delta%n + n) % n
-	rd.jumpToParagraph(rd.matches[rd.matchIdx].paraIdx, true, paged)
+	rd.jumpToMatch(rd.matches[rd.matchIdx], paged)
 }
 
 func (rd *fqReaderState) ensureCachedBookHits(svc *fq.Service) {
@@ -1340,17 +1611,23 @@ func (a *app) fqReaderJumpCachedHit(hit fq.CachedSearchHit) {
 		return
 	}
 	rd := &f.reader
-	paged := a.fqPageModeValue() == "paged"
+	paged := a.fqIsPagedMode()
 	rd.searchBookMode = false
 	if hit.ItemID == rd.itemID && rd.chapter != nil {
 		rd.ensureChapterMatches()
+		matched := false
 		for i, m := range rd.matches {
 			if m.paraIdx == hit.ParagraphIndex {
 				rd.matchIdx = i
+				matched = true
 				break
 			}
 		}
-		rd.jumpToParagraph(hit.ParagraphIndex, true, paged)
+		if matched {
+			rd.jumpToMatch(rd.matches[rd.matchIdx], paged)
+		} else {
+			rd.jumpToParagraph(hit.ParagraphIndex, true, paged)
+		}
 		return
 	}
 	a.fqOpenChapterAt(rd.sourceID, rd.bookID, hit.ItemID, hit.Order, hit.ParagraphIndex, true, false)
@@ -1467,7 +1744,7 @@ func (a *app) fqReaderJumpBookmark(bm fq.Bookmark) {
 	rd := &f.reader
 	rd.bookmarksOpen = false
 	rd.bmNoteBox.CancelFocus()
-	paged := a.fqPageModeValue() == "paged"
+	paged := a.fqIsPagedMode()
 	if bm.ItemID == rd.itemID && rd.chapter != nil {
 		rd.jumpToParagraph(bm.ParagraphIndex, false, paged)
 		return
@@ -1636,7 +1913,9 @@ func (a *app) fqReaderView(c *ui.Context) {
 	fontSize := float32(a.fqFontSizeValue())
 	lineH := a.fqLineHeightFloat()
 	pageMode := a.fqPageModeValue()
-	paged := pageMode == "paged"
+	dual := pageMode == fqPageModeDouble
+	singlePaged := pageMode == fqPageModePaged
+	paged := isFQPagedMode(pageMode)
 	commentsModal := a.fqCommentsLayoutValue() == fqCommentsLayoutModal
 	drawerW, commentsDocked := fqReaderDrawerWidth(winW)
 	if !rd.comments.open || commentsModal {
@@ -1659,96 +1938,106 @@ func (a *app) fqReaderView(c *ui.Context) {
 		rd.prepareChapter(rd.chapter)
 	}
 
-	// Capture committed viewport height from previous frame via ScrollState's Handle.
-	prevViewportH := max(float32(120), winH-topBarHeight-fqStatusBarHeight)
-	scrollLaidOut := false
-	if sb := rd.scroll.Bounds(c); sb.H > 40 {
-		prevViewportH = sb.H
-		scrollLaidOut = true
-	}
-	rd.viewportH = prevViewportH
-	rd.pageStep = fqReaderPageStep(prevViewportH, fontSize, lineH)
-	rd.totalPages = fqReaderTotalPages(rd.scroll.MaxY, rd.pageStep)
+	nb := fqReaderNeighbors(f, rd)
+	chromeHidden := a.fqReaderChromeHidden(rd)
+	chromeHiddenChanged := chromeHidden != rd.lastChromeHidden
+	winHChanged := rd.lastWinH > 0 && math.Abs(float64(winH-rd.lastWinH)) > 0.5
+	resized := rd.lastWinW > 0 && rd.lastWinH > 0 && (math.Abs(float64(winW-rd.lastWinW)) > 0.5 || winHChanged)
 
-	// Detect page-mode changes initiated from Settings dialog.
-	if rd.lastPageMode != "" && rd.lastPageMode != pageMode && paged {
-		rd.pageIdx = max(0, min(rd.totalPages-1, int(math.Round(float64(rd.scroll.Y)/float64(rd.pageStep)))))
-		rd.pageSnap = true
+	if rd.lastPageMode != "" && rd.lastPageMode != pageMode {
+		chromeReserve := onOff[float32](chromeHidden, 0, topBarHeight+fqStatusBarHeight)
+		step := fqReaderPageStep(max(float32(120), winH-chromeReserve), fontSize, lineH)
+		if sb := rd.scroll.Bounds(c); sb.H > 40 {
+			step = fqReaderPageStep(sb.H, fontSize, lineH)
+		}
+		rd.applyPageModeTransition(rd.lastPageMode, pageMode, step)
 	}
 	rd.lastPageMode = pageMode
 
-	// Detect window resize so paged mode clamps cleanly to the new layout bounds.
-	resized := rd.lastWinW > 0 && rd.lastWinH > 0 && (math.Abs(float64(winW-rd.lastWinW)) > 0.5 || math.Abs(float64(winH-rd.lastWinH)) > 0.5)
-	rd.lastWinW, rd.lastWinH = winW, winH
+	var stageH float32
+	if dual {
+		stageH = a.fqReaderSyncDualLayout(c, f, rd, nb, bodyW, winH, winHChanged, chromeHidden, chromeHiddenChanged, fontSize, lineH)
+	} else {
+		chromeReserve := onOff[float32](chromeHidden, 0, topBarHeight+fqStatusBarHeight)
+		prevViewportH := max(float32(120), winH-chromeReserve)
+		scrollLaidOut := false
+		if sb := rd.scroll.Bounds(c); sb.H > 40 {
+			if !chromeHiddenChanged {
+				prevViewportH = sb.H
+			}
+			scrollLaidOut = true
+		}
+		rd.viewportH = prevViewportH
+		rd.pageStep = fqReaderPageStep(prevViewportH, fontSize, lineH)
+		rd.totalPages = fqReaderTotalPages(rd.scroll.MaxY, rd.pageStep)
 
-	// Apply pending progress restoration or explicit paragraph jump once laid out.
-	// Guard on scrollLaidOut (ScrollState Handle has committed Bounds().H > 0) so
-	// a same-frame rebuild pass before layout runs cannot clear pendingPara early.
-	if rd.chapter != nil && (rd.pendingPara >= 0 || rd.pendingRestoreRatio >= 0) {
-		switch {
-		case scrollLaidOut && rd.scroll.MaxY > 0.5 && rd.pendingRestoreRatio < 0 && rd.pendingPara > 0 && !rd.paraMeasured && rd.pendingMeasureTries < 2:
-			// Wait one layout pass so paragraph Bounds() populate exact paraY.
-			rd.pendingMeasureTries++
-			c.AnimationFrame()
-		case scrollLaidOut && rd.scroll.MaxY > 0.5:
-			var targetY float32
-			if rd.pendingRestoreRatio > 0 {
-				targetY = float32(rd.pendingRestoreRatio) * rd.scroll.MaxY
-			} else if rd.pendingPara >= 0 && rd.paraMeasured && rd.pendingPara < len(rd.paraY) && rd.paraY[rd.pendingPara] >= 0 {
-				targetY = rd.paraY[rd.pendingPara] - 20
-				if rd.pendingJumpCenter {
-					targetY = rd.paraY[rd.pendingPara] - rd.viewportH*0.36
+		if rd.chapter != nil && (rd.pendingPara >= 0 || rd.pendingRestoreRatio >= 0) {
+			switch {
+			case scrollLaidOut && rd.scroll.MaxY > 0.5 && rd.pendingRestoreRatio < 0 && rd.pendingPara > 0 && !rd.paraMeasured && rd.pendingMeasureTries < 2:
+				rd.pendingMeasureTries++
+				c.AnimationFrame()
+			case scrollLaidOut && rd.scroll.MaxY > 0.5:
+				var targetY float32
+				if rd.pendingRestoreRatio > 0 {
+					targetY = float32(rd.pendingRestoreRatio) * rd.scroll.MaxY
+				} else if rd.pendingPara >= 0 && rd.paraMeasured && rd.pendingPara < len(rd.paraY) && rd.paraY[rd.pendingPara] >= 0 {
+					targetY = rd.paraY[rd.pendingPara] - 20
+					if rd.pendingJumpCenter {
+						targetY = rd.paraY[rd.pendingPara] - rd.viewportH*0.36
+					}
+				} else if rd.pendingPara > 0 && len(rd.chapter.Paragraphs) > 1 {
+					frac := float32(rd.pendingPara) / float32(len(rd.chapter.Paragraphs)-1)
+					targetY = frac * rd.scroll.MaxY
 				}
-			} else if rd.pendingPara > 0 && len(rd.chapter.Paragraphs) > 1 {
-				frac := float32(rd.pendingPara) / float32(len(rd.chapter.Paragraphs)-1)
-				targetY = frac * rd.scroll.MaxY
+				targetY = max(float32(0), min(rd.scroll.MaxY, targetY))
+				if singlePaged {
+					rd.pageIdx = max(0, min(rd.totalPages-1, int(targetY/rd.pageStep)))
+					rd.scroll.Y = min(rd.scroll.MaxY, float32(rd.pageIdx)*rd.pageStep)
+				} else {
+					rd.scroll.Y = targetY
+				}
+				rd.lastObservedY = rd.scroll.Y
+				rd.dirtyProgress = false
+				rd.lastSavedPara = rd.currentParagraphIndex()
+				rd.lastSavedRatio = rd.currentScrollRatio()
+				rd.pendingPara = -1
+				rd.pendingRestoreRatio = -1
+				rd.pendingJumpCenter = false
+				rd.pendingMeasureTries = 0
+			case scrollLaidOut && rd.layoutDone:
+				rd.pendingPara = -1
+				rd.pendingRestoreRatio = -1
+				rd.pendingJumpCenter = false
+				rd.pendingMeasureTries = 0
+			default:
+				c.AnimationFrame()
 			}
-			targetY = max(float32(0), min(rd.scroll.MaxY, targetY))
-			if paged {
-				rd.pageIdx = max(0, min(rd.totalPages-1, int(targetY/rd.pageStep)))
+		}
+
+		if singlePaged {
+			if chromeHiddenChanged {
+				rd.pageSnap = true
+			}
+			if rd.pageIdx >= rd.totalPages {
+				rd.pageIdx = rd.totalPages - 1
+				rd.pageSnap = true
+			}
+			if rd.pageIdx < 0 {
+				rd.pageIdx = 0
+				rd.pageSnap = true
+			}
+			if rd.pageSnap {
 				rd.scroll.Y = min(rd.scroll.MaxY, float32(rd.pageIdx)*rd.pageStep)
-			} else {
-				rd.scroll.Y = targetY
+				rd.pageSnap = false
+			} else if rd.scroll.MaxY > 0.5 && math.Abs(float64(rd.scroll.Y-rd.prevScrollY)) > 1 {
+				rd.pageIdx = max(0, min(rd.totalPages-1, int(math.Round(float64(rd.scroll.Y)/float64(rd.pageStep)))))
 			}
-			rd.lastObservedY = rd.scroll.Y
-			rd.dirtyProgress = false
-			rd.lastSavedPara = rd.currentParagraphIndex()
-			rd.lastSavedRatio = rd.currentScrollRatio()
-			rd.pendingPara = -1
-			rd.pendingRestoreRatio = -1
-			rd.pendingJumpCenter = false
-			rd.pendingMeasureTries = 0
-		case scrollLaidOut && rd.layoutDone:
-			// Entire chapter genuinely fits in one viewport; nothing further to scroll.
-			rd.pendingPara = -1
-			rd.pendingRestoreRatio = -1
-			rd.pendingJumpCenter = false
-			rd.pendingMeasureTries = 0
-		default:
-			c.AnimationFrame()
 		}
 	}
 
-	// Keep paged index clamped and synced with scroll.Y.
-	if paged {
-		if rd.pageIdx >= rd.totalPages {
-			rd.pageIdx = rd.totalPages - 1
-			rd.pageSnap = true
-		}
-		if rd.pageIdx < 0 {
-			rd.pageIdx = 0
-			rd.pageSnap = true
-		}
-		if rd.pageSnap {
-			rd.scroll.Y = min(rd.scroll.MaxY, float32(rd.pageIdx)*rd.pageStep)
-			rd.pageSnap = false
-		} else if rd.scroll.MaxY > 0.5 && math.Abs(float64(rd.scroll.Y-rd.prevScrollY)) > 1 {
-			// User scrolled via wheel/trackpad; update displayed page index.
-			rd.pageIdx = max(0, min(rd.totalPages-1, int(math.Round(float64(rd.scroll.Y)/float64(rd.pageStep)))))
-		}
-	}
-
-	if resized && paged {
+	rd.lastWinW, rd.lastWinH = winW, winH
+	rd.lastChromeHidden = chromeHidden
+	if (resized || chromeHiddenChanged) && paged {
 		c.AnimationFrame()
 	}
 
@@ -1757,7 +2046,6 @@ func (a *app) fqReaderView(c *ui.Context) {
 	// side pane so reader shortcuts never steal keys from the main pane.
 	// Use OnWindowShortcut because fqReaderView renders inside fqView's Box
 	// subtree while focus may sit elsewhere or nowhere.
-	nb := fqReaderNeighbors(f, rd)
 	if !a.fqReaderModalBlocked() && (!a.fqBeside() || a.split.zoomed) {
 		inputActive := f.inputFocused(c) || c.FocusTakesText()
 		for _, k := range a.bound(actFQFind).combos {
@@ -1825,6 +2113,13 @@ func (a *app) fqReaderView(c *ui.Context) {
 			bindFQ(actFQNextChapter, true, nextChapter)
 			bindFQ(actFQBookmark, true, func() { a.fqReaderToggleQuickBookmark() })
 			bindFQ(actFQTTSToggle, true, func() { a.fqTTSToggle() })
+			if a.fqTTSActiveForReader(f, rd) {
+				nudge := a.nudgeVolume
+				if a.fqBeside() {
+					nudge = a.nudgeSideVolume
+				}
+				a.volumeKeys(c, false, nudge)
+			}
 		}
 	}
 
@@ -1837,8 +2132,17 @@ func (a *app) fqReaderView(c *ui.Context) {
 		if now.IsZero() {
 			now = time.Now()
 		}
-		if math.Abs(float64(rd.scroll.Y-rd.lastObservedY)) > 1 {
+		moved := false
+		if dual {
+			if rd.bookLayout != nil && rd.pageIdx != rd.lastObservedPage {
+				rd.lastObservedPage = rd.pageIdx
+				moved = true
+			}
+		} else if math.Abs(float64(rd.scroll.Y-rd.lastObservedY)) > 1 {
 			rd.lastObservedY = rd.scroll.Y
+			moved = true
+		}
+		if moved {
 			rd.lastMoveAt = now
 			rd.dirtyProgress = true
 			f.progressSync.idleDirty = true
@@ -1879,9 +2183,11 @@ func (a *app) fqReaderView(c *ui.Context) {
 
 	ui.Box(c.Key("fq-reader-root")).Fill().Background(rp.bg).Children(func() {
 		ui.Column(c.Key("fq-reader-frame")).Fill().Children(func() {
-			a.fqReaderTopBar(c, f, rd, rp, winW, leftInset, rightInset)
-			ui.Box(c).Height(1).Background(rp.hairline)
-			a.fqReaderCloudProgressBanner(c, f, rd, rp, leftInset, rightInset)
+			if !chromeHidden {
+				a.fqReaderTopBar(c, f, rd, rp, winW, leftInset, rightInset)
+				ui.Box(c).Height(1).Background(rp.hairline)
+				a.fqReaderCloudProgressBanner(c, f, rd, rp, leftInset, rightInset)
+			}
 
 			// Main chapter body region (splits side-by-side with comment drawer when winW >= 860).
 			renderStageBody := func() {
@@ -1901,8 +2207,16 @@ func (a *app) fqReaderView(c *ui.Context) {
 						ui.Text(c, tl("暂无章节内容")).FontSize(13.5).TextColor(rp.muted)
 					})
 				default:
-					a.fqReaderBody(c, f, rd, rp, nb, sidePad, fontSize, lineH, paged)
-					if paged {
+					a.fqPageBody(c, rd, rp, func() {
+						if dual {
+							a.fqReaderDualBody(c, f, rd, rp, nb, bodyW, stageH, fontSize, lineH)
+						} else {
+							a.fqReaderBody(c, f, rd, rp, nb, bodyW, sidePad, fontSize, lineH, singlePaged)
+						}
+					})
+					if dual {
+						a.fqReaderPageEdgeZones(c, rd, rp, nb, rd.dualEdgeZonePad(bodyW))
+					} else if singlePaged {
 						a.fqReaderPageEdgeZones(c, rd, rp, nb, sidePad)
 					}
 				}
@@ -1910,19 +2224,21 @@ func (a *app) fqReaderView(c *ui.Context) {
 			}
 			if rd.comments.open && commentsDocked {
 				ui.Row(c.Key("fq-reader-stage-row")).Grow(1).MinHeight(0).Clip().Children(func() {
-					ui.Box(c.Key("fq-reader-stage")).Grow(1).MinWidth(0).FillHeight().Clip().Children(renderStageBody)
+					ui.Box(c.Key("fq-reader-stage")).Bind(&rd.stageBox).Grow(1).MinWidth(0).FillHeight().Clip().Children(renderStageBody)
 					a.fqReaderCommentsDockedPane(c, f, rd, rp, drawerW)
 				})
 			} else {
-				ui.Box(c.Key("fq-reader-stage")).Grow(1).MinHeight(0).Clip().Children(renderStageBody)
+				ui.Box(c.Key("fq-reader-stage")).Bind(&rd.stageBox).Grow(1).MinHeight(0).Clip().Children(renderStageBody)
 			}
 
-			if paged && rd.autoRead.active && rd.autoRead.pageDuration > 0 {
-				fqAutoReadPagedProgressBar(c, rd, rp, paged)
-			} else {
-				ui.Box(c).Height(1).Background(rp.hairline)
+			if !chromeHidden {
+				if paged && rd.autoRead.active && rd.autoRead.pageDuration > 0 {
+					fqAutoReadPagedProgressBar(c, rd, rp, paged)
+				} else {
+					ui.Box(c).Height(1).Background(rp.hairline)
+				}
+				a.fqReaderStatusStrip(c, f, rd, rp, nb, paged, leftInset)
 			}
-			a.fqReaderStatusStrip(c, f, rd, rp, nb, paged, leftInset)
 		})
 
 		// Overlays (scrims + drawers + popovers + search bar)
@@ -2025,7 +2341,7 @@ func fqShouldAutoAdvanceScroll(ev ui.InputEvent, rd *fqReaderState, nextID strin
 	return rd.scroll.Y >= rd.scroll.MaxY-2
 }
 
-func (a *app) fqReaderBody(c *ui.Context, f *fqApp, rd *fqReaderState, rp fqReaderPalette, nb fqNeighborInfo, sidePad, fontSize, lineH float32, paged bool) {
+func (a *app) fqReaderBody(c *ui.Context, f *fqApp, rd *fqReaderState, rp fqReaderPalette, nb fqNeighborInfo, bodyW, sidePad, fontSize, lineH float32, paged bool) {
 	ch := rd.chapter
 	prevScrollY := rd.prevScrollY
 	a.fqSyncParaBubbles(f)
@@ -2045,8 +2361,18 @@ func (a *app) fqReaderBody(c *ui.Context, f *fqApp, rd *fqReaderState, rp fqRead
 	}
 	sc := ui.Scroll(c.Key(scrollKey)).Fill().TrackScroll(&rd.scroll).
 		AlignItems(ui.Stretch).Padding(0, sidePad-extraRight, 0, sidePad)
+	bodyBounds := sc.Bounds()
+	if bodyBounds.W <= 0 || math.Abs(float64(bodyBounds.W-bodyW)) > 1 {
+		bodyBounds.W = bodyW
+	}
 	if paged {
 		sc.Scrollbars(false)
+		sc.HandleInput(func(ev ui.InputEvent) bool {
+			if a.fqHandlePagedWheel(c, rd, ev) {
+				return true
+			}
+			return a.fqHandlePagedPointer(rd, bodyBounds, ev)
+		})
 	} else {
 		sc.HandleInput(func(ev ui.InputEvent) bool {
 			if !fqShouldAutoAdvanceScroll(ev, rd, nb.nextID) {
@@ -2056,7 +2382,8 @@ func (a *app) fqReaderBody(c *ui.Context, f *fqApp, rd *fqReaderState, rp fqRead
 			return true
 		})
 	}
-	if rd.autoRead.active {
+	tapTurnOn := paged && a.fqTapTurnValue() != fqTapTurnOff
+	if rd.autoRead.active && !tapTurnOn {
 		sc.OnClick(func() {
 			a.fqAutoReadTogglePause()
 		})
@@ -2072,8 +2399,8 @@ func (a *app) fqReaderBody(c *ui.Context, f *fqApp, rd *fqReaderState, rp fqRead
 	highlightActive := rd.searchOpen && !rd.searchBookMode && len(rd.matches) > 0 && len(rd.paraMatchRange) == len(rd.trimmedParas)
 	ttsPara, ttsHighlighted := a.fqTTSHighlightPara(f, rd)
 	ttsBarOpen := a.fqTTSActiveForReader(f, rd)
-	customFont := rd.fontFamily
-	selectable := !ch.FontUnmapped && !rd.autoRead.active
+	customFont := a.fqBodyFont(rd)
+	selectable := !ch.FontUnmapped && !rd.autoRead.active && !tapTurnOn
 	indentOn := !rd.noIndent
 	paraGap := fontSize * 0.72
 	bubbleBottom := max(float32(1), paraGap-2)
@@ -2091,6 +2418,9 @@ func (a *app) fqReaderBody(c *ui.Context, f *fqApp, rd *fqReaderState, rp fqRead
 			}
 			if strings.TrimSpace(ch.Title) != "" {
 				t := rawText(c, ch.Title).FontSize(fontSize + 7).FontWeight(700).TextColor(rp.strong).LineHeight(1.32)
+				if customFont != "" {
+					t.Font(customFont)
+				}
 				if selectable {
 					t.Selectable().SelectionColor(selColor)
 				}
@@ -2198,18 +2528,16 @@ func (a *app) fqReaderBody(c *ui.Context, f *fqApp, rd *fqReaderState, rp fqRead
 			row.Children(func() {
 				switch {
 				case isTTSPara:
-					ui.Box(c.Key("fq-tts-active-para")).Padding(6, 10, 6, 12).Radius(6).
+					ui.Box(c.Key("fq-tts-active-para")).Padding(6, 10, 6, 10).Radius(6).
 						Background(rp.accent.Alpha(onOff[float32](rp.dark, 0.16, 0.10))).Children(func() {
-						ui.Box(c).Absolute().Left(0).Top(5).Bottom(5).Width(3).Radius(1.5).Background(rp.accent)
 						renderPara()
 					})
 					if hasParaBubble {
 						a.fqReaderParaBubble(c, rd, rp, i, paraMeta, paraGap+6)
 					}
 				case isCommentPara:
-					ui.Box(c.Key("fq-cm-active-para")).Padding(4, 8, 4, 10).Radius(6).
+					ui.Box(c.Key("fq-cm-active-para")).Padding(4, 8, 4, 8).Radius(6).
 						Background(rp.accent.Alpha(onOff[float32](rp.dark, 0.11, 0.065))).Children(func() {
-						ui.Box(c).Absolute().Left(0).Top(4).Bottom(4).Width(2.5).Radius(1.25).Background(rp.accent.Alpha(0.75))
 						renderPara()
 					})
 					if hasParaBubble {
@@ -2296,7 +2624,7 @@ func (a *app) fqReaderFontBanner(c *ui.Context, f *fqApp, rd *fqReaderState, rp 
 		ui.Icon(c, iconInfo).Size(14, 14).TextColor(rp.accent).Shrink(0)
 		ui.Text(c, tl(msg)).FontSize(12).TextColor(rp.muted).LineHeight(1.4).Grow(1).Shrink(1).MinWidth(0)
 		if rd.fontErr != "" && ch.RawFontURL != "" {
-			if fqReaderSmallBtn(c.Key("fq-rd-font-retry"), rp, "重试", false).Clicked() {
+			if fqReaderSmallBtn(c.Key("fq-rd-font-retry"), rp, "重试", false).HandleInput(fqShieldPointer).Clicked() {
 				a.fqReaderLoadFont(f, rd.gen, ch.FontID, ch.RawFontURL)
 			}
 		}
@@ -2328,15 +2656,15 @@ func (a *app) fqReaderLockedCard(c *ui.Context, rd *fqReaderState, rp fqReaderPa
 			ui.Text(c, tl(title)).FontSize(15).FontWeight(700).TextColor(rp.strong)
 			ui.Text(c, tl(body)).FontSize(13).LineHeight(1.55).TextColor(rp.muted).TextAlign(ui.Center).MaxWidth(440)
 			ui.Row(c).Margin(4, 0, 0, 0).Gap(10).Justify(ui.Center).AlignItems(ui.Center).Wrap().Children(func() {
-				if fqReaderPrimaryBtn(c.Key("fq-rd-lock-login"), rp, iconUser, "登录网页账号").Clicked() {
+				if fqReaderPrimaryBtn(c.Key("fq-rd-lock-login"), rp, iconUser, "登录网页账号").HandleInput(fqShieldPointer).Clicked() {
 					a.fqOpenAuthDialog()
 				}
 				if !isPaid {
-					if fqReaderOutlineBtn(c.Key("fq-rd-lock-src"), rp, iconLayers, "配置外部解析 / 书源").Clicked() {
+					if fqReaderOutlineBtn(c.Key("fq-rd-lock-src"), rp, iconLayers, "配置外部解析 / 书源").HandleInput(fqShieldPointer).Clicked() {
 						a.fqOpenSourcesDialog()
 					}
 				}
-				if fqReaderOutlineBtn(c.Key("fq-rd-lock-reload"), rp, nil, "重新加载").Clicked() {
+				if fqReaderOutlineBtn(c.Key("fq-rd-lock-reload"), rp, nil, "重新加载").HandleInput(fqShieldPointer).Clicked() {
 					a.fqOpenChapterAt(rd.sourceID, rd.bookID, rd.itemID, rd.order, -1, false, true)
 				}
 			})
@@ -2372,7 +2700,7 @@ func (a *app) fqReaderEndCard(c *ui.Context, rd *fqReaderState, rp fqReaderPalet
 		// Large primary "下一章" button showing next chapter title if known
 		if nb.nextID != "" {
 			nextBtn := ui.ButtonBase(c.Key("fq-next-ch")).Column().Padding(13, 22).Gap(3).Radius(12).
-				Center().FocusRing(false).Background(rp.accent).Label(tl("下一章"))
+				Center().FocusRing(false).Background(rp.accent).Label(tl("下一章")).HandleInput(fqShieldPointer)
 			if nextBtn.Hovered() {
 				nextBtn.Opacity(0.92)
 			}
@@ -2398,7 +2726,7 @@ func (a *app) fqReaderEndCard(c *ui.Context, rd *fqReaderState, rp fqReaderPalet
 		// Secondary row: 上一章 / 返回目录
 		ui.Row(c).Gap(10).Justify(ui.Center).AlignItems(ui.Center).Children(func() {
 			prevBtn := ui.ButtonBase(c.Key("fq-prev-ch")).Row().Height(36).PaddingX(18).Gap(6).Radius(10).
-				Center().FocusRing(false).Border(1, rp.hairline).Disabled(nb.prevID == "").Label(tl("上一章"))
+				Center().FocusRing(false).Border(1, rp.hairline).Disabled(nb.prevID == "").Label(tl("上一章")).HandleInput(fqShieldPointer)
 			prevBtn.Background(onOff(prevBtn.Hovered() && nb.prevID != "", rp.hover, rp.chrome))
 			prevBtn.Children(func() {
 				ui.Icon(c, iconBack).Size(13.5, 13.5).TextColor(onOff(nb.prevID == "", rp.faint, rp.muted))
@@ -2409,7 +2737,7 @@ func (a *app) fqReaderEndCard(c *ui.Context, rd *fqReaderState, rp fqReaderPalet
 			}
 
 			tocBtn := ui.ButtonBase(c.Key("fq-toc-back")).Row().Height(36).PaddingX(18).Gap(6).Radius(10).
-				Center().FocusRing(false).Border(1, rp.hairline).Label(tl("返回目录"))
+				Center().FocusRing(false).Border(1, rp.hairline).Label(tl("返回目录")).HandleInput(fqShieldPointer)
 			tocBtn.Background(onOff(tocBtn.Hovered(), rp.hover, rp.chrome))
 			tocBtn.Children(func() {
 				ui.Icon(c, fqIconTOC).Size(13.5, 13.5).TextColor(rp.muted)
@@ -2421,7 +2749,7 @@ func (a *app) fqReaderEndCard(c *ui.Context, rd *fqReaderState, rp fqReaderPalet
 
 			if fqNormSource(rd.sourceID) == fq.BuiltinSourceID {
 				cmBtn := ui.ButtonBase(c.Key("fq-end-comments")).Row().Height(36).PaddingX(16).Gap(6).Radius(10).
-					Center().FocusRing(false).Border(1, rp.hairline).Label(tl("查看本章评论"))
+					Center().FocusRing(false).Border(1, rp.hairline).Label(tl("查看本章评论")).HandleInput(fqShieldPointer)
 				cmBtn.Background(onOff(cmBtn.Hovered(), rp.hover, rp.chrome))
 				cmBtn.Children(func() {
 					ui.Icon(c, fqIconComment).Size(13.5, 13.5).TextColor(rp.muted)
@@ -2437,39 +2765,66 @@ func (a *app) fqReaderEndCard(c *ui.Context, rd *fqReaderState, rp fqReaderPalet
 }
 
 func (a *app) fqReaderPageEdgeZones(c *ui.Context, rd *fqReaderState, rp fqReaderPalette, nb fqNeighborInfo, sidePad float32) {
-	zoneW := max(float32(36), min(sidePad, 72))
+	zoneW := max(float32(44), min(sidePad, 72))
+	stepCols := 1
+	if a.fqPageModeValue() == fqPageModeDouble {
+		stepCols = max(1, rd.dualEffectiveCols())
+	}
 	canPrev := rd.pageIdx > 0 || nb.prevID != ""
-	canNext := rd.pageIdx+1 < max(1, rd.totalPages) || nb.nextID != ""
+	canNext := rd.pageIdx+stepCols < max(1, rd.totalPages) || nb.nextID != ""
+	chromeHidden := a.fqReaderChromeHidden(rd)
+	tapTurnOn := a.fqTapTurnValue() != fqTapTurnOff
 
-	if canPrev {
-		left := ui.ButtonBase(c.Key("fq-rd-page-prev")).Absolute().Top(0).Bottom(0).Left(0).Width(zoneW).
-			Center().FocusRing(false).Label(tl("上一页")).Tooltip(tl("上一页"))
-		if left.Hovered() {
-			left.Children(func() {
-				ui.Box(c).Size(32, 48).Radius(16).Center().Background(rp.chrome.Alpha(0.88)).
-					Border(1, rp.hairline).Children(func() {
-					ui.Icon(c, iconBack).Size(15, 15).TextColor(rp.strong)
-				})
-			})
+	renderEdge := func(key, label string, icon *ui.SVG, isLeft bool, delta int) {
+		btn := ui.ButtonBase(c.Key(key)).Absolute().Top(0).Bottom(0).Width(zoneW).
+			Center().FocusRing(false).Label(tl(label)).Tooltip(tl(label))
+		if isLeft {
+			btn.Left(0)
+		} else {
+			btn.Right(0)
 		}
-		if left.Clicked() {
-			a.fqReaderStepPage(-1)
+		btn.HandleInput(func(ev ui.InputEvent) bool {
+			return a.fqHandlePagedWheel(c, rd, ev)
+		})
+		var bg, bd, fg ui.Color
+		switch {
+		case btn.Hovered() || btn.Pressed():
+			bg = rp.chrome.Alpha(0.92)
+			bd = rp.hairline
+			fg = rp.strong
+		case chromeHidden:
+			bg = rp.chrome.Alpha(0.30)
+			bd = rp.hairline.Alpha(0.45)
+			fg = rp.muted.Alpha(0.48)
+		case tapTurnOn:
+			bg = rp.chrome.Alpha(0.62)
+			bd = rp.hairline.Alpha(0.82)
+			fg = rp.muted.Alpha(0.82)
+		default:
+			bg = rp.chrome.Alpha(0.45)
+			bd = rp.hairline.Alpha(0.65)
+			fg = rp.muted.Alpha(0.68)
+		}
+		anim := ui.Animation{Duration: 120 * time.Millisecond}
+		bg = btn.AnimateColor("bg", bg, anim)
+		bd = btn.AnimateColor("bd", bd, anim)
+		fg = btn.AnimateColor("fg", fg, anim)
+		btn.Children(func() {
+			ui.Box(c.Key("pill")).Size(34, 52).Radius(17).Center().
+				Background(bg).Border(1, bd).Children(func() {
+				ui.Icon(c, icon).Size(15, 15).TextColor(fg)
+			})
+		})
+		if btn.Clicked() {
+			a.fqReaderStepPage(delta)
 		}
 	}
+
+	if canPrev {
+		renderEdge("fq-rd-page-prev", "上一页", iconBack, true, -1)
+	}
 	if canNext {
-		right := ui.ButtonBase(c.Key("fq-rd-page-next")).Absolute().Top(0).Bottom(0).Right(0).Width(zoneW).
-			Center().FocusRing(false).Label(tl("下一页")).Tooltip(tl("下一页"))
-		if right.Hovered() {
-			right.Children(func() {
-				ui.Box(c).Size(32, 48).Radius(16).Center().Background(rp.chrome.Alpha(0.88)).
-					Border(1, rp.hairline).Children(func() {
-					ui.Icon(c, iconNext).Size(15, 15).TextColor(rp.strong)
-				})
-			})
-		}
-		if right.Clicked() {
-			a.fqReaderStepPage(1)
-		}
+		renderEdge("fq-rd-page-next", "下一页", iconNext, false, 1)
 	}
 }
 
@@ -2493,21 +2848,37 @@ func (a *app) fqReaderStatusStrip(c *ui.Context, f *fqApp, rd *fqReaderState, rp
 			rawText(c, fqPercentLabels[pct]).FontSize(11).TextColor(rp.faint).SingleLine()
 		})
 
-		// Center: page indicator in paged mode
+		dual := a.fqPageModeValue() == fqPageModeDouble
 		ui.Row(c).Justify(ui.Center).AlignItems(ui.Center).Grow(1).Basis(0).MinWidth(0).Children(func() {
 			if rd.chapter != nil {
-				if paged {
+				switch {
+				case dual:
+					total := max(1, rd.totalPages)
+					cur := max(1, min(total, rd.pageIdx+1))
+					if rd.dualEffectiveCols() == 2 && rd.pageIdx+1 < total {
+						lbl := fmt.Sprintf("第 %d–%d / %d 页", cur, min(total, cur+1), total)
+						ui.Text(c, tl(lbl)).FontSize(11).FontWeight(500).TextColor(rp.muted).SingleLine()
+					} else {
+						ui.Text(c, tl(rd.pageProgressLabel(cur, total))).FontSize(11).FontWeight(500).TextColor(rp.muted).SingleLine()
+					}
+				case paged:
 					total := max(1, rd.totalPages)
 					cur := max(1, min(total, rd.pageIdx+1))
 					ui.Text(c, tl(rd.pageProgressLabel(cur, total))).FontSize(11).FontWeight(500).TextColor(rp.muted).SingleLine()
-				} else if rd.chapterWordLabel != "" {
+				case rd.chapterWordLabel != "":
 					ui.Text(c, tl(rd.chapterWordLabel)).FontSize(11).TextColor(rp.faint).SingleLine()
 				}
 			}
 		})
 
-		// Right: source badge
-		ui.Row(c).Justify(ui.End).AlignItems(ui.Center).Grow(1).Basis(0).MinWidth(0).Children(func() {
+		ui.Row(c).Gap(6).Justify(ui.End).AlignItems(ui.Center).Grow(1).Basis(0).MinWidth(0).Children(func() {
+			if dual && rd.chapter != nil && rd.dualAutoFallback() {
+				ui.Row(c.Key("fq-rd-dual-fallback-pill")).Height(19).PaddingX(7).Radius(5).AlignItems(ui.Center).
+					Background(rp.accent.Alpha(onOff[float32](rp.dark, 0.14, 0.09))).
+					Border(1, rp.accent.Alpha(0.28)).Children(func() {
+					ui.Text(c, tl("窄窗自动单页")).FontSize(10).FontWeight(500).TextColor(rp.accent).SingleLine()
+				})
+			}
 			if badge, isRaw := fqSourceBadge(f, rd, rd.chapter); badge != "" {
 				ui.Row(c).Height(19).PaddingX(7).Radius(5).AlignItems(ui.Center).
 					Background(rp.hover).Border(1, rp.hairline).Children(func() {
@@ -2537,8 +2908,9 @@ func (a *app) fqReaderTypoPopover(c *ui.Context, rd *fqReaderState, rp fqReaderP
 	curTheme := a.fqPaperThemeValue()
 	curMode := a.fqPageModeValue()
 
-	ui.Column(c.Key("fq-rd-typo-pop")).Absolute().Top(topBarHeight+6).Right(rightInset).Width(316).
-		Padding(16).Gap(14).Radius(14).ZIndex(50).
+	_, winH := a.fqRoom(c)
+	ui.Scroll(c.Key("fq-rd-typo-pop")).Absolute().Top(topBarHeight+6).Right(rightInset).Width(316).
+		MaxHeight(max(120, winH-topBarHeight-16)).Padding(16).Gap(10).Radius(14).ZIndex(50).
 		Background(rp.popover).Border(1, rp.hairline).Shadow(0, 14, 34, -8, rp.shadow).Children(func() {
 		// Header
 		ui.Row(c).AlignItems(ui.Center).Children(func() {
@@ -2553,14 +2925,44 @@ func (a *app) fqReaderTypoPopover(c *ui.Context, rd *fqReaderState, rp fqReaderP
 				ui.Text(c, tl("恢复默认")).FontSize(11.5).TextColor(rp.muted).SingleLine()
 			})
 			if reset.Clicked() {
+				a.fqReaderFont, a.fqPageAnimation = "", ""
+				a.fqPaperTheme = fqDefaultPaperTheme
 				a.fqFontSize = fqDefaultFontSize
 				a.fqLineHeightPct = fqDefaultLineHeightPct
 				a.fqPageWidth = fqDefaultPageWidth
 				rd.noIndent = false
 				a.fqSetParaBubblesOff(false)
 				a.fqSetCommentsLayout(fqDefaultCommentsLayout)
+				a.fqSetSpineStyle(fqDefaultSpineStyle)
 			}
 		})
+
+		choose := func(key, title, current string, choices []fqChoice, pick func(string)) {
+			ui.Row(c.Key("fq-rd-" + key)).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, tl(title)).FontSize(12.5).TextColor(rp.text)
+				ui.Spacer(c)
+				ui.Row(c).Padding(2).Gap(2).Radius(9).Background(rp.chrome).Border(1, rp.hairline).Children(func() {
+					for _, option := range choices {
+						active := current == option.value
+						b := ui.ButtonBase(c.Key(key + ":" + option.value)).Height(26).PaddingX(onOff[float32](uiEnglish.Load(), 7, 9)).Radius(7).Center().
+							FocusRing(false).AccessSelected(active).Label(tl(option.label))
+						if active {
+							b.Background(rp.accent)
+						} else if b.Hovered() {
+							b.Background(rp.hover)
+						}
+						b.Children(func() {
+							ui.Text(c, tl(option.label)).FontSize(11.5).FontWeight(onOff(active, 600, 500)).
+								TextColor(onOff(active, white, rp.muted)).SingleLine()
+						})
+						if b.Clicked() && !active {
+							pick(option.value)
+						}
+					}
+				})
+			})
+		}
+		choose("font", "正文字体", a.fqReaderFont, fqReaderFonts, func(v string) { a.fqReaderFont = v })
 
 		// Font size stepper (13..32)
 		fqReaderStepperRow(c, rp, "font", "字号", fmt.Sprintf("%dpx", fontSize),
@@ -2654,35 +3056,14 @@ func (a *app) fqReaderTypoPopover(c *ui.Context, rd *fqReaderState, rp fqReaderP
 			})
 		})
 
-		// Page mode segmented toggle (滚动 / 翻页)
-		ui.Row(c).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, tl("翻页模式")).FontSize(12.5).TextColor(rp.text)
-			ui.Spacer(c)
-			ui.Row(c.Key("fq-rd-mode-seg")).Padding(2).Gap(2).Radius(9).Background(rp.chrome).
-				Border(1, rp.hairline).Children(func() {
-				modes := []struct{ val, lbl string }{
-					{"scroll", "滚动"},
-					{"paged", "翻页"},
-				}
-				for _, m := range modes {
-					active := curMode == m.val
-					b := ui.ButtonBase(c.Key("fq-rd-mode:" + m.val)).Height(26).PaddingX(14).Radius(7).Center().
-						FocusRing(false).AccessSelected(active).Label(tl(m.lbl))
-					if active {
-						b.Background(rp.accent)
-					} else if b.Hovered() {
-						b.Background(rp.hover)
-					}
-					b.Children(func() {
-						ui.Text(c, tl(m.lbl)).FontSize(12).FontWeight(onOff(active, 600, 500)).
-							TextColor(onOff(active, white, rp.muted)).SingleLine()
-					})
-					if b.Clicked() {
-						a.fqReaderSetPageMode(m.val)
-					}
-				}
-			})
-		})
+		choose("mode", "翻页模式", curMode, fqPageModes, a.fqReaderSetPageMode)
+		if curMode == fqPageModeDouble {
+			choose("spine", "双页书脊中缝", a.fqSpineStyleValue(), fqSpineStyles, a.fqSetSpineStyle)
+		}
+		if isFQPagedMode(curMode) {
+			choose("animation", "翻页动画", a.fqPageAnimation, fqPageAnimations, func(v string) { a.fqPageAnimation = v })
+			choose("tapturn", "点击翻页", a.fqTapTurnValue(), fqTapTurnModes, a.fqSetTapTurn)
+		}
 		a.fqReaderCloudAutoSyncRow(c, a.fq, rp)
 	})
 }
@@ -2808,16 +3189,17 @@ func (a *app) fqReaderTOCDrawer(c *ui.Context, f *fqApp, rd *fqReaderState, rp f
 				ui.Text(c, tl("暂无目录信息")).FontSize(12.5).TextColor(rp.faint)
 			})
 		default:
+			tocRows := toc.tocRows
 			toc.tocList.KeepOffset = true
 			toc.tocList.Key = func(i int) any {
-				r := toc.tocRows[i]
+				r := tocRows[i]
 				if r.isVolume {
 					return fmt.Sprintf("rvol:%d", r.volIdx)
 				}
 				return "rch:" + r.chapter.ItemID
 			}
-			ui.List(c.Key("fq-rd-toc-list:"+fqBookKey(rd.sourceID, rd.bookID)), &toc.tocList, len(toc.tocRows), func(i int) {
-				r := toc.tocRows[i]
+			ui.List(c.Key("fq-rd-toc-list:"+fqBookKey(rd.sourceID, rd.bookID)), &toc.tocList, len(tocRows), func(i int) {
+				r := tocRows[i]
 				if r.isVolume {
 					ui.Box(c).Padding(4, 10, 2, 10).Children(func() {
 						vb := ui.ButtonBase(c.Key(fmt.Sprintf("rv:%d", r.volIdx))).Row().Height(32).PaddingX(10).Gap(6).
@@ -2991,7 +3373,7 @@ func (a *app) fqReaderSearchBar(c *ui.Context, f *fqApp, rd *fqReaderState, rp f
 					} else {
 						rd.ensureChapterMatches()
 						if len(rd.matches) > 0 {
-							rd.jumpToParagraph(rd.matches[0].paraIdx, true, paged)
+							rd.jumpToMatch(rd.matches[0], paged)
 						}
 					}
 				}
@@ -3373,6 +3755,9 @@ func (a *app) fqReaderEscape() bool {
 		return true
 	case rd.comments.open:
 		a.fqReaderCloseComments()
+		return true
+	case a.fqReaderChromeHidden(rd):
+		rd.chromeHidden = false
 		return true
 	default:
 		return false

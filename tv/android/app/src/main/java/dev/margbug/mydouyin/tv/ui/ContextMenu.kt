@@ -1,6 +1,7 @@
 package dev.margbug.mydouyin.tv.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -35,6 +36,10 @@ import dev.margbug.mydouyin.tv.core.InteractAction
 import dev.margbug.mydouyin.tv.core.MediaCard
 import dev.margbug.mydouyin.tv.core.Mode
 import dev.margbug.mydouyin.tv.core.creatorAuthorId
+import dev.margbug.mydouyin.tv.core.hongguoReservationOnline
+import dev.margbug.mydouyin.tv.core.isDouyinShortVideo
+import dev.margbug.mydouyin.tv.core.isDynamicPostCard
+import dev.margbug.mydouyin.tv.core.isHongguoReservation
 import dev.margbug.mydouyin.tv.core.isUserCard
 import dev.margbug.mydouyin.tv.remote.OpenAction
 import dev.margbug.mydouyin.tv.remote.RemoteState
@@ -77,7 +82,7 @@ internal data class ContextMenuUi(
 )
 
 internal fun cardSupportsDetailMenu(card: MediaCard): Boolean =
-    !card.isUserCard && !card.isLive && card.source != Mode.LIVE && (
+    !card.isDynamicPostCard && !card.isUserCard && !card.isLive && card.source != Mode.LIVE && (
         openActionFor(card) == OpenAction.DETAIL ||
             card.totalEpisodes > 1 ||
             card.source == Mode.HONGGUO ||
@@ -90,14 +95,36 @@ internal fun cardSupportsDetailMenu(card: MediaCard): Boolean =
         )
 
 internal fun cardSupportsCreatorMenu(card: MediaCard): Boolean =
-    card.creatorAuthorId.isNotEmpty() && (
+    !card.isDynamicPostCard && card.creatorAuthorId.isNotEmpty() && (
         card.isUserCard ||
             card.source == Mode.DOUYIN ||
             card.source == Mode.BILI ||
             card.source == Mode.YOUTUBE
         )
 
+internal fun AppViewModel.canShowDouyinDislike(feedKey: String?): Boolean =
+    page != Page.HISTORY && feedKey != this.feedKey(Mode.DOUYIN, "mine") && feedKey != this.feedKey(Mode.DOUYIN, "history")
+
+private fun dislikeAction(vm: AppViewModel, card: MediaCard? = null) =
+    ContextMenuAction(id = "dislike", label = "不感兴趣", leading = "✕") {
+        vm.closeModal()
+        vm.dislikeDouyinVideo(card)
+    }
+
 internal fun buildContextMenu(vm: AppViewModel, returnTo: RemoteState): ContextMenuUi {
+    if (returnTo is RemoteState.ShortFeed && vm.playback.session?.isDouyinShortVideo == true) {
+        return ContextMenuUi(
+            title = vm.playback.session?.title.orEmpty().ifBlank { "抖音 · 快捷菜单" },
+            actions = buildList {
+                add(ContextMenuAction("refresh", "刷新推荐", "↻", primary = true) {
+                    vm.closeModal()
+                    vm.refreshDouyinRecommend()
+                })
+                if (vm.canShowDouyinDislike(vm.playbackQueue?.feedKey)) add(dislikeAction(vm))
+            },
+        )
+    }
+
     val modeInfo = vm.modeInfo()
     val searchable = modeSupportsSearch(vm.mode, modeInfo)
     val siblings = ModeGroup.of(vm.mode, vm.modes).siblingsOf(vm.mode, vm.hiddenModes, vm.modes)
@@ -176,7 +203,8 @@ internal fun buildContextMenu(vm: AppViewModel, returnTo: RemoteState): ContextM
         val detailUi = vm.detail
         val det = detailUi?.load?.valueOrNull
         val card = det?.card ?: detailUi?.card
-        val title = card?.title?.ifBlank { modeInfo.label } ?: "${modeInfo.label} · 详情菜单"
+        val detailModeInfo = card?.let { vm.modeInfo(it.source) } ?: modeInfo
+        val title = card?.title?.ifBlank { detailModeInfo.label } ?: "${detailModeInfo.label} · 详情菜单"
         val actions = buildList {
             if (card != null && det != null) {
                 val route = det.routes.firstOrNull { it.id == detailUi.routeId } ?: det.routes.firstOrNull()
@@ -242,7 +270,7 @@ internal fun buildContextMenu(vm: AppViewModel, returnTo: RemoteState): ContextM
                 },
             )
         }
-        return ContextMenuUi(title = title, subtitle = modeInfo.label, actions = actions)
+        return ContextMenuUi(title = title, subtitle = detailModeInfo.label, actions = actions)
     }
 
     val focusedCard = (vm.focusedTarget as? FocusedTarget.Card)?.takeIf {
@@ -257,7 +285,18 @@ internal fun buildContextMenu(vm: AppViewModel, returnTo: RemoteState): ContextM
             .distinct()
             .joinToString(" · ")
         val actions = buildList {
-            if (!card.isUserCard) {
+            if (card.isDynamicPostCard) {
+                add(
+                    ContextMenuAction(
+                        id = "dynamic_post",
+                        label = "查看动态",
+                        primary = true,
+                    ) {
+                        vm.dismissContextMenuForAction()
+                        vm.openDynamicPost(card)
+                    },
+                )
+            } else if (!card.isUserCard && !card.reservationOnly()) {
                 add(
                     ContextMenuAction(
                         id = "play",
@@ -270,7 +309,7 @@ internal fun buildContextMenu(vm: AppViewModel, returnTo: RemoteState): ContextM
                     },
                 )
             }
-            if (cardSupportsDetailMenu(card)) {
+            if (cardSupportsDetailMenu(card) && !card.reservationOnly()) {
                 add(
                     ContextMenuAction(id = "detail", label = "查看详情") {
                         vm.dismissContextMenuForAction()
@@ -291,7 +330,27 @@ internal fun buildContextMenu(vm: AppViewModel, returnTo: RemoteState): ContextM
                     },
                 )
             }
-            if (focusedCard.fromPage == Page.HISTORY && returnTo == RemoteState.BrowseContent) {
+            if (card.source == Mode.DOUYIN && openActionFor(card) == OpenAction.SHORT_FEED &&
+                vm.canShowDouyinDislike(focusedCard.feedKey)
+            ) {
+                add(dislikeAction(vm, card))
+            }
+            if (card.isHongguoReservation && returnTo == RemoteState.BrowseContent) {
+                add(
+                    ContextMenuAction(
+                        id = "delete_hongguo_reservation",
+                        label = if (card.hongguoReservationOnline) "从「已上线」移除" else "取消预约",
+                        destructive = true,
+                    ) {
+                        vm.closeModal()
+                        vm.deleteHongguoReservation(card)
+                    },
+                )
+            }
+            val inHongguoRecent = card.source == Mode.HONGGUO &&
+                focusedCard.feedKey == vm.feedKey(Mode.HONGGUO, "track") &&
+                vm.feeds[focusedCard.feedKey]?.filter?.get("track") == "recent"
+            if ((focusedCard.fromPage == Page.HISTORY || inHongguoRecent) && returnTo == RemoteState.BrowseContent) {
                 add(
                     ContextMenuAction(
                         id = "remove_history",
@@ -443,11 +502,12 @@ internal fun ContextMenuModal(vm: AppViewModel, returnTo: RemoteState) {
     val isTv = LocalIsTv.current
     val menu = buildContextMenu(vm, returnTo)
     val firstFocus = remember { FocusRequester() }
-    OverlayFrame(Color(0xEB000000), vm::closeModal) {
+    OverlayFrame(TvColors.scrim, vm::closeModal) {
         Column(
             Modifier
                 .widthIn(min = 320.dp, max = 460.dp)
                 .background(TvColors.surface, RoundedCornerShape(20.dp))
+                .border(1.dp, TvColors.border, RoundedCornerShape(20.dp))
                 .pointerInput(Unit) { detectTapGestures {} }
                 .onPreviewKeyEvent { e ->
                     if (e.type == KeyEventType.KeyDown && e.key == Key.Menu) {

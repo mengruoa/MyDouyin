@@ -415,7 +415,7 @@ func (b *Backend) Applications() ([]platform.Application, error) {
 }
 
 func (b *Backend) NewTray(_ string, h platform.TrayHandler) (platform.Tray, error) {
-	t := &tray{b: b, h: h}
+	t := &tray{b: b, h: h, visible: true}
 	b.mu.Lock()
 	b.trays = append(b.trays, t)
 	b.trayOrder = append(b.trayOrder, t)
@@ -1591,12 +1591,20 @@ type tray struct {
 	activatable     bool
 	popUps          int
 	destroyed       bool
+	visible         bool
 }
 
 func (t *tray) Dark() bool {
 	t.b.mu.Lock()
 	defer t.b.mu.Unlock()
 	return t.b.trayDark
+}
+
+// SetVisible shows or hides the icon.
+func (t *tray) SetVisible(visible bool) {
+	t.b.mu.Lock()
+	defer t.b.mu.Unlock()
+	t.visible = visible
 }
 
 func (t *tray) SetID(id string) {

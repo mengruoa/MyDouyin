@@ -49,6 +49,7 @@ func (c *Core) routes() http.Handler {
 	}
 	mode := func(pattern string, fn endpoint) { h(pattern, c.usingModes(fn)) }
 	h("GET /api/v1/health", c.health)
+	h("POST /api/v1/diagnostics/snapshot", c.putDiagnosticsSnapshot)
 	h("GET /api/v1/update", c.checkUpdate)
 	h("GET /api/v1/update/download", c.downloadStatus)
 	h("POST /api/v1/update/download", c.startDownload)
@@ -76,7 +77,7 @@ func (c *Core) routes() http.Handler {
 	mux.HandleFunc("GET /api/v1/subtitle", c.subtitle)
 	mux.HandleFunc("GET /api/v1/danmaku/ws", c.liveDanmaku)
 	mode("GET /api/v1/hub/history", c.history)
-	h("DELETE /api/v1/hub/history", c.deleteHistory)
+	mode("DELETE /api/v1/hub/history", c.deleteHistory)
 	mode("GET /api/v1/tvbox/sources", c.tvSources)
 	mode("POST /api/v1/tvbox/sources", c.tvAddSource)
 	mode("DELETE /api/v1/tvbox/sources/{id}", c.tvRemoveSource)
@@ -85,6 +86,8 @@ func (c *Core) routes() http.Handler {
 	mode("GET /api/v1/tvbox/live/groups", c.tvLiveGroups)
 	mode("GET /api/v1/fanqie/chapter", c.fqChapter)
 	mode("POST /api/v1/fanqie/progress", c.fqProgress)
+	mode("DELETE /api/v1/hongguo/reservations", c.hgDeleteReservation)
+	mode("POST /api/v1/hongguo/sync", c.hgSync)
 	mode("GET /api/v1/auth/status", c.authStatus)
 	mode("POST /api/v1/auth/{mode}/qr/start", c.qrStart)
 	mode("GET /api/v1/auth/{mode}/qr/poll", c.qrPoll)
@@ -351,7 +354,7 @@ func (c *Core) searchModeMulti(ctx context.Context, m Mode, q, cursor string) []
 	select {
 	case ans := <-got:
 		if ans.err != nil {
-			return []SearchSection{{Source: m, Label: label, Items: []MediaCard{}, Error: ans.err.Error()}}
+			return []SearchSection{{Source: m, Label: label, Items: []MediaCard{}, Error: ans.err.Error(), ErrorCode: asError(ans.err).Code}}
 		}
 		if len(ans.sections) == 0 {
 			return []SearchSection{{Source: m, Label: label, Items: []MediaCard{}}}
@@ -394,9 +397,11 @@ func (c *Core) searchMode(ctx context.Context, m Mode, q, cursor string) SearchS
 	case ans := <-got:
 		if ans.err != nil {
 			sec.Error = ans.err.Error()
+			sec.ErrorCode = asError(ans.err).Code
 			return sec
 		}
 		sec.Items, sec.NextCursor = ans.s.Items, ans.s.NextCursor
+		sec.LocalType3, sec.SkippedType3 = ans.s.LocalType3, ans.s.SkippedType3
 	case <-ctx.Done(): // Douyin's and TikTok's searches take no context
 		sec.Error = hub.ErrTimeout
 	}
@@ -742,6 +747,18 @@ func (c *Core) deleteHistory(r *http.Request) (any, error) {
 		c.env.hub.Clear(hubSource(m))
 	default:
 		c.hidden.hide(hub.Item{Source: hub.Source(src), ID: id}.Key())
+		if m, ok := c.parseMode(src); ok {
+			var a adapter
+			if l := c.lazyModeOf(m); l != nil {
+				a = l.loaded()
+			}
+			if a == nil && m == ModeHongguo {
+				a, _ = c.modeLocked(m)
+			}
+			if hr, ok := a.(historyRemover); ok {
+				_ = hr.RemoveHistory(id)
+			}
+		}
 	}
 	return map[string]bool{"ok": true}, nil
 }
@@ -845,6 +862,23 @@ func (c *Core) applySettings(patch []byte) (Settings, error) {
 			if a := l.loaded(); a != nil {
 				if _, isPlugin := a.(*pluginMode); !isPlugin {
 					_ = a.SetProxy(cur.ProxyURL)
+				}
+			}
+		}
+	}
+	if old.TVBoxLocalT3 != cur.TVBoxLocalT3 {
+		if l := c.lazyModeOf(ModeTVBox); l != nil {
+			if tv, ok := l.loaded().(*tvboxMode); ok {
+				tv.applyLocalT3()
+			}
+		}
+	}
+	if old.ProxyURL != cur.ProxyURL || old.TVBoxUseProxy != cur.TVBoxUseProxy {
+		if l := c.lazyModeOf(ModeTVBox); l != nil {
+			if tv, ok := l.loaded().(*tvboxMode); ok {
+				_ = tv.applyProxySettings(cur)
+				if old.TVBoxUseProxy != cur.TVBoxUseProxy {
+					tv.Trim()
 				}
 			}
 		}

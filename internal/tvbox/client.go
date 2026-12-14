@@ -26,6 +26,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"golang.org/x/net/http/httpproxy"
 	"golang.org/x/text/encoding/simplifiedchinese"
 
 	"douyin/internal/netproxy"
@@ -53,11 +54,13 @@ type Client struct {
 	media        *http.Client
 	liveMedia    *http.Client
 	proxy        atomic.Pointer[url.URL]
+	proxyMode    atomic.Int32
 
 	// Discovery endpoints; tests point them at httptest servers.
 	doubanBase    string
 	tmdbBase      string
 	tmdbImageBase string
+	panProxyBase  string // test override for port-9978 local proxy base URL
 
 	mu            sync.RWMutex
 	parses        []ParseRule          // from the most recent LoadConfig, used by Play
@@ -99,7 +102,15 @@ func isDirectHost(host string) bool {
 // so a global-mode proxy cannot geo-block domestic sites.
 func overseasOnlyHost(host string) bool {
 	host = strings.TrimSuffix(strings.ToLower(host), ".")
-	for _, d := range []string{"themoviedb.org", "tmdb.org"} {
+	for _, d := range []string{
+		"themoviedb.org",
+		"tmdb.org",
+		"every.film",
+		"wecollege.net",
+		"movy.sx",
+		"wyzie.io",
+		"subf2m.co",
+	} {
 		if host == d || strings.HasSuffix(host, "."+d) {
 			return true
 		}
@@ -107,25 +118,43 @@ func overseasOnlyHost(host string) bool {
 	return false
 }
 
+func envProxyFor(req *http.Request) (*url.URL, error) {
+	if req == nil || req.URL == nil {
+		return nil, nil
+	}
+	return httpproxy.FromEnvironment().ProxyFunc()(req.URL)
+}
+
+func (c *Client) proxyModeValue() ProxyMode {
+	return ProxyMode(c.proxyMode.Load())
+}
+
 func (c *Client) proxyFor(req *http.Request) (*url.URL, error) {
+	mode := c.proxyModeValue()
+	if mode == ProxyDirect {
+		return nil, nil
+	}
 	if req != nil && req.URL != nil && isDirectHost(req.URL.Hostname()) {
 		return nil, nil
 	}
 	if u := c.proxy.Load(); u != nil {
 		return u, nil
 	}
-	if req != nil && req.URL != nil && overseasOnlyHost(req.URL.Hostname()) {
+	if req != nil && req.URL != nil && (mode == ProxyEnabled || overseasOnlyHost(req.URL.Hostname())) {
 		if u := netproxy.System(req.URL.Scheme); u != nil {
 			return u, nil
 		}
 	}
-	return http.ProxyFromEnvironment(req)
+	return envProxyFor(req)
 }
 
 // mediaProxyFor resolves the fallback proxy for direct-first media playback:
 // explicit setting, then OS system proxy (macOS scutil / Windows registry),
 // then HTTP(S)_PROXY environment variables.
 func (c *Client) mediaProxyFor(req *http.Request) (*url.URL, error) {
+	if c.proxyModeValue() == ProxyDirect {
+		return nil, nil
+	}
 	if req != nil && req.URL != nil && isDirectHost(req.URL.Hostname()) {
 		return nil, nil
 	}
@@ -137,7 +166,26 @@ func (c *Client) mediaProxyFor(req *http.Request) (*url.URL, error) {
 			return u, nil
 		}
 	}
-	return http.ProxyFromEnvironment(req)
+	return envProxyFor(req)
+}
+
+func (c *Client) resetProxyConnections() {
+	c.mu.Lock()
+	c.proxyHosts = nil
+	c.mu.Unlock()
+	if c.tr != nil {
+		c.tr.CloseIdleConnections()
+	}
+	if c.mediaProxyTr != nil {
+		c.mediaProxyTr.CloseIdleConnections()
+	}
+}
+
+// SetProxyMode updates how external requests use proxies and resets cached
+// proxy preferences and idle connections.
+func (c *Client) SetProxyMode(mode ProxyMode) {
+	c.proxyMode.Store(int32(mode))
+	c.resetProxyConnections()
 }
 
 // SetProxy updates the proxy for external requests while keeping local, LAN,
@@ -148,15 +196,7 @@ func (c *Client) SetProxy(raw string) error {
 		return err
 	}
 	c.proxy.Store(u)
-	c.mu.Lock()
-	c.proxyHosts = nil
-	c.mu.Unlock()
-	if c.tr != nil {
-		c.tr.CloseIdleConnections()
-	}
-	if c.mediaProxyTr != nil {
-		c.mediaProxyTr.CloseIdleConnections()
-	}
+	c.resetProxyConnections()
 	return nil
 }
 
@@ -173,6 +213,7 @@ func New(cfg Config) *Client {
 		tmdbBase:      "https://api.themoviedb.org/3",
 		tmdbImageBase: "https://image.tmdb.org/t/p/w500",
 	}
+	c.proxyMode.Store(int32(cfg.ProxyMode))
 	if u, err := netproxy.Parse(cfg.ProxyURL); err == nil && u != nil {
 		c.proxy.Store(u)
 	}
@@ -453,7 +494,7 @@ func (r *slowSwitchReader) Read(p []byte) (int, error) {
 }
 
 func (r *slowSwitchReader) trySwitchToProxy(offset int64) bool {
-	if r.req.Context().Err() != nil {
+	if r.c.proxyModeValue() == ProxyDirect || r.req.Context().Err() != nil {
 		r.mu.Lock()
 		r.settled = true
 		r.stopTimerLocked()
@@ -562,9 +603,45 @@ func parseRequestByteRange(hdr string) (int64, int64) {
 type statusError struct {
 	Code int
 	Host string
+	// Blocked tells that the firewall in front of Host refused the address
+	// the request left from (firewallBlocked), not the request itself.
+	Blocked bool
 }
 
-func (e *statusError) Error() string { return fmt.Sprintf("tvbox: HTTP %d from %s", e.Code, e.Host) }
+func (e *statusError) Error() string {
+	if e.Blocked {
+		return fmt.Sprintf("tvbox: HTTP %d from %s (firewall block page)", e.Code, e.Host)
+	}
+	return fmt.Sprintf("tvbox: HTTP %d from %s", e.Code, e.Host)
+}
+
+func (e *statusError) Unwrap() error {
+	if e.Blocked {
+		return ErrFirewallBlocked
+	}
+	return nil
+}
+
+// newStatusError is the error of resp, a status >= 400 answering req. It
+// reads the body of a 403 from Cloudflare, which the caller drops anyway.
+func newStatusError(resp *http.Response, req *http.Request) *statusError {
+	return &statusError{Code: resp.StatusCode, Host: responseHost(resp, req), Blocked: firewallBlocked(resp)}
+}
+
+// firewallBlocked reports whether resp is Cloudflare refusing the client's
+// address: its block page (cf-error-details, as "Sorry, you have been
+// blocked" and "Access denied" carry), or a challenge only a browser passes
+// (cf-mitigated). A 403 the site behind it gives has neither.
+func firewallBlocked(resp *http.Response) bool {
+	if resp.StatusCode != http.StatusForbidden || !strings.EqualFold(resp.Header.Get("Server"), "cloudflare") {
+		return false
+	}
+	if resp.Header.Get("Cf-Mitigated") != "" {
+		return true
+	}
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	return bytes.Contains(body, []byte("cf-error-details"))
+}
 
 func responseHost(resp *http.Response, req *http.Request) string {
 	if resp != nil && resp.Request != nil && resp.Request.URL != nil && resp.Request.URL.Host != "" {
@@ -742,7 +819,7 @@ func roundTrip(ctx context.Context, api *http.Client, method, target string, bod
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
-		return nil, "", &statusError{Code: resp.StatusCode, Host: responseHost(resp, req)}
+		return nil, "", newStatusError(resp, req)
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
@@ -1026,6 +1103,7 @@ func (c *Client) SearchSites(ctx context.Context, sites []Site, keyword string, 
 	var wg sync.WaitGroup
 	var cbMu sync.Mutex
 	spiders := c.companionReady()
+	android := c.androidSpider()
 	for i, s := range sites {
 		if !s.CanSearch() || s.Type == SiteSpider && !spiders {
 			continue
@@ -1035,13 +1113,16 @@ func (c *Client) SearchSites(ctx context.Context, sites []Site, keyword string, 
 		go func(i int, s Site) {
 			defer wg.Done()
 			hit := SearchHit{SiteKey: s.Key, SiteName: s.Name}
-			if s.Type == SiteSpider {
+			if s.Type == SiteSpider && android == nil {
 				// Start the JVM outside the per-site budget; errors surface below.
 				_, _ = c.StartCompanion(ctx)
 			}
 			select {
 			case sem <- struct{}{}:
 				timeout := defaultSiteTimeout
+				if s.Type == SiteSpider && android != nil && !android.online() {
+					timeout = androidCallLimit
+				}
 				if s.Timeout > 0 {
 					timeout = time.Duration(s.Timeout) * time.Second
 				}
@@ -1257,7 +1338,7 @@ func (c *Client) fetchDwnzControl(ctx context.Context, controlURL string, header
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", nil, &statusError{Code: resp.StatusCode, Host: responseHost(resp, req)}
+		return "", nil, newStatusError(resp, req)
 	}
 	ct := strings.ToLower(resp.Header.Get("Content-Type"))
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10+1))
@@ -1835,17 +1916,23 @@ func parseJSONResult(site Site, data []byte) (*result, error) {
 		}
 	}
 	for _, v := range rr.List {
+		id := strings.TrimSpace(string(v.ID))
+		tag := strings.TrimSpace(string(v.Tag))
+		action := strings.TrimSpace(string(v.Action))
+		if action == "" && (strings.EqualFold(tag, "action") || strings.HasPrefix(strings.ToLower(id), "action://")) {
+			action = id
+		}
 		r.items = append(r.items, Vod{
 			SiteKey: site.Key, SiteName: site.Name,
-			ID: strings.TrimSpace(string(v.ID)), Title: strings.TrimSpace(string(v.Name)),
+			ID: id, Title: strings.TrimSpace(string(v.Name)),
 			CoverURL: strings.TrimSpace(string(v.Pic)), Remarks: strings.TrimSpace(string(v.Remarks)),
 			TypeName: string(v.TypeName), Year: string(v.Year), Area: string(v.Area), Lang: string(v.Lang),
 			Score: firstNonEmpty(string(v.Score), string(v.Douban)), Actor: string(v.Actor),
 			Director: string(v.Director), Content: stripHTML(string(v.Content)),
-			Action: strings.TrimSpace(string(v.Action)),
-			Folder: strings.EqualFold(strings.TrimSpace(string(v.Tag)), "folder"),
+			Action: action,
+			Folder: strings.EqualFold(tag, "folder"),
 		})
-		r.routes = append(r.routes, parseRoutes(string(v.PlayFrom), string(v.PlayURL)))
+		r.routes = append(r.routes, parseRoutes(string(v.PlayFrom), string(v.PlayURL), site.Type == SiteSpider))
 	}
 	return r, nil
 }
@@ -1937,16 +2024,24 @@ func parseXMLResult(site Site, data []byte) (*result, error) {
 
 // parseRoutes splits vod_play_from / vod_play_url ("$$$" routes, "#"
 // episodes, "name$url" pairs).
-func parseRoutes(from, urls string) []PlayRoute {
-	if strings.TrimSpace(urls) == "" {
+func parseRoutes(from, urls string, spider bool) []PlayRoute {
+	if urls == "" && (!spider || from == "") {
 		return nil
 	}
-	flags := strings.Split(from, "$$$")
+	flags, parts := strings.Split(from, "$$$"), strings.Split(urls, "$$$")
 	var routes []PlayRoute
-	for i, part := range strings.Split(urls, "$$$") {
+	for i := range max(len(flags), len(parts)) {
 		flag := ""
 		if i < len(flags) {
 			flag = strings.TrimSpace(flags[i])
+		}
+		var eps []Episode
+		if i < len(parts) {
+			eps = parseEpisodes(parts[i])
+		}
+		// A T3 spider can advertise a drive before login unlocks its files.
+		if len(eps) == 0 && (!spider || flag == "") {
+			continue
 		}
 		if flag == "" {
 			if strings.TrimSpace(from) == "" && i == 0 {
@@ -1955,9 +2050,7 @@ func parseRoutes(from, urls string) []PlayRoute {
 				flag = fmt.Sprintf("线路%d", i+1)
 			}
 		}
-		if eps := parseEpisodes(part); len(eps) > 0 {
-			routes = append(routes, PlayRoute{Flag: flag, Episodes: eps})
-		}
+		routes = append(routes, PlayRoute{Flag: flag, Episodes: eps})
 	}
 	return routes
 }

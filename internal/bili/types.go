@@ -189,16 +189,40 @@ func (a Account) IsVIP() bool {
 	return a.VIPType > 0
 }
 
-// Session persists authenticated Bilibili Web cookies and refresh token.
+// Session persists authenticated Bilibili Web cookies, refresh token, and
+// optional TV/App OAuth credentials used for personalized app.bilibili.com feeds.
 type Session struct {
-	SESSDATA      string  `json:"sessdata"`
-	BiliJCT       string  `json:"bili_jct"`
-	DedeUserID    string  `json:"dede_user_id"`
-	DedeUserIDMd5 string  `json:"dede_user_id_ckmd5"`
-	SID           string  `json:"sid,omitempty"`
-	BNut          string  `json:"b_nut,omitempty"`
-	RefreshToken  string  `json:"refresh_token"`
-	Account       Account `json:"account"`
+	SESSDATA          string    `json:"sessdata"`
+	BiliJCT           string    `json:"bili_jct"`
+	DedeUserID        string    `json:"dede_user_id"`
+	DedeUserIDMd5     string    `json:"dede_user_id_ckmd5"`
+	SID               string    `json:"sid,omitempty"`
+	BNut              string    `json:"b_nut,omitempty"`
+	RefreshToken      string    `json:"refresh_token"`
+	AccessKey         string    `json:"access_key,omitempty"`
+	AppRefreshToken   string    `json:"app_refresh_token,omitempty"`
+	AppTokenExpiresAt time.Time `json:"app_token_expires_at,omitempty"`
+	Account           Account   `json:"account"`
+}
+
+// HasAppAuth reports whether s holds a non-empty App OAuth access_key that has
+// not expired as of now.
+func (s Session) HasAppAuth(now time.Time) bool {
+	if strings.TrimSpace(s.AccessKey) == "" {
+		return false
+	}
+	if !s.AppTokenExpiresAt.IsZero() && !s.AppTokenExpiresAt.After(now) {
+		return false
+	}
+	return true
+}
+
+// AppAuthManager exposes Bilibili TV/App OAuth QR authorization for obtaining
+// an access_key while keeping the Service interface backwards compatible.
+type AppAuthManager interface {
+	HasAppAuth() bool
+	AppQRGenerate(ctx context.Context) (QRCode, error)
+	AppQRPoll(ctx context.Context, authCode string) (QRPollResult, error)
 }
 
 // QRCode holds a freshly generated Web login QR code.
@@ -252,6 +276,7 @@ type DislikeReason struct {
 // Video represents one Bilibili video card or archive metadata.
 type Video struct {
 	AID            int64
+	EPID           int64 // followed episode in the dynamic feed
 	BVID           string
 	CID            int64
 	Title          string
@@ -266,9 +291,11 @@ type Video struct {
 	TName          string
 	RcmdReason     string
 	DislikeReasons []DislikeReason
-	// Link is the page of a 关注动态 post that is no video (图文), opened in
-	// the browser; "" for a video, which plays.
+	// Link is the web permalink for a non-video dynamic post.
 	Link string
+	// Dynamic holds the full text, images, and optional forwarded post when
+	// this item came from a Bilibili dynamic feed.
+	Dynamic *DynamicPost
 	// PayBadge marks a video that plays in full only to some viewers, as
 	// bilibili.com labels it: "充电专属" (UP 主充电), "付费" (UGC 付费) or
 	// "付费合集"; "" for a free video or a list that does not say.
@@ -348,22 +375,26 @@ type DASHStream struct {
 
 // Playback is a resolved playable media stream for one video part.
 type Playback struct {
-	BVID            string
-	CID             int64
-	Quality         int
-	QualityLabel    string
-	AcceptQualities []QualityOption
-	URL             string
-	BackupURLs      []string
-	DASH            *DASHStream
-	FallbackDASH    []*DASHStream // ordered fallback codec/quality candidates if primary DASH fails
-	DurlURL         string        // optional single-file MP4/FLV fallback when present alongside DASH
-	DurlBackupURLs  []string
-	Duration        time.Duration
-	MediaHeaders    map[string]string
-	Loudness        media.LoudnessMeta // from playurl's volume (measured_i, measured_tp)
-	VIPProviderName string             // non-empty when stream was fetched via another saved Big VIP account
-	VIPProviderMID  int64              // MID of the borrowed Big VIP account when VIPProviderName != ""
+	BVID                 string
+	CID                  int64
+	Quality              int
+	QualityLabel         string
+	AcceptQualities      []QualityOption
+	AudioQuality         int
+	AudioQualityLabel    string
+	AudioTracks          []DASHMedia
+	AcceptAudioQualities []QualityOption
+	URL                  string
+	BackupURLs           []string
+	DASH                 *DASHStream
+	FallbackDASH         []*DASHStream // ordered fallback codec/quality candidates if primary DASH fails
+	DurlURL              string        // optional single-file MP4/FLV fallback when present alongside DASH
+	DurlBackupURLs       []string
+	Duration             time.Duration
+	MediaHeaders         map[string]string
+	Loudness             media.LoudnessMeta // from playurl's volume (measured_i, measured_tp)
+	VIPProviderName      string             // non-empty when stream was fetched via another saved Big VIP account
+	VIPProviderMID       int64              // MID of the borrowed Big VIP account when VIPProviderName != ""
 }
 
 // Danmaku is one bullet comment decoded from /x/v2/dm/web/seg.so.
@@ -487,13 +518,37 @@ type HotWord struct {
 
 // --- Phase 3 Types: Dynamic, Library, Space, Live, and PGC ---
 
+// DynamicPost holds the full body, pictures, and forwarded content of one
+// Bilibili dynamic feed post.
+type DynamicPost struct {
+	ID           string
+	Kind         string // "draw", "word", "article", "forward"
+	CommentOID   int64
+	CommentType  int
+	Title        string
+	Text         string
+	Topic        string
+	Pictures     []string
+	ForwardText  string
+	OrigAuthor   Author
+	OrigTitle    string
+	OrigText     string
+	OrigPictures []string
+	OrigBVID     string
+	OrigCover    string
+	OrigLink     string
+}
+
 // DynamicQuery picks a page of 关注动态: from Offset on, every post that
 // makes a card (All, 综合) or videos only (视频), of one followed uploader
-// when MID is set.
+// when MID is set. IncludeText also retains text-only posts (DYNAMIC_TYPE_WORD)
+// and forwarded text posts when All is true.
 type DynamicQuery struct {
-	Offset string
-	All    bool
-	MID    int64
+	Offset      string
+	All         bool
+	IncludeText bool
+	MID         int64
+	Space       bool // public uploader space rather than the following feed
 }
 
 // DynamicUp is a followed uploader of 动态's side panel; Updated when they
@@ -598,6 +653,11 @@ type LiveQuality struct {
 	Label string
 }
 
+type LiveFormat struct {
+	Format string // flv, fmp4 or ts
+	Codec  string
+}
+
 // LivePlayback holds resolved HLS/stream URLs for a live room.
 type LivePlayback struct {
 	RoomID          int64
@@ -611,6 +671,7 @@ type LivePlayback struct {
 	QualityLabel    string
 	AcceptQualities []LiveQuality
 	URLs            []string
+	Formats         map[string]LiveFormat // keyed by stream URL
 	MediaHeaders    map[string]string
 }
 
@@ -650,7 +711,29 @@ type LiveEvent struct {
 	Popularity uint32
 }
 
-// PGCCategories lists the Bilibili PGC index tabs (番剧/国创/纪录片/电影/电视剧).
+type PGCIndexQuery struct {
+	SeasonType, Page                            int
+	Order, Sort                                 string
+	IsFinish, SeasonStatus, Area, Year, StyleID string
+}
+
+type PGCFilterOption struct {
+	Value string
+	Label string
+}
+
+type PGCFilterGroup struct {
+	Key, Label string
+	Options    []PGCFilterOption
+}
+
+// PGCFilterService extends Service for clients with a filterable catalog.
+type PGCFilterService interface {
+	PGCIndexFiltered(context.Context, PGCIndexQuery) ([]PGCSeason, bool, error)
+	PGCConditions(context.Context, int) ([]PGCFilterGroup, error)
+}
+
+// PGCCategories lists the Bilibili PGC index tabs.
 var PGCCategories = []Partition{
 	{ID: 1, Name: "番剧"},
 	{ID: 4, Name: "国创"},
@@ -714,6 +797,33 @@ type WatchProgress struct {
 	Duration       time.Duration
 }
 
+// Collection is a subscribed UGC season or another user's favorite folder.
+type Collection struct {
+	ID           int64
+	Season       bool
+	Title, Cover string
+	Owner        Author
+	Count        int
+}
+
+// CollectionService extends Service for clients that browse subscriptions.
+type CollectionService interface {
+	Service
+	CollectedFolders(ctx context.Context) ([]Collection, error)
+	CollectionVideos(ctx context.Context, collection Collection) (Collection, []Video, error)
+}
+
+// DynamicCommentService addresses threads outside the video (type 1) namespace.
+type DynamicCommentService interface {
+	CommentsByType(ctx context.Context, commentType int, oid int64, offset string, sortMode int) (CommentPage, error)
+	RepliesByType(ctx context.Context, commentType int, oid, rootRPID int64, page int) (CommentPage, error)
+}
+
+type DynamicCommentInteractions interface {
+	PostCommentByType(ctx context.Context, commentType int, oid, rootRPID, parentRPID int64, message string) (Comment, error)
+	LikeCommentByType(ctx context.Context, commentType int, oid, rpid int64, like bool) error
+}
+
 // Service defines the Bilibili operations consumed by the UI layer.
 type Service interface {
 	// Read feeds & metadata
@@ -729,6 +839,7 @@ type Service interface {
 	Related(ctx context.Context, bvid string) ([]Video, error)
 	PlayURL(ctx context.Context, bvid string, cid int64, qn int) (Playback, error)
 	Danmaku(ctx context.Context, cid int64, duration time.Duration) ([]Danmaku, error)
+	VideoShot(ctx context.Context, bvid string, cid int64) (*media.Frames, error)
 	Comments(ctx context.Context, aid int64, offset string, sortMode int) (CommentPage, error)
 	Replies(ctx context.Context, aid, rootRPID int64, page int) (CommentPage, error)
 	FetchImage(ctx context.Context, rawURL string) ([]byte, error)
@@ -781,6 +892,7 @@ type Service interface {
 	SearchPGC(ctx context.Context, keyword string, page int) ([]PGCSeason, bool, error)
 	SearchLive(ctx context.Context, keyword string, page int) ([]LiveRoom, bool, error)
 	LiveRecommend(ctx context.Context, page int) ([]LiveRoom, bool, error)
+	LiveFollowing(ctx context.Context, page int) ([]LiveRoom, bool, error)
 	LiveRoomInfo(ctx context.Context, roomID int64) (LiveRoom, error)
 	LivePlayURL(ctx context.Context, roomID int64, qn int) (LivePlayback, error)
 	LiveDanmuInfo(ctx context.Context, roomID int64) (LiveDanmuInfo, error)

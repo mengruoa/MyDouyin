@@ -71,6 +71,7 @@ type tray struct {
 	tip   string
 	menu  *platform.Menu
 	added bool
+	hidden bool
 	// refused is whether the notification area refused the icon's last
 	// add, which the log told.
 	refused bool
@@ -212,6 +213,23 @@ func (t *tray) SetTitleMonospaced(bool) {}
 func (t *tray) Dark() bool {
 	light, ok := regDWORD(hkeyCurrentUser, personalizeKey, "SystemUsesLightTheme")
 	return ok && light == 0
+}
+
+// SetVisible adds or removes the icon from the notification area.
+func (t *tray) SetVisible(visible bool) {
+	if visible == !t.hidden {
+		return
+	}
+	t.hidden = !visible
+	if t.hidden {
+		if t.added {
+			d := t.data(0)
+			procShellNotifyIconW.Call(nimDelete, uintptr(unsafe.Pointer(&d)))
+			t.added = false
+		}
+	} else if !t.added && !t.temporary {
+		t.add()
+	}
 }
 
 // SetID numbers the icon by its ID. The notification area keeps whether

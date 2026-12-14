@@ -993,6 +993,9 @@ func (t *Tray) SetTitle(title string) { t.do(func(n platform.Tray) { n.SetTitle(
 // SetToolTip sets the hover text.
 func (t *Tray) SetToolTip(tip string) { t.do(func(n platform.Tray) { n.SetToolTip(tip) }) }
 
+// SetVisible shows or hides the icon.
+func (t *Tray) SetVisible(visible bool) { t.do(func(n platform.Tray) { n.SetVisible(visible) }) }
+
 // SetMenu sets the menu shown when the icon is clicked; nil removes it so
 // clicks reach OnClick.
 func (t *Tray) SetMenu(m *Menu) {
