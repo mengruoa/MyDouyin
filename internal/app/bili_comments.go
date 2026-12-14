@@ -255,36 +255,33 @@ func (a *app) biliCommentRuns(c *ui.Context, b *biliApp, cm bili.Comment, size f
 		}
 		return out
 	}
-	head := 0
-	for head < len(segs) && !isLink(segs[head]) {
-		head++
+	// One rich text owns all the plain runs: putting them in child rich texts
+	// as well painted them a second time, which showed long descriptions
+	// twice. Links are the only children.
+	plain := make([]bili.CommentSegment, 0, len(segs))
+	for _, s := range segs {
+		if !isLink(s) {
+			plain = append(plain, s)
+		}
 	}
-	p := ui.RichText(c, spans(segs[:head])...).FontSize(size).LineHeight(cmLineHeight).TextColor(pal.text).MaxLines(lines).Label(tl(cm.Content)).DrawObjects(pics.draw).Selectable()
+	p := ui.RichText(c, spans(plain)...).FontSize(size).LineHeight(cmLineHeight).TextColor(pal.text).MaxLines(lines).Label(tl(cm.Content)).DrawObjects(pics.draw).Selectable()
 	p.Children(func() {
-		for i := head; i < len(segs); {
-			if s := segs[i]; isLink(s) {
-				offset += utf8.RuneCountInString(s.Text)
-				link := ui.Link(c.Key(fmt.Sprintf("bcm-link:%d:%d", cm.RPID, i)), tl(s.Text), "").FontSize(size).DecorationColor(ui.Color{})
-				link.TextColor(hoverLinkInk(onOff(pal.dark, biliMentionColor, biliMentionLightColor), link.Hovered()))
-				if link.Clicked() {
-					switch s.Kind {
-					case bili.SegmentMention:
-						a.biliOpenSpace(s.MID, strings.TrimPrefix(s.Text, "@"), "")
-					case bili.SegmentSearch:
-						a.biliSearchWord(s.Text)
-					default:
-						a.biliFollowLink(biliFirstNonEmpty(s.URL, s.Text))
-					}
-				}
-				i++
+		for i, s := range segs {
+			if !isLink(s) {
 				continue
 			}
-			j := i
-			for j < len(segs) && !isLink(segs[j]) {
-				j++
+			link := ui.Link(c.Key(fmt.Sprintf("bcm-link:%d:%d", cm.RPID, i)), tl(s.Text), "").FontSize(size).DecorationColor(ui.Color{})
+			link.TextColor(hoverLinkInk(onOff(pal.dark, biliMentionColor, biliMentionLightColor), link.Hovered()))
+			if link.Clicked() {
+				switch s.Kind {
+				case bili.SegmentMention:
+					a.biliOpenSpace(s.MID, strings.TrimPrefix(s.Text, "@"), "")
+				case bili.SegmentSearch:
+					a.biliSearchWord(s.Text)
+				default:
+					a.biliFollowLink(biliFirstNonEmpty(s.URL, s.Text))
+				}
 			}
-			ui.RichText(c, spans(segs[i:j])...)
-			i = j
 		}
 	})
 	return p

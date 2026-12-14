@@ -265,17 +265,18 @@ type biliPlayer struct {
 	clearWas       bool
 	coinOpen       bool
 
-	drawerOpen bool
-	drawerW    float32 // the side panel's width as last drawn, which sizes its covers
-	drawerInit bool
-	drawerFull theaterDrawer
-	drawerTab  int
-	works      *biliSpaceState // TA的作品 beside this player
-	autoTab    bool
-	descOpen   bool
-	footScroll ui.ScrollState // under the stage, where a long 简介 opened scrolls
-	epGridMode bool
-	epGridInit bool
+	drawerOpen     bool
+	drawerW        float32 // the side panel's width as last drawn, which sizes its covers
+	drawerInit     bool
+	drawerFull     theaterDrawer
+	drawerTab      int
+	works          *biliSpaceState // TA的作品 beside this player
+	autoTab        bool
+	descOpen       bool
+	descDialogOpen bool           // the full description in a centred window
+	footScroll     ui.ScrollState // under the stage, where a long 简介 opened scrolls
+	epGridMode     bool
+	epGridInit     bool
 
 	// Segmented protobuf danmaku state
 	danmaku    []bili.Danmaku
@@ -2268,7 +2269,7 @@ func (a *app) biliWatchToolbarAndDesc(c *ui.Context, bp *biliPlayer, winH float3
 	ui.Scroll(c.Key("bili-watch-foot:"+bp.video.BVID)).MaxHeight(watchFootMaxHeight(winH, bp.descOpen)).Shrink(shrink).MinHeight(0).FillWidth().
 		AlignItems(ui.Stretch).Padding(16, 2, 0, 2).Gap(14).TrackScroll(&bp.footScroll).Children(func() {
 		if desc := strings.TrimSpace(bp.video.Desc); desc != "" {
-			watchDesc(c, "bili-desc", &bp.descOpen, &bp.footScroll, func(lines int) ui.Element { return a.descRuns(c, desc, lines) }, nil)
+			a.biliWatchDesc(c, bp, desc)
 		}
 		ui.Row(c.Key("bili-watch-actions")).Gap(10).AlignItems(ui.Center).Children(func() {
 			a.biliWatchActionBar(c, bp, false)
@@ -2276,6 +2277,47 @@ func (a *app) biliWatchToolbarAndDesc(c *ui.Context, bp *biliPlayer, winH float3
 		// The tags close the foot, as on bilibili.com: each searches for itself
 		// over the video, as a search word in a comment does.
 		a.biliTagPills(c, bp, false)
+	})
+}
+
+// biliWatchDesc is the description under a B站 stage: two lines, 展开 for
+// the rest, and a circled ellipsis that opens the whole text in a centred
+// window. Links in it are drawn blue and open where they point (descRuns).
+func (a *app) biliWatchDesc(c *ui.Context, bp *biliPlayer, desc string) {
+	ui.Column(c.Key("bili-desc")).FillWidth().AlignItems(ui.Stretch).Gap(2).Label(tl("简介")).Children(func() {
+		cut := a.descRuns(c, desc, onOff(bp.descOpen, 0, 2)).Truncated()
+		if bp.descOpen || cut {
+			if b := biliTextButton(c, "bili-desc:toggle", onOff(bp.descOpen, "收起", "展开")); b {
+				bp.descOpen = !bp.descOpen
+				bp.footScroll.Y = 0
+			}
+		}
+		if cut || bp.descOpen {
+			more := ui.ButtonBase(c.Key("bili-desc:more")).Size(24, 24).Radius(12).Center().
+				FocusRing(false).Label(tl("完整简介")).Border(1, pal.hairline)
+			more.Children(func() { ui.Text(c, "…").FontSize(14).TextColor(pal.muted).Center() })
+			if more.Clicked() {
+				bp.descDialogOpen = true
+			}
+		}
+	})
+	if bp.descDialogOpen {
+		a.biliDescDialog(c, bp, desc)
+	}
+}
+
+func (a *app) biliDescDialog(c *ui.Context, bp *biliPlayer, desc string) {
+	ui.DialogBase(c.Key("bili-desc-full"), &bp.descDialogOpen, func(back, panel ui.Element) {
+		back.Background(ui.RGBA(0, 0, 0, 0.5))
+		panel.Width(620).MaxHeight(560).Radius(14).Padding(20).Gap(12).
+			Background(pal.raised).Border(1, pal.cardBorder).Label(tl("完整简介"))
+		ui.Text(c, tl("完整简介")).FontSize(17).FontWeight(700).TextColor(pal.strong)
+		ui.Scroll(c.Key("bili-desc-full-body")).Grow(1).MinHeight(0).FillWidth().Children(func() {
+			a.descRuns(c, desc, 0)
+		})
+		if ui.Button(c.Key("bili-desc-full-close"), tl("关闭")).Clicked() {
+			bp.descDialogOpen = false
+		}
 	})
 }
 
@@ -3276,7 +3318,11 @@ func (a *app) biliWorksDrawerBody(c *ui.Context, b *biliApp, bp *biliPlayer) {
 	sp := bp.works
 	prof := sp.profile
 	ui.Row(c.Key("bili-works-head")).Padding(10, 12, 10, 12).Gap(10).AlignItems(ui.Center).Children(func() {
-		a.biliAvatar(c, b, prof.Avatar, biliFirstNonEmpty(prof.Name, sp.fallbackName), 40)
+		av := ui.ButtonBase(c.Key("bili-works-avatar")).Size(40, 40).Radius(20).Center().FocusRing(false).Label(tl("作者主页"))
+		av.Children(func() { a.biliAvatar(c, b, prof.Avatar, biliFirstNonEmpty(prof.Name, sp.fallbackName), 40) })
+		if av.Clicked() {
+			a.biliOpenSpace(mid, biliFirstNonEmpty(prof.Name, sp.fallbackName), prof.Avatar)
+		}
 		ui.Column(c).Gap(3).Grow(1).Shrink(1).MinWidth(0).Children(func() {
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, tl(biliFirstNonEmpty(prof.Name, sp.fallbackName))).FontSize(14.5).FontWeight(600).TextColor(pal.strong).SingleLine()
@@ -3296,13 +3342,52 @@ func (a *app) biliWorksDrawerBody(c *ui.Context, b *biliApp, bp *biliPlayer) {
 				ui.Text(c, tl(fmt.Sprintf("IP属地：%s", prof.Place))).FontSize(11.5).TextColor(pal.faint).SingleLine()
 			}
 			if sign := strings.TrimSpace(prof.Sign); sign != "" {
-				ui.Text(c, tl(sign)).FontSize(11.5).TextColor(pal.muted).SingleLine()
+				ui.Text(c, tl(sign)).FontSize(11.5).LineHeight(17).TextColor(pal.muted).MaxLines(2)
 			}
 		})
+		a.biliFollowButton(c, bp)
 	})
-	a.biliVideoGrid(c, b, fmt.Sprintf("bili-works:%d", mid), sp.videos, "暂无投稿视频",
-		func() { a.biliLoadSpaceVideos(sp, false) },
-		func() { a.biliLoadSpaceVideos(sp, len(sp.videos.items) == 0) })
+	// One video per row, as Douyin's works sheet: cover left, title and
+	// play/danmaku/duration under it, and no repeated UP card on every item.
+	ui.List(c.Key(fmt.Sprintf("bili-works-list:%d", mid)), &sp.videos.list, len(sp.videos.items)+1, func(row int) {
+		if row >= len(sp.videos.items)-2 && sp.videos.hasMore && !sp.videos.loading && sp.videos.err == "" {
+			a.biliLoadSpaceVideos(sp, false)
+		}
+		if row >= len(sp.videos.items) {
+			if sp.videos.err != "" {
+				a.biliErrorBanner(c, "bili-works", sp.videos.err, func() { a.biliLoadSpaceVideos(sp, true) })
+			} else if len(sp.videos.items) == 0 {
+				ui.Text(c, tl("暂无投稿视频")).FontSize(12.5).TextColor(pal.muted)
+			}
+			return
+		}
+		v := sp.videos.items[row]
+		ui.Row(c.Key(fmt.Sprintf("bili-works-row:%d", row))).Padding(8, 12).Gap(10).AlignItems(ui.Center).Children(func() {
+			cover := ui.ButtonBase(c.Key("bili-works-cover")).Width(112).AspectRatio(16.0 / 9.0).Radius(6).Clip().
+				FocusRing(false).Background(pal.well).Label(tl(v.Title))
+			cover.Children(func() {
+				if b != nil && b.img != nil && v.Cover != "" {
+					if bmp := b.img.getSized(bili.ResizeImageURL(v.Cover, 112, 63), coverEdge); bmp != nil {
+						ui.Image(c, bmp).Fill().Fit(ui.Cover)
+					}
+				}
+			})
+			if cover.Clicked() {
+				a.biliOpenVideo(v)
+			}
+			ui.Column(c).Gap(3).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+				ui.Text(c, tl(v.Title)).FontSize(12.5).FontWeight(600).TextColor(pal.text).MaxLines(2)
+				ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+					ui.Icon(c, iconPlay).Size(10, 10).TextColor(pal.faint)
+					ui.Text(c, biliCount(v.Stat.View)).FontSize(11).TextColor(pal.muted)
+					ui.Text(c, tl(fmt.Sprintf("弹幕 %s", biliCount(v.Stat.Danmaku)))).FontSize(11).TextColor(pal.muted)
+					if v.Duration > 0 {
+						ui.Text(c, biliClock(v.Duration)).FontSize(11).TextColor(pal.muted)
+					}
+				})
+			})
+		})
+	})
 }
 
 // biliDetailDrawerBody is 详情, kept for the classic head's actions:
@@ -3493,7 +3578,36 @@ func (a *app) biliDrawer(c *ui.Context, b *biliApp, bp *biliPlayer, sideW float3
 			if immersive && sideW < 380 {
 				tabGap, tabPad = 5, 8
 			}
-			ui.Row(c.Key("bili-drawer-tabs")).Height(42).PaddingX(tabPad).Gap(tabGap).AlignItems(ui.Center).Children(func() {
+			swipeX := float32(-1)
+			ui.Row(c.Key("bili-drawer-tabs")).Height(42).PaddingX(tabPad).Gap(tabGap).AlignItems(ui.Center).
+				HandleInput(func(ev ui.InputEvent) bool {
+					if ev.Kind == ui.InputPointerDown && ev.Button == 0 {
+						swipeX = ev.X
+						return false
+					}
+					if ev.Kind != ui.InputPointerUp || ev.Button != 0 || swipeX < 0 {
+						return false
+					}
+					dx := ev.X - swipeX
+					swipeX = -1
+					if dx > 60 || dx < -60 {
+						at := -1
+						for i, tb := range tabs {
+							if tb.idx == bp.drawerTab {
+								at = i
+								break
+							}
+						}
+						if at >= 0 {
+							at += onOff(dx < 0, 1, -1)
+							if at >= 0 && at < len(tabs) {
+								bp.drawerTab, bp.autoTab = tabs[at].idx, false
+								return true
+							}
+						}
+					}
+					return false
+				}).Children(func() {
 				for _, tb := range tabs {
 					on := bp.drawerTab == tb.idx
 					if a.biliUnderlineTab(c, "bili-dtab:"+tb.key, tb.label, on) {

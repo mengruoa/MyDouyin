@@ -3,6 +3,7 @@ package app
 // enTextTouch is the fork's touch-player, gesture, shell and update strings
 // absent from upstream 0.3.13. Kept apart so mergeEnText has no duplicates.
 var enTextTouch = map[string]string{
+	"完整简介":         "Full description",
 	"暂无作者信息":       "No author info",
 	"请求收起":         "Request hide",
 	"什么也不做":        "Do nothing",

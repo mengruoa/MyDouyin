@@ -24,17 +24,19 @@ import (
 // picViewer shows a comment's pictures in the app, in any mode: img is the
 // cache of the mode they came from, which loads, copies and saves them.
 type picViewer struct {
-	open       bool
-	img        *images
-	pics       []dy.CommentPic
-	idx        int
-	zoom       float32
-	panX, panY float32
-	saving     bool
-	label      string // dialog label; defaults to "查看评论图片"
-	saveTitle  string // OS save dialog title; defaults to "保存评论图片"
-	saveBase   string // default save filename stem; defaults to "comment"
-	fullEdge   int    // decode edge for full image; defaults to commentFullEdge
+	open         bool
+	img          *images
+	pics         []dy.CommentPic
+	idx          int
+	zoom         float32
+	panX, panY   float32
+	dragX, dragY float32
+	dragging     bool
+	saving       bool
+	label        string // dialog label; defaults to "查看评论图片"
+	saveTitle    string // OS save dialog title; defaults to "保存评论图片"
+	saveBase     string // default save filename stem; defaults to "comment"
+	fullEdge     int    // decode edge for full image; defaults to commentFullEdge
 }
 
 func (a *app) openPicViewer(img *images, pics []dy.CommentPic, idx int) {
@@ -208,6 +210,25 @@ func (a *app) picViewerDialogFor(c *ui.Context, v *picViewer, parent *mygo.Windo
 			canvas.HandleInput(func(ev ui.InputEvent) bool {
 				oldZoom := v.zoom
 				switch ev.Kind {
+				case ui.InputPointerDown:
+					if ev.Button == 0 {
+						v.dragX, v.dragY, v.dragging = ev.X, ev.Y, true
+					}
+					return false
+				case ui.InputPointerMove:
+					if !v.dragging {
+						return false
+					}
+					v.panX += ev.X - v.dragX
+					v.panY += ev.Y - v.dragY
+					v.dragX, v.dragY = ev.X, ev.Y
+					return true
+				case ui.InputPointerUp:
+					if !v.dragging {
+						return false
+					}
+					v.dragging = false
+					return true
 				case ui.InputScroll:
 					if ev.DY == 0 || ev.Momentum {
 						return true

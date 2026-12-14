@@ -5796,50 +5796,54 @@ func (a *app) locatePlaying(sh *sheet, f *sheetFeed, vs []dy.Video, busy, done b
 // and the press that follows them, where that is someone else on Douyin.
 func (a *app) worksHead(c *ui.Context, sh *sheet, u *dy.User) {
 	v := sh.v
-	ui.Row(c).Padding(10, 12, 12, 12).Gap(10).AlignItems(ui.Center).Children(func() {
-		who := ui.ButtonBase(c.Key("works-who")).Row().Gap(10).Grow(1).Shrink(1).MinWidth(0).AlignItems(ui.Center).
-			Justify(ui.Start).FocusRing(false).Cursor(ui.CursorPointer).Label(tl("查看 " + v.Author + " 的主页"))
-		who.Children(func() {
-			a.avatar(c, pal, v.Avatar, v.Author, 40)
-			ui.Column(c).Gap(3).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-				ui.Text(c, tl("@"+v.Author)).FontSize(14.5).FontWeight(600).TextColor(onOff(who.Hovered(), pal.accent, pal.strong)).SingleLine()
-				if u != nil {
-					line := ""
-					if u.Followers > 0 {
-						line = count(u.Followers) + " 粉丝"
-						if u.Liked > 0 {
-							line += " · " + count(u.Liked) + " 获赞"
+	ui.Column(c.Key("works-head")).Padding(10, 12, 12, 12).Gap(8).Children(func() {
+		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+			who := ui.ButtonBase(c.Key("works-who")).Row().Gap(10).Grow(1).Shrink(1).MinWidth(0).AlignItems(ui.Center).
+				Justify(ui.Start).FocusRing(false).Cursor(ui.CursorPointer).Label(tl("查看 " + v.Author + " 的主页"))
+			who.Children(func() {
+				a.avatar(c, pal, v.Avatar, v.Author, 40)
+				ui.Column(c).Gap(3).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+					ui.Text(c, tl("@"+v.Author)).FontSize(14.5).FontWeight(600).TextColor(onOff(who.Hovered(), pal.accent, pal.strong)).SingleLine()
+					if u != nil {
+						line := ""
+						if u.Followers > 0 {
+							line = count(u.Followers) + " 粉丝"
+							if u.Liked > 0 {
+								line += " · " + count(u.Liked) + " 获赞"
+							}
 						}
-					}
-					if place := strings.TrimSpace(u.Place); place != "" {
+						if place := strings.TrimSpace(u.Place); place != "" {
+							if line != "" {
+								line += " · "
+							}
+							line += fmt.Sprintf("IP属地：%s", place)
+						}
 						if line != "" {
-							line += " · "
+							ui.Text(c, tl(line)).FontSize(11.5).TextColor(pal.faint).SingleLine()
 						}
-						line += fmt.Sprintf("IP属地：%s", place)
 					}
-					if line != "" {
-						ui.Text(c, tl(line)).FontSize(11.5).TextColor(pal.faint).SingleLine()
-					}
-					if sig := strings.TrimSpace(u.Signature); sig != "" {
-						ui.Text(c, tl(sig)).FontSize(11.5).TextColor(pal.muted).SingleLine()
-					}
-				}
+				})
 			})
-		})
-		if who.Clicked() {
-			a.openAuthorHandle(a.cur(), v.Author, v.AuthorID, v.AuthorHandle)
-		}
-		if a.isTikTok() || v.AuthorID == "" || v.AuthorID == a.me.ID {
-			return
-		}
-		uid, status := v.AuthorUID, v.AuthorFollow
-		if u != nil && u.ID == v.AuthorID {
-			if uid == "" {
-				uid = u.UID
+			if who.Clicked() {
+				a.openAuthorHandle(a.cur(), v.Author, v.AuthorID, v.AuthorHandle)
 			}
-			status = max(status, u.FollowStatus)
+			if a.isTikTok() || v.AuthorID == "" || v.AuthorID == a.me.ID {
+				return
+			}
+			uid, status := v.AuthorUID, v.AuthorFollow
+			if u != nil && u.ID == v.AuthorID {
+				if uid == "" {
+					uid = u.UID
+				}
+				status = max(status, u.FollowStatus)
+			}
+			a.followPill(c, v.AuthorID, uid, v.Author, status)
+		})
+		if u != nil {
+			if sig := strings.TrimSpace(u.Signature); sig != "" {
+				ui.Text(c, tl(sig)).FontSize(12).LineHeight(18).TextColor(pal.muted).MaxLines(3)
+			}
 		}
-		a.followPill(c, v.AuthorID, uid, v.Author, status)
 	})
 }
 
