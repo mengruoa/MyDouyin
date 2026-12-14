@@ -1934,7 +1934,7 @@ func (a *app) settingsModeSection(s *settingsUI, m appMode, isCurrent, collapsib
 	c := s.c
 	switch m {
 	case modeDouyin:
-		a.settingsModeCard(s, modeDouyin, "抖音（MyDouyin）", isCurrent, collapsible, func() {
+		a.settingsModeCard(s, modeDouyin, "抖音", isCurrent, collapsible, func() {
 			a.douyinAccountRow(c, s.row)
 			a.dmNotificationRows(s)
 			s.row("抖音启动页", "进入抖音时优先打开的页面，下次启动生效", func() {
@@ -1995,7 +1995,7 @@ func (a *app) settingsModeSection(s *settingsUI, m appMode, isCurrent, collapsib
 		}
 
 	case modeTikTok:
-		a.settingsModeCard(s, modeTikTok, "TikTok（MyTikTok）", isCurrent, collapsible, func() {
+		a.settingsModeCard(s, modeTikTok, "TikTok", isCurrent, collapsible, func() {
 			a.tiktokAccountRow(c, s.row)
 			regionChoice := a.ttRegion
 			if regionChoice == "" {
@@ -2034,7 +2034,7 @@ func (a *app) settingsModeSection(s *settingsUI, m appMode, isCurrent, collapsib
 		})
 
 	case modeHongguo:
-		a.settingsModeCard(s, modeHongguo, "红果短剧 · 播放与浏览", isCurrent, false, func() {
+		a.settingsModeCard(s, modeHongguo, "红果", isCurrent, false, func() {
 			a.hgAccountSettingsRow(c, s.row)
 			s.row("播放页鼠标滚轮", "按住 Alt 滚动可临时切换操作", func() {
 				cur := onOff(a.hgWheelVolume, "音量调节", "上下集切换")
@@ -2078,7 +2078,7 @@ func (a *app) settingsModeSection(s *settingsUI, m appMode, isCurrent, collapsib
 		})
 
 	case modeBili:
-		a.settingsModeCard(s, modeBili, "哔哩哔哩（MyBili）", isCurrent, collapsible, func() {
+		a.settingsModeCard(s, modeBili, "B站", isCurrent, collapsible, func() {
 			a.biliAccountRow(c, s.row)
 			s.row("窗口模式", "多窗口模式下，点击 B 站视频会独立弹出播放窗口，可同时观看多个视频", func() {
 				cur := onOff(a.biliMultiWindow(), "多窗口", "单窗口")
@@ -2145,7 +2145,7 @@ func (a *app) settingsModeSection(s *settingsUI, m appMode, isCurrent, collapsib
 		})
 
 	case modeYouTube:
-		a.settingsModeCard(s, modeYouTube, "YouTube（MyYouTube）", isCurrent, collapsible, func() {
+		a.settingsModeCard(s, modeYouTube, "YouTube", isCurrent, collapsible, func() {
 			a.ytAccountRow(c, s.row)
 			s.row("YouTube 默认画质", "每条视频从该档起播，无该档时取不超过它的最高画质", func() {
 				labels := make([]string, len(ytQualities))
@@ -2178,12 +2178,12 @@ func (a *app) settingsModeSection(s *settingsUI, m appMode, isCurrent, collapsib
 		})
 
 	case modeRenren:
-		a.settingsModeCard(s, modeRenren, "人人视频（MyRenren）", isCurrent, collapsible, func() {
+		a.settingsModeCard(s, modeRenren, "人人", isCurrent, collapsible, func() {
 			a.rrAccountRow(c, s.row)
 		})
 
 	case modeTVBox:
-		a.settingsModeCard(s, modeTVBox, "MyTV 影视（TVBox 订阅与网盘）", isCurrent, collapsible, func() {
+		a.settingsModeCard(s, modeTVBox, "MyTV", isCurrent, collapsible, func() {
 			a.tvChannelRows(c, s.row)
 			s.disclosure("tv-adv", "MyTV 高级 · TMDB 与安卓源引擎", "TMDB 密钥与本地安卓源引擎（T3 / Jar）", "", false, &a.settingsTVAdvOpen, func() {
 				if a.tv == nil && a.mode != modeTVBox {
@@ -2200,7 +2200,7 @@ func (a *app) settingsModeSection(s *settingsUI, m appMode, isCurrent, collapsib
 		})
 
 	case modeLive:
-		a.settingsModeCard(s, modeLive, "聚合直播（MyLive）", isCurrent, false, func() {
+		a.settingsModeCard(s, modeLive, "聚合直播", isCurrent, false, func() {
 			s.row("四平台直播状态", a.liveAccountsSummary(), func() {
 				if ui.Button(c.Key("live-manage-auth"), tl("管理直播登录")).Clicked() {
 					a.settingsOpen = false
@@ -2241,7 +2241,7 @@ func (a *app) settingsModeSection(s *settingsUI, m appMode, isCurrent, collapsib
 		}, s.row, s.seg, s.disclosure)
 
 	case modeXimalaya:
-		a.settingsModeCard(s, modeXimalaya, "喜马拉雅（MyXimalaya）", isCurrent, collapsible, func() {
+		a.settingsModeCard(s, modeXimalaya, "喜马拉雅", isCurrent, collapsible, func() {
 			a.xmAccountRow(c, s.row)
 			s.row("跨模式底部迷你播放器", "切到番茄小说或其他模式时有声书在底栏继续后台播放，其他模式播放视频时自动暂停", nil)
 		})

@@ -682,11 +682,11 @@ func TestSettingsSmartContextEntryAndQuickJump(t *testing.T) {
 		firstCard string
 		sibCard   string
 	}{
-		{"douyin", modeDouyin, modeGroupShort, "抖音（MyDouyin）", "TikTok（MyTikTok）"},
-		{"bili", modeBili, modeGroupVideo, "哔哩哔哩（MyBili）", "YouTube（MyYouTube）"},
-		{"tvbox", modeTVBox, modeGroupVOD, "MyTV 影视（TVBox 订阅与网盘）", "人人视频（MyRenren）"},
-		{"fanqie", modeFanqie, modeGroupRead, "番茄小说（MyFanqie）", "喜马拉雅（MyXimalaya）"},
-		{"hongguo", modeHongguo, modeGroupHongguo, "红果短剧 · 播放与浏览", ""},
+		{"douyin", modeDouyin, modeGroupShort, "抖音", "TikTok"},
+		{"bili", modeBili, modeGroupVideo, "B站", "YouTube"},
+		{"tvbox", modeTVBox, modeGroupVOD, "MyTV", "人人"},
+		{"fanqie", modeFanqie, modeGroupRead, "番茄", "喜马拉雅"},
+		{"hongguo", modeHongguo, modeGroupHongguo, "红果", ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -789,7 +789,7 @@ func TestSettingsSingleRowModeGroupCapsules(t *testing.T) {
 		{"视频社区", modeGroupVideo, "B 站空降助手"},
 		{"影视剧集", modeGroupVOD, "MyTV 片源"},
 		{"聚合直播", modeGroupLive, "四平台直播状态"},
-		{"阅读听书", modeGroupRead, "番茄小说（MyFanqie）"},
+		{"阅读听书", modeGroupRead, "番茄"},
 	}
 
 	var baseY float32
@@ -843,12 +843,12 @@ func TestSettingsDecoupledHongguoMyTVAndCoexistingShortAccounts(t *testing.T) {
 	}
 
 	// Collapsing sibling TikTok card hides its rows and keeps Douyin intact; clicking again expands it.
-	tvClickScrolled(t, a, tt, "TikTok（MyTikTok）")
+	tvClickScrolled(t, a, tt, "TikTok")
 	tt.Frame()
 	if !a.settingsCollapsedMode[modeTikTok] || tt.HasText("TikTok 区域") || !tt.HasText("抖音启动页") {
 		t.Fatalf("collapsing TikTok sibling failed: collapsed=%v texts=%q", a.settingsCollapsedMode[modeTikTok], tt.Texts())
 	}
-	tvClickScrolled(t, a, tt, "TikTok（MyTikTok）")
+	tvClickScrolled(t, a, tt, "TikTok")
 	tt.Frame()
 	if a.settingsCollapsedMode[modeTikTok] || !tt.HasText("TikTok 区域") {
 		t.Fatalf("expanding TikTok sibling failed: collapsed=%v texts=%q", a.settingsCollapsedMode[modeTikTok], tt.Texts())

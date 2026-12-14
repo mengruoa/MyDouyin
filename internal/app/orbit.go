@@ -425,6 +425,11 @@ func normalizeDockAwayMode(mode string, legacyBool bool) string {
 }
 
 func (a *app) dockAway() bool {
+	// A full-screen short-video stage owns the whole screen: the dock must
+	// not sit over it. A finger at the left edge still brings it back.
+	if a.isShortVideo() && (a.theater || a.fullScreen()) && a.showsPlayer() {
+		return true
+	}
 	// The embedded dock is the window's own column: it stays, and the page
 	// keeps clear of it, as justream's does.
 	if embeddedDock {
@@ -1327,6 +1332,14 @@ func (a *app) dockFrame(c *ui.Context, key string, winH float32, rows, divs int)
 		dock = ui.Scroll(c.Key(key)).Absolute().Left(0).Top(topBarHeight).Bottom(0).
 			Padding(8, dockEmbeddedPad, dockEmbeddedClear, dockEmbeddedPad).Gap(4).AlignItems(ui.Stretch).Background(pal.bg).
 			InsetShadow(-1, 0, 0, 0, pal.hairline).ScrollbarInsets(4, 1, 4, 0).ZIndex(35)
+		if a.dockAway() {
+			// Full-screen video: park the column past the window's left edge;
+			// a finger at the edge brings it back over the stage.
+			edge := ui.Box(c.Key(key + "-edge")).Absolute().Left(0).Top(topBarHeight).Bottom(0).Width(dockEdgeW).ZIndex(34)
+			out := edge.Hovered() || dock.Hovered()
+			shown := dock.AnimateTo("away", onOff(out, float32(1), 0), ui.Snappy)
+			dock.Translate(-(look.width+dockEmbeddedClear)*(1-shown)+dockLeft*shown, 0)
+		}
 		return dock.Width(look.width), look
 	}
 	if overflow {
