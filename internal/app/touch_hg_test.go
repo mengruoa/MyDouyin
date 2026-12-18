@@ -68,3 +68,39 @@ func TestHGTouchTapTogglesTheBar(t *testing.T) {
 		t.Fatal("the bar a tap showed stayed past its timer")
 	}
 }
+
+// 红果 in the touch shell: Douyin's layout, its drama's name and episode in
+// the caption, and the episode picker as a sheet with the grid of numbers.
+func TestHGShellShowsDramaAndEpisodePicker(t *testing.T) {
+	a, tt, hp := hgTapTester(t)
+	a.playerShell = true
+	fingerTap(tt, 610, 350)
+	tt.Advance(touchTapWindow + 100*time.Millisecond)
+	for i := 0; i < 4; i++ {
+		tt.Frame()
+	}
+	if !tt.HasText("选集 · 全2集") {
+		t.Fatalf("the shell caption has no episode pill: %q", tt.Texts())
+	}
+	if !tt.HasText("选集") {
+		t.Fatalf("the shell bar has no 选集 button: %q", tt.Texts())
+	}
+	shot(t, tt, "hg-shell.png")
+	if err := tt.Click("选集"); err != nil {
+		t.Fatalf("click 选集 in the bottom bar: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+	if !hp.shellEpisodes {
+		t.Fatal("the episode pill did not open the picker sheet")
+	}
+	for _, want := range []string{"全2集", "关闭选集"} {
+		if !tt.HasText(want) {
+			t.Fatalf("the episode picker has no %q: %q", want, tt.Texts())
+		}
+	}
+	if _, ok := tt.Access("第1集"); !ok {
+		t.Fatalf("the picker's grid has no episode cell: %q", tt.Texts())
+	}
+	shot(t, tt, "hg-shell-episodes.png")
+}

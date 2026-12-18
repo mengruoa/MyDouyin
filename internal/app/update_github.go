@@ -27,9 +27,11 @@ import (
 const (
 	// updateRepo is the repository this build's versions come from.
 	updateRepo = "mengruoa/MyDouyin"
-	// updateReleases lists them, newest first.
-	updateReleases = "https://api.github.com/repos/" + updateRepo + "/releases?per_page=10"
 )
+
+// updateReleases lists them, newest first. A variable so tests can point it
+// at a local server.
+var updateReleases = "https://api.github.com/repos/" + updateRepo + "/releases?per_page=10"
 
 // ghRelease is what the GitHub API says of one release.
 type ghRelease struct {
@@ -87,9 +89,13 @@ func githubUpdateCheckAt(ctx context.Context, current string) (*release, error) 
 		}, nil
 	}
 	var best *ghRelease
+	// 内测版 (a prerelease suffix on the running version) may take GitHub's
+	// prereleases too, so the GitHub fallback offers what the alpha channel
+	// on R2 offers; a stable build still skips every prerelease.
+	allowPrerelease := updateChannelFor(current) == updateChannelAlpha
 	for i := range rels {
 		r := &rels[i]
-		if r.Draft || r.Prerelease || r.Tag == "" {
+		if r.Draft || (r.Prerelease && !allowPrerelease) || r.Tag == "" {
 			continue
 		}
 		if !updateVerNewer(r.Tag, current) {

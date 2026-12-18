@@ -144,13 +144,34 @@ func (a *app) hgTopBar(c *ui.Context, h *hgApp) {
 		a.topLeft(c, "hg-top-left", func() {
 			if top := h.top(); top != nil {
 				if iconButton(c.Key("hg-back"), iconBack, 18, pal.muted, "返回").Clicked() {
-					a.hgPop()
+					// On the player page of a drama entered from 刷剧 (观看完整短剧
+					// or 选集): the back arrow leaves the player and returns to
+					// 刷剧. A page opened above it (详情, from tapping the drama's
+					// name) is popped first, with the player and its lock kept.
+					if hp := h.player; top.kind == hgPagePlayer && h.root == hgRootFeed && hp != nil && hp.feed && hp.binge {
+						hp.binge = false
+					} else {
+						a.hgPop()
+					}
 				}
 				ui.Text(c, tl(top.title)).FontSize(15).FontWeight(600).TextColor(pal.text).SingleLine().Shrink(1).MinWidth(0).MaxWidth(220)
 			} else {
 				a.brandSwitcher(c)
 			}
 		})
+		// 刷剧's scope switch (全部 / 真人剧 / 漫剧) sits at the top, in the
+		// page's bar, as hongguo-desktop puts it — not over the video.
+		top := h.top()
+		inFeed := top == nil || (top.kind == hgPagePlayer && h.player != nil && h.player.feed && !h.player.binge)
+		if h.root == hgRootFeed && inFeed {
+			ui.Row(c.Key("hg-feed-scope-top")).Gap(4).AlignItems(ui.Center).Margin(0, 8, 0, 4).Children(func() {
+				for _, sc := range hgFeedScopes {
+					if a.hgPill(c, "hg-feed-scope:"+sc.label, sc.label, a.hgFeedScope == sc.value) {
+						a.hgSetFeedScope(sc.value)
+					}
+				}
+			})
+		}
 
 		left, fieldW := a.searchField(c)
 		field := ui.Row(c.Key("hg-search-field")).Absolute().Top(10).Left(left).Width(fieldW).Height(36).Radius(12).PaddingStart(14).
@@ -1093,6 +1114,46 @@ func hgSoftTag(c *ui.Context, tag string) {
 	})
 }
 
+// hgSeriesCreators is the detail's 演职员表 (main_creator_users: actors with
+// the character they play, directors, writers, the producer, each with a
+// portrait and a short introduction). A series that only has the two-name
+// actor row falls back to those names, without a role or a portrait.
+func hgSeriesCreators(s hg.Series) []hg.Creator {
+	if len(s.Creators) > 0 {
+		return s.Creators
+	}
+	out := make([]hg.Creator, 0, len(s.Actors))
+	for _, name := range s.Actors {
+		out = append(out, hg.Creator{Name: name})
+	}
+	return out
+}
+
+// hgCreatorChip draws one 演职员 entry: portrait, name and the role or job
+// beneath it ("饰 顾蔷薇", "编剧", "导演", "出品方"). A tap opens the
+// person's page, where their introduction and works are.
+func (a *app) hgCreatorChip(c *ui.Context, h *hgApp, key string, cr hg.Creator) {
+	label := cr.Name
+	if cr.Role != "" {
+		label += " " + cr.Role
+	}
+	b := ui.ButtonBase(c.Key(key)).Row().Height(44).Padding(0, 12, 0, 6).Gap(8).Radius(22).
+		AlignItems(ui.Center).FocusRing(false).Label(tl(label))
+	b.Background(onOff(b.Hovered(), pal.pillHoverBg, pal.pillBg)).Border(1, pal.pillBorder)
+	b.Children(func() {
+		a.hgAvatar(c, h, cr.AvatarURL, cr.Name, 30)
+		ui.Column(c).Gap(1).Children(func() {
+			ui.Text(c, tl(cr.Name)).FontSize(12.5).FontWeight(600).TextColor(pal.text).SingleLine()
+			if cr.Role != "" {
+				ui.Text(c, tl(cr.Role)).FontSize(11).TextColor(pal.muted).SingleLine()
+			}
+		})
+	})
+	if b.Clicked() {
+		a.hgOpenCreator(cr)
+	}
+}
+
 // hgInfoDrawerBody is the player drawer's 简介 (#356, #423): the 基本信息 of
 // Hongguo's detail page (score, 追剧 count, episodes, synopsis, tags, cast)
 // followed inline by the source novel, same-novel adaptations, and related
@@ -1123,7 +1184,14 @@ func (a *app) hgInfoDrawerBody(c *ui.Context, h *hgApp, hp *hgPlayer) {
 				}
 			})
 		}
-		if len(s.Actors) > 0 {
+		if len(s.Creators) > 0 {
+			ui.Text(c, tl("演职员")).FontSize(13.5).FontWeight(700).TextColor(pal.strong)
+			ui.Row(c.Key("hg-drawer-creators")).Wrap().Gap(8).Children(func() {
+				for i, cr := range s.Creators {
+					a.hgCreatorChip(c, h, fmt.Sprintf("drawer-creator:%s:%d", cr.UserID, i), cr)
+				}
+			})
+		} else if len(s.Actors) > 0 {
 			ui.Text(c, tl("主演："+strings.Join(s.Actors, "、"))).FontSize(12.5).TextColor(pal.muted)
 		}
 		a.hgInfoRelatedSection(c, h, hp)
@@ -1188,25 +1256,6 @@ func (a *app) hgDetailView(c *ui.Context, h *hgApp, p *hgPage) {
 						hgSoftTag(c, tag)
 					}
 				})
-
-				// Clickable actor pills -> hgPagePerson
-				if len(s.Actors) > 0 {
-					ui.Row(c.Key("hg-detail-actors")).Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, tl("主演")).FontSize(12).FontWeight(600).TextColor(pal.faint)
-						for _, actor := range s.Actors {
-							ab := ui.ButtonBase(c.Key("actor:" + actor)).Height(26).PaddingX(10).Radius(13).Gap(4).
-								AlignItems(ui.Center).FocusRing(false).Label(tl("演员 " + actor))
-							ab.Background(onOff(ab.Hovered(), pal.pillHoverBg, pal.pillBg)).Border(1, pal.pillBorder)
-							ab.Children(func() {
-								ui.Icon(c, iconUser).Size(12, 12).TextColor(pal.muted)
-								ui.Text(c, tl(actor)).FontSize(12).TextColor(pal.text).SingleLine()
-							})
-							if ab.Clicked() {
-								a.hgOpenPerson("", actor, "")
-							}
-						}
-					})
-				}
 
 				if s.Abstract != "" {
 					ui.Text(c, tl(s.Abstract)).FontSize(13).TextColor(pal.muted).MaxLines(4)
@@ -1312,6 +1361,24 @@ func (a *app) hgDetailView(c *ui.Context, h *hgApp, p *hgPage) {
 				})
 			})
 		})
+
+		// 演职员表: everyone the detail lists — the cast with the character
+		// each plays, the director, writers and the producer — with a
+		// portrait and a role line; tapping one opens their page with their
+		// introduction and works.
+		if creators := hgSeriesCreators(s); len(creators) > 0 {
+			ui.Column(c.Key("hg-detail-creators")).Gap(10).Children(func() {
+				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, tl("演职员")).FontSize(15).FontWeight(700).TextColor(pal.strong)
+					ui.Text(c, tl(fmt.Sprintf("共 %d 人", len(creators)))).FontSize(12).TextColor(pal.faint)
+				})
+				ui.Row(c.Key("hg-detail-creators-row")).Wrap().Gap(10).Children(func() {
+					for i, cr := range creators {
+						a.hgCreatorChip(c, h, fmt.Sprintf("creator:%s:%d", cr.UserID, i), cr)
+					}
+				})
+			})
+		}
 
 		// Multi-season strip
 		if len(p.seasons) > 1 {
@@ -1472,7 +1539,7 @@ func (a *app) hgPersonView(c *ui.Context, h *hgApp, p *hgPage) {
 					}
 				})
 				if p.person.Intro != "" {
-					ui.Text(c, tl(p.person.Intro)).FontSize(12.5).TextColor(pal.faint).MaxLines(2)
+					ui.Text(c, tl(p.person.Intro)).FontSize(12.5).TextColor(pal.faint).MaxLines(4)
 				}
 			})
 		})

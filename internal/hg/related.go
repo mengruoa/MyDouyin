@@ -242,6 +242,9 @@ func MergeRelatedSeries(base, detail Series) Series {
 	if len(detail.Actors) > 0 {
 		out.Actors = slices.Clone(detail.Actors)
 	}
+	if len(detail.Creators) > 0 {
+		out.Creators = slices.Clone(detail.Creators)
+	}
 	if len(detail.Tags) > 0 {
 		out.Tags = slices.Clone(detail.Tags)
 	}
@@ -280,6 +283,9 @@ func mergeSeriesMetaMissing(base, detail Series) Series {
 	}
 	if len(out.Actors) == 0 && len(detail.Actors) > 0 {
 		out.Actors = slices.Clone(detail.Actors)
+	}
+	if len(out.Creators) == 0 && len(detail.Creators) > 0 {
+		out.Creators = slices.Clone(detail.Creators)
 	}
 	if len(out.Tags) == 0 && len(detail.Tags) > 0 {
 		out.Tags = slices.Clone(detail.Tags)
@@ -739,6 +745,9 @@ func cloneSeries(s Series) Series {
 	cp := s
 	if len(s.Actors) > 0 {
 		cp.Actors = slices.Clone(s.Actors)
+	}
+	if len(s.Creators) > 0 {
+		cp.Creators = slices.Clone(s.Creators)
 	}
 	if len(s.Tags) > 0 {
 		cp.Tags = slices.Clone(s.Tags)

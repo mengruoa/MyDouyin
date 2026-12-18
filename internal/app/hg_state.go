@@ -307,6 +307,13 @@ type hgApp struct {
 
 	// Signed-in Hongguo account and its cloud data (hg_sync.go).
 	auth hgAuth
+
+	// Liked episodes of the signed-in account, read from action/mget
+	// (hg_like.go): vid -> liked, for the account generation it was read for.
+	likedVids    map[string]bool
+	likedGen     int
+	likedAt      time.Time
+	likedLoading bool
 }
 
 func newHGApp(cfg hg.Config) *hgApp {
@@ -1685,6 +1692,9 @@ func mergeHGSeries(base, detail hg.Series) hg.Series {
 	if len(detail.Actors) > 0 {
 		out.Actors = detail.Actors
 	}
+	if len(detail.Creators) > 0 {
+		out.Creators = append([]hg.Creator(nil), detail.Creators...)
+	}
 	if len(detail.Tags) > 0 {
 		out.Tags = detail.Tags
 	}
@@ -1783,6 +1793,21 @@ func (a *app) hgRemoveHistory(seriesID string, inCloud bool) {
 }
 
 func (a *app) hgOpenPerson(userID, name, avatarURL string) {
+	a.hgOpenPersonProfile(userID, name, avatarURL, "")
+}
+
+// hgOpenCreator opens a 演职员表 entry: the person's page, already showing
+// the portrait, name and introduction the series detail gave, while the full
+// profile and works load.
+func (a *app) hgOpenCreator(cr hg.Creator) {
+	if cr.UserID == "" {
+		a.hgOpenPerson("", cr.Name, cr.AvatarURL)
+		return
+	}
+	a.hgOpenPersonProfile(cr.UserID, cr.Name, cr.AvatarURL, cr.Intro)
+}
+
+func (a *app) hgOpenPersonProfile(userID, name, avatarURL, intro string) {
 	userID = strings.TrimSpace(userID)
 	name = strings.TrimSpace(name)
 	if userID == "" && name == "" {
@@ -1801,6 +1826,7 @@ func (a *app) hgOpenPerson(userID, name, avatarURL string) {
 			UserID:    userID,
 			Name:      name,
 			AvatarURL: avatarURL,
+			Intro:     strings.TrimSpace(intro),
 		},
 		works: newHGSeriesList(),
 	}

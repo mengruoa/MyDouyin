@@ -122,6 +122,12 @@ func (s *AccountService) call(ctx context.Context, method, path string, params [
 // callWith sends one account request under sess; extra are headers an
 // endpoint wants besides the app's own, as the 弹幕 ones' Comment-Source.
 func (s *AccountService) callWith(ctx context.Context, sess *accountSession, method, path string, params [][2]string, payload any, extra map[string]string) (map[string]any, error) {
+	return s.callWithBase(ctx, s.apiBase, sess, method, path, params, payload, extra)
+}
+
+// callWithBase is callWith against another origin of the same family, as the
+// like and interaction endpoints live on the lq host.
+func (s *AccountService) callWithBase(ctx context.Context, base string, sess *accountSession, method, path string, params [][2]string, payload any, extra map[string]string) (map[string]any, error) {
 	dev, err := s.device(ctx)
 	if err != nil {
 		return nil, err
@@ -146,7 +152,7 @@ func (s *AccountService) callWith(ctx context.Context, sess *accountSession, met
 	} else {
 		query, headers = hgsign.SignGET(pairs, now, dev.DeviceID, appVersionName, nil)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, s.apiBase+path+"?"+query, bytes.NewReader(wire))
+	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(base, "/")+path+"?"+query, bytes.NewReader(wire))
 	if err != nil {
 		return nil, err
 	}

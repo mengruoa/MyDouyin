@@ -15,9 +15,10 @@ import (
 	"douyin/internal/hub"
 )
 
-// MyDouyin updates itself from its own repository's releases (update_github.go):
-// this fork's builds cannot be signed with the upstream app's key, so the check
-// reads the GitHub releases of updateRepo instead of the signed feed. The app
+// MyDouyin updates itself from its own release channels (update_r2.go): the
+// R2 object storage manifest of this build's channel (内测 alpha builds and
+// 正式 stable builds are separate) is asked first, and GitHub releases of
+// updateRepo are the fallback when R2 cannot be read. The app
 // reads the latest release at launch and every few hours, unless the settings
 // turn that off, and when asked there; a newer version shows as a compact pill
 // in the top-right bar, and clicking it opens the release notes and install
@@ -70,7 +71,7 @@ func (a *app) watchUpdates() {
 	if updateRepo == "" || strings.Contains(appVersion(), "-dev") {
 		return
 	}
-	a.upd.check = a.githubUpdateCheck
+	a.upd.check = a.updateCheck
 	go func() {
 		for {
 			a.post(func() {

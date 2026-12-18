@@ -157,6 +157,7 @@ func (a *app) hgFeedOpen(s hg.Series) {
 	a.hgOpenPlayer(s, nil, 0)
 	hp := h.player
 	hp.feed = true
+	hp.binge = false
 	hp.drawerOpen, hp.drawerInit, hp.drawerTab, hp.commentTab, hp.drawerFull = drawer, true, tab, commentTab, full
 }
 
@@ -190,13 +191,28 @@ func (a *app) hgFeedStep(delta int) {
 }
 
 // hgSwipe is what the wheel and ↑/↓ do over the episode player: another
-// episode, or in 刷剧 another drama; 刷剧 set to 换一集 (#62) goes on to
-// another episode, and past the drama's first or last to another drama.
+// episode, or in 刷剧 another drama. Once the drama's own player is entered
+// (观看完整短剧, or an episode picked from 选集), swipes only step its
+// episodes: at the first episode ↑ and at the last ↓ do nothing, as in a
+// drama opened from anywhere else. Only the unlocked feed switches dramas.
 func (a *app) hgSwipe(delta int) {
 	if hp := a.hg.player; hp != nil && hp.feed {
-		if next := hp.epIdx + delta; a.hgFeedEpisodes && next >= 0 && next < len(hp.episodes) {
-			a.hgStepEpisode(delta)
-			return
+		if hp.binge {
+			if len(hp.episodes) == 0 {
+				return // its episodes are still loading: stay on the drama
+			}
+			if next := hp.epIdx + delta; next >= 0 && next < len(hp.episodes) {
+				a.hgStepEpisode(delta)
+			}
+			return // first episode cannot go back, last cannot go on to another drama
+		}
+		if a.hgFeedEpisodes { // the old 换一集 setting: through the episodes, then on
+			if len(hp.episodes) > 0 {
+				if next := hp.epIdx + delta; next >= 0 && next < len(hp.episodes) {
+					a.hgStepEpisode(delta)
+					return
+				}
+			}
 		}
 		a.hgFeedStep(delta)
 		return
@@ -245,38 +261,26 @@ func hgSegmented(c *ui.Context, key, name string, labels []string, sel int, comp
 	return clicked, hovered
 }
 
-// hgFeedBar is 刷剧's part of the bar over the video (#62): what the wheel
-// and ↑/↓ move to, and what it plays. It tells whether the pointer is over it.
-func (a *app) hgFeedBar(c *ui.Context, compact bool) bool {
+// hgFeedBar is 刷剧's part of the bar over the video (#62): 观看完整短剧
+// enters the drama playing as its own player, where swipes step its episodes
+// and the back button returns to 刷剧. The scope switch (全部 / 真人剧 / 漫剧)
+// lives in the page's top bar. It tells whether the pointer is over it.
+func (a *app) hgFeedBar(c *ui.Context, hp *hgPlayer, compact bool) bool {
 	if !compact {
 		ui.Text(c, tl("滚动或 ↑↓")).FontSize(12).TextColor(ui.RGBA(255, 255, 255, 0.7)).SingleLine().Shrink(1).MinWidth(0)
 	}
-	step, overStep := hgSegmented(c, "hg-feed-swipe", "刷剧下滑", []string{"换一部", "换一集"}, onOff(a.hgFeedEpisodes, 1, 0), compact)
-	if step >= 0 {
-		a.hgFeedEpisodes = step == 1
-	}
-	labels := make([]string, len(hgFeedScopes))
-	sel := 0
-	for i, sc := range hgFeedScopes {
-		labels[i] = sc.label
-		if sc.value == a.hgFeedScope {
-			sel = i
-		}
-	}
-	scope, overScope := hgSegmented(c, "hg-feed-scope", "刷剧范围", labels, sel, compact)
-	if scope >= 0 {
-		a.hgSetFeedScope(hgFeedScopes[scope].value)
-	}
-	whole := ui.ButtonBase(c.Key("hg-feed-whole")).Height(28).PaddingX(10).Radius(14).Shrink(0).Center().
-		FocusRing(false).Label(tl("看完整"))
+	label := "观看完整短剧"
+	whole := ui.ButtonBase(c.Key("hg-feed-whole")).Height(28).PaddingX(12).Radius(14).Shrink(0).Center().
+		FocusRing(false).Label(tl(label))
 	whole.Background(onOff(whole.Hovered(), ui.RGBA(255, 255, 255, 0.22), ui.RGBA(255, 255, 255, 0.12)))
 	whole.Children(func() {
-		ui.Text(c, tl("看完整")).FontSize(12).FontWeight(600).TextColor(white).SingleLine()
+		ui.Text(c, tl(label)).FontSize(12).FontWeight(600).TextColor(white).SingleLine()
 	})
-	if whole.Clicked() {
-		a.hgFeedWatchWhole()
+	if whole.Clicked() && hp != nil {
+		hp.binge = true
+		a.hgEnsurePlayerEpisodesForBinge(hp)
 	}
-	return overStep || overScope || whole.Hovered()
+	return whole.Hovered()
 }
 
 // hgFeedWatchWhole is 看完整 (#251): 刷剧 stops on the drama playing and opens

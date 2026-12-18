@@ -117,7 +117,7 @@ func TestHGPickDownUnderTheVideo(t *testing.T) {
 	tt.Frame()
 	first, _ := tt.Access("第1集")
 	picked, ok := tt.Access(fmt.Sprintf("第%d集", hp.pick+1))
-	if !ok || hp.pick <= hgPickCols || picked.Bounds.X != first.Bounds.X || picked.Bounds.Y <= first.Bounds.Y {
+	if !ok || hp.pick < hgPickCols || picked.Bounds.X != first.Bounds.X || picked.Bounds.Y <= first.Bounds.Y {
 		t.Fatalf("↓ picked episode %d at %+v, want the one right under 第1集 at %+v", hp.pick+1, picked.Bounds, first.Bounds)
 	}
 }

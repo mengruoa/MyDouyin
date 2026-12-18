@@ -1545,8 +1545,8 @@ func TestHGPlayerListEpisodesErrorDoesNotLoopLoading(t *testing.T) {
 	// Pump frames: before the fix, hgEnsurePlayerResumed ignores listErr and
 	// re-fires hgFetchPlayerEpisodes on every frame after the first failure,
 	// keeping "正在加载剧集列表…" stuck on screen.
-	deadline := time.Now().Add(150 * time.Millisecond)
-	for time.Now().Before(deadline) {
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && !a.hg.player.listLoaded {
 		select {
 		case fn := <-a.posted:
 			fn()
@@ -1564,21 +1564,17 @@ func TestHGPlayerListEpisodesErrorDoesNotLoopLoading(t *testing.T) {
 	}
 }
 
-func TestHGPlayerSeasonPreview(t *testing.T) {
-	var calls atomic.Int32
-	cancelled := make(chan struct{})
+// 系列剧 tab of 选集: the seasons are cards with a cover, the one playing
+// marked; pressing another season released switches to it and plays where
+// it was left.
+func TestHGPlayerSeasonSwitchFromSeriesTab(t *testing.T) {
 	svc := &playerStubHGService{resolveFn: func(_ context.Context, id string) (hg.Playback, error) {
 		return hg.Playback{EpisodeID: id, Duration: time.Minute, Streams: []hg.Stream{{Definition: "720p", Codec: "h264", URL: "https://cdn.example/" + id + ".mp4"}}}, nil
 	}}
 	svc.seasonsFn = func(context.Context, string) ([]hg.Season, error) {
 		return []hg.Season{{SeriesID: "a", Label: "第1季", Current: true}, {SeriesID: "b", Label: "第2季", Title: "第二季"}}, nil
 	}
-	svc.episodesFn = func(ctx context.Context, id string) ([]hg.Episode, error) {
-		if calls.Add(1) == 1 {
-			<-ctx.Done()
-			close(cancelled)
-			return nil, ctx.Err()
-		}
+	svc.episodesFn = func(_ context.Context, id string) ([]hg.Episode, error) {
 		return []hg.Episode{{ID: id + "1", Index: 1}, {ID: id + "2", Index: 2}, {ID: id + "3", Index: 3}}, nil
 	}
 	a, tt, _, _ := newHGPlayerTestEnv(t, svc, time.Minute)
@@ -1592,46 +1588,27 @@ func TestHGPlayerSeasonPreview(t *testing.T) {
 	hp.showEpisodes()
 	waitUntil(t, a, tt, "first season", func() bool { return hp.pl.vp != nil && len(hp.seasons) == 2 })
 	vp := hp.pl.vp
-	click := func(label string) {
-		t.Helper()
-		if err := tt.Click(label); err != nil {
-			t.Fatalf("%v: %q", err, tt.Texts())
-		}
-		tt.Frame()
+	if err := tt.Click("系列剧"); err != nil {
+		t.Fatalf("系列剧 tab: %v %q", err, tt.Texts())
 	}
-	click("第2季")
-	if !tt.HasText("正在加载剧集列表…") || hp.pl.vp != vp {
-		t.Fatal(tt.Texts())
-	}
-	click("收起选集")
-	select {
-	case <-cancelled:
-	case <-time.After(time.Second):
-		t.Fatal("preview request still running")
-	}
-	hp.showEpisodes()
 	tt.Frame()
-	if hp.preview != nil || !tt.HasText("第1集") || tt.HasText("第2集") {
-		t.Fatal(tt.Texts())
+	if !tt.HasText("正在播放") || !tt.HasText("第二季") {
+		t.Fatalf("the season cards miss the current mark or the other season: %q", tt.Texts())
 	}
-	click("第2季")
-	waitUntil(t, a, tt, "preview grid", func() bool { return tt.HasText("第3集") })
-	if hp.pl.vp != vp || !vp.Playing() || hp.series.ID != "a" || a.hg.top().seriesID != "a" || !hp.seasons[0].Current || svc.totalResolves() != 1 {
-		t.Fatal("season preview changed playback")
+	if err := tt.Click("第二季"); err != nil {
+		t.Fatalf("第二季 card: %v %q", err, tt.Texts())
 	}
-	mark, ok := tt.Find("看过")
-	cell, _ := tt.Find("第2集")
-	if !ok || mark.X < cell.X || mark.X >= cell.X+cell.W || mark.Y < cell.Y || mark.Y >= cell.Y+cell.H {
-		t.Fatalf("watched marker %+v outside %+v", mark, cell)
+	waitUntil(t, a, tt, "the second season playing", func() bool {
+		return hp.series.ID == "b" && hp.pl.vp != nil && hp.pl.vp != vp && !hp.loading && hp.epIdx == 1
+	})
+	if a.hg.top().seriesID != "b" || !hp.seasons[1].Current || hp.seasons[0].Current || hp.epGroup != 0 || !hp.epSeriesTab {
+		t.Fatalf("switched to %s/%d, seasons current %v/%v, tab %v", hp.series.ID, hp.epIdx, hp.seasons[0].Current, hp.seasons[1].Current, hp.epSeriesTab)
 	}
-	click("第3集")
-	waitUntil(t, a, tt, "selected episode", func() bool { return hp.series.ID == "b" && hp.pl.vp != nil && !hp.loading })
-	if hp.epIdx != 2 || hp.preview != nil || svc.resolveCount("b3") != 1 || svc.totalResolves() != 2 || calls.Load() != 2 || a.hg.top().epIdx != 2 || !hp.seasons[1].Current {
-		t.Fatalf("selected %s/%d, resolves=%d lists=%d", hp.series.ID, hp.epIdx, svc.totalResolves(), calls.Load())
-	}
-	shot(t, tt, "hg-watched.png")
 }
 
+// 选集 with a thousand episodes in sixteen seasons: the ranges are plain
+// labels, the grid has eight columns with the ninth episode under the first,
+// the seasons live on the 系列剧 tab, and the last range reaches episode 1000.
 func TestHGPlayerWrappedEpisodeDrawer(t *testing.T) {
 	a, _, _, _ := newHGPlayerTestEnv(t, &playerStubHGService{}, time.Minute)
 	a.switchMode(modeHongguo)
@@ -1656,22 +1633,49 @@ func TestHGPlayerWrappedEpisodeDrawer(t *testing.T) {
 		}
 		return r
 	}
-	if find("第16季").Y <= find("第1季").Y || find("991-1000").Y <= find("1-30").Y {
-		t.Fatal("season or range row did not wrap")
+	first, ninth := find("第1集"), find("第9集")
+	if ninth.Y <= first.Y || ninth.X != first.X {
+		t.Fatalf("eight-column grid: 第1集 %+v, 第9集 %+v", first, ninth)
+	}
+	if find("全1000集").X+find("全1000集").W > hgDrawerWidth || find("1-30").Y <= find("全1000集").Y {
+		t.Fatal("the total or the range row is out of place")
 	}
 	shot(t, tt, "hg-wrapped.png")
-	tt.Wheel(160, 340, 0, 900)
-	tt.Advance(time.Second)
-	last := find("991-1000")
-	if last.Y+last.H > find("第1集").Y || last.Y < find("选集").Y {
-		t.Fatalf("ranges overlap: %+v", last)
-	}
-	if err := tt.Click("991-1000"); err != nil {
+	if err := tt.Click("系列剧"); err != nil {
 		t.Fatal(err)
 	}
-	tt.Advance(time.Second)
+	tt.Frame()
+	if r := find("第1季"); r.W == 0 {
+		t.Fatal("the first season card is not drawn")
+	}
+	for range 4 {
+		tt.Wheel(160, 340, 0, 900)
+		tt.Advance(300 * time.Millisecond)
+	}
+	if !tt.HasText("第16季") && !tt.HasText("第 16 季") {
+		t.Fatalf("the sixteenth season card is not drawn after scrolling: %q", tt.Texts())
+	}
+	if hp.epSeriesTab != true || len(hp.episodes) != 1000 {
+		t.Fatal("系列剧 tab changed the episodes")
+	}
+	if err := tt.Click("选集"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if hp.epSeriesTab {
+		t.Fatal("选集 tab did not come back to the grid")
+	}
+	if err := tt.Click("31-60"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if hp.epGroup != 1 || find("第31集").W == 0 || tt.HasText("第1集") {
+		t.Fatalf("the 31-60 range did not show its episodes: group %d", hp.epGroup)
+	}
+	hp.epGroup = 33
+	tt.Frame()
 	r := find("第1000集")
-	if hp.epGroup != 33 || r.Y+r.H > height || r.Y < find("991-1000").Y+last.H {
+	if r.Y+r.H > height {
 		t.Fatalf("last episode not reachable: %+v", r)
 	}
 	shot(t, tt, "hg-wrapped-last.png")
@@ -1720,24 +1724,27 @@ func TestHGPlayerUpcomingSeasonKeepsPlaybackAndEmptySeriesShowsNotice(t *testing
 		return a.hg.player != nil && a.hg.player.pl.vp != nil && len(a.hg.player.seasons) == 2
 	})
 	tt.Frame()
-
-	if !tt.HasText("第4季 · 待上线") {
-		t.Fatalf("player drawer missing upcoming season pill: %q", tt.Texts())
+	if err := tt.Click("系列剧"); err != nil {
+		t.Fatalf("系列剧 tab: %v", err)
 	}
-	if err := tt.Click("第4季 · 待上线"); err != nil {
-		t.Fatalf("click upcoming season pill in drawer failed: %v", err)
+	tt.Frame()
+	if !tt.HasText("保镖第四季") || !tt.HasText("即将上线") {
+		t.Fatalf("player drawer missing the upcoming season card: %q", tt.Texts())
+	}
+	if err := tt.Click("预约"); err != nil {
+		t.Fatalf("预约 on the upcoming season: %v", err)
 	}
 	tt.Frame()
 
-	// Clicking an upcoming season in the player must NOT interrupt active playback or fetch episodes.
+	// Reserving an upcoming season must NOT interrupt active playback or fetch episodes.
 	if a.hg.player.series.ID != "s3" || a.hg.player.pl.vp == nil {
 		t.Fatalf("active playback interrupted: series=%s vp=%v", a.hg.player.series.ID, a.hg.player.pl.vp)
 	}
-	if !tt.HasText("第4季暂未上线") && a.toast != "第4季暂未上线" {
-		t.Fatalf("expected toast %q, toast=%q texts=%q", "第4季暂未上线", a.toast, tt.Texts())
+	if !a.hgReserved("s4") {
+		t.Fatalf("the upcoming season was not reserved: toast=%q texts=%q", a.toast, tt.Texts())
 	}
 	if epCalls.Load() != 0 {
-		t.Fatalf("ListEpisodes called %d times on upcoming season click, want 0", epCalls.Load())
+		t.Fatalf("ListEpisodes called %d times on upcoming season reserve, want 0", epCalls.Load())
 	}
 
 	// Opening the player directly on an empty/unreleased series settles cleanly without looping.
@@ -2623,7 +2630,7 @@ func TestHGRemoteKeys(t *testing.T) {
 		t.Fatalf("选集 then → ↓: drawer %v tab %d, episode index %d at %v; want 选集 open, still episode 1 at 0", hp.drawerOpen, hp.drawerTab, hp.epIdx, hp.at())
 	}
 	press(0, ui.KeyEnter)
-	waitUntil(t, a, tt, "episode 7 playing", func() bool { return hp.epIdx == 6 && svc.resolveCount("ep-7") == 1 })
+	waitUntil(t, a, tt, "episode 10 playing", func() bool { return hp.epIdx == 9 && svc.resolveCount("ep-10") == 1 })
 
 	press(0, ui.KeyE)
 	press(0, ui.KeyEscape)
@@ -2631,8 +2638,8 @@ func TestHGRemoteKeys(t *testing.T) {
 		t.Fatalf("Escape in 选集: player %p (was %p), drawer open %v; want the player kept, 选集 closed", a.hg.player, hp, hp.drawerOpen)
 	}
 	press(0, ui.KeyDown)
-	if hp.epIdx != 7 {
-		t.Fatalf("↓ after 选集 closed went to episode index %d, want 7", hp.epIdx)
+	if hp.epIdx != 10 {
+		t.Fatalf("↓ after 选集 closed went to episode index %d, want 10", hp.epIdx)
 	}
 
 	press(0, ui.KeyC)

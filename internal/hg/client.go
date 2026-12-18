@@ -576,6 +576,15 @@ func (c *Client) GetSeries(ctx context.Context, seriesID string) (Series, error)
 	}
 	s := mapSeriesDetail(series)
 	c.noteContentType(s.ID, s.ContentType)
+	// The detail's 演职员表 (portraits, played character or job, and each
+	// person's introduction) only comes from the raw detail response; the
+	// SDK keeps the two-name actor row. Best-effort so a failure leaves the
+	// detail otherwise as it was.
+	if c.profiles != nil {
+		if creators, cerr := c.fetchSeriesCreators(ctx, s.ID); cerr == nil && len(creators) > 0 {
+			s.Creators = creators
+		}
+	}
 	return s, nil
 }
 
@@ -673,6 +682,7 @@ func (c *Client) ListEpisodes(ctx context.Context, seriesID string) ([]Episode, 
 				Duration:    ep.Duration,
 				CoverURL:    ep.CoverURL,
 				ContentType: ct,
+				Likes:       ep.DiggCount,
 			})
 		}
 		if !page.HasMore || page.Cursor == "" || page.Cursor == cursor {

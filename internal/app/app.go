@@ -3302,6 +3302,17 @@ func (a *app) escape() {
 		if a.hgCloseAuthDialogs() {
 			return
 		}
+		if a.hg != nil && a.hg.player != nil {
+			hp := a.hg.player
+			if hp.shellEpisodes {
+				hp.shellEpisodes = false
+				return
+			}
+			if hp.feed && hp.binge {
+				hp.binge = false
+				return
+			}
+		}
 		if a.theater || a.fullScreen() {
 			a.setFullScreen(false)
 			return

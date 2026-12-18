@@ -124,6 +124,7 @@ type AccountService struct {
 	cfg         Config
 	sessionPath string
 	apiBase     string
+	likeBase    string // the lq origin of likes and interaction state; lqAPIBase when empty
 	passport    string
 	transport   http.RoundTripper // optional test override
 	rpcClient   *http.Client

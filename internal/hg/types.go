@@ -99,8 +99,13 @@ type Series struct {
 	Finished      bool
 	ReleaseStatus ReleaseStatus
 	Actors        []string
-	Tags          []string
-	ContentType   int
+	// Creators is the full 演职员表 of a series detail (main_creator_users):
+	// actors with the character they play, directors, writers and the
+	// producer, each with a portrait and a short introduction. Empty on
+	// listings, which do not carry it.
+	Creators    []Creator
+	Tags        []string
+	ContentType int
 	// FollowCount is how many people 追剧 the series (video_detail's
 	// followed_cnt); only series detail carries it, zero elsewhere.
 	FollowCount int64
@@ -153,6 +158,9 @@ type Episode struct {
 	Duration    time.Duration
 	CoverURL    string
 	ContentType int
+	// Likes is the episode's like count (digg_count); zero when the list
+	// did not give one.
+	Likes int64
 }
 
 type Stream struct {
@@ -341,6 +349,17 @@ type Person struct {
 	AvatarURL  string
 	Intro      string
 	WorksCount int
+}
+
+// Creator is one entry of a series' 演职员表: an actor with the character
+// they play ("饰 顾蔷薇") or a member of the crew with their job ("编剧",
+// "导演", "出品方"). Intro is the short biography the detail gives.
+type Creator struct {
+	UserID    string
+	Name      string
+	AvatarURL string
+	Role      string
+	Intro     string
 }
 
 type Page[T any] struct {

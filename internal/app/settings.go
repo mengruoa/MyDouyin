@@ -59,11 +59,11 @@ type settings struct {
 	BiliAudioQuality      string        `json:"biliAudioQuality,omitempty"`
 	BiliDefaultSpeed      float64       `json:"biliDefaultSpeed,omitempty"` // B 站全局默认倍速 (#576); 0 = 记住上次
 	VolumeStepPercent     int           `json:"volumeStepPercent,omitempty"`
-	SpeedStep             float64       `json:"speedStep,omitempty"` // 调速步进 of the speed keys
-	BoostSpeed            float64       `json:"boostSpeed,omitempty"` // 长按倍速: what a finger held on the picture, or → held, plays at
+	SpeedStep             float64       `json:"speedStep,omitempty"`   // 调速步进 of the speed keys
+	BoostSpeed            float64       `json:"boostSpeed,omitempty"`  // 长按倍速: what a finger held on the picture, or → held, plays at
 	PlayerShell           bool          `json:"playerShell,omitempty"` // 触屏播放器外壳: Douyin's player drawn over every mode (shell.go)
 	PlayEnd               string        `json:"playEnd,omitempty"`     // 播完播放: "", "pause", "repeat", "next", "reverse" (播放设置)
-	BoostRate             float64       `json:"boostRate,omitempty"` // 长按前进倍速 while → is held (#518)
+	BoostRate             float64       `json:"boostRate,omitempty"`   // 长按前进倍速 while → is held (#518)
 	Muted                 bool          `json:"muted"`
 	AutoUpdate            bool          `json:"autoUpdate"`
 	Theme                 string        `json:"theme,omitempty"` // "", "light", or "dark"
@@ -3135,6 +3135,9 @@ func (a *app) updateRows(c *ui.Context, row func(string, string, func())) {
 	version := "开发版"
 	if v := mygo.App.Version(); v != "" {
 		version = "版本 " + v
+		if updateChannelFor(v) == updateChannelAlpha && !strings.Contains(v, "-dev") {
+			version += "（内测版）"
+		}
 	}
 	diag := func() {
 		row("诊断信息", "反馈问题时附上：版本、系统、显卡、最近的日志和闪退记录", func() {

@@ -335,6 +335,7 @@ type shellData struct {
 	Title  string // B站's title, between @人名 and the caption; "" for Douyin
 	Desc   string // the caption, its #话题 in it
 	Avatar string // the author's picture
+	NoAt   bool   // Author is written as it is, not @Author (红果's drama title)
 
 	Likes, Comments, Shares, Saves int
 	Liked, Saved                   bool
@@ -359,6 +360,9 @@ type shellData struct {
 	// of Episodes is playing, -1 for none.
 	EpisodesName string
 	Current      int
+	// BarEpisodes shows 选集 in the bottom bar beside the other controls, for
+	// modes (红果) whose episode picker opens from there too.
+	BarEpisodes bool
 
 	// DanmakuText and DanmakuBox are the mode's field and its handle, which
 	// the touch keyboard follows (softkeyboard.go); DanmakuSettings its
@@ -386,28 +390,31 @@ type shellData struct {
 	// image cache: nil where the mode steps nothing.
 	CoverGet func(url string) *ui.Bitmap
 
-	OnToggle          func()
-	OnSeek            func(at time.Duration, commit bool)
-	OnLike            func()
-	OnComment         func()
-	OnShare           func()
-	OnSave            func()
-	OnAvatar          func()
-	OnAuthor          func()
-	OnQuality         func(i int)
-	OnSubtitle        func(i int)
-	OnSpeed           func(v float64)
-	OnLater           func()
-	OnVolume          func(v float64)
-	OnMute            func()
-	OnFullScreen      func()
-	OnDanmaku         func()
-	OnDanmakuSend     func()
-	OnChapter         func(i int)
-	OnEpisode         func(i int)
-	OnCoin            func()
-	OnEpisodes        func() // 合集's own panel, where the mode has one (Douyin's)
-	OnCopyLink        func()
+	OnToggle      func()
+	OnSeek        func(at time.Duration, commit bool)
+	OnLike        func()
+	OnComment     func()
+	OnShare       func()
+	OnSave        func()
+	OnAvatar      func()
+	OnAuthor      func()
+	OnQuality     func(i int)
+	OnSubtitle    func(i int)
+	OnSpeed       func(v float64)
+	OnLater       func()
+	OnVolume      func(v float64)
+	OnMute        func()
+	OnFullScreen  func()
+	OnDanmaku     func()
+	OnDanmakuSend func()
+	OnChapter     func(i int)
+	OnEpisode     func(i int)
+	OnCoin        func()
+	OnEpisodes    func() // 合集's own panel, where the mode has one (Douyin's)
+	OnCopyLink    func()
+	// CaptionTop draws a mode's own control above the caption, centered
+	// (红果 刷剧's 观看完整短剧).
+	CaptionTop        func(c *ui.Context) ui.Element
 	danmakuSettingsAt func()
 }
 
@@ -572,27 +579,39 @@ func (a *app) shellCaption(c *ui.Context, d shellData, w, alpha float32, active 
 	hovered := false
 	col.Children(func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			name := "@" + d.Author
-			b := ui.ButtonBase(c.Key("shell-author")).FocusRing(false).Label(tl(name))
-			if b.Hovered() {
-				hovered = true
-			}
-			b.Children(func() {
-				t := ui.Text(c, tl(name)).FontSize(16).FontWeight(700).TextColor(white).TextShadow(0, 1, 2, ui.RGBA(0, 0, 0, 0.4))
-				if b.Hovered() {
-					t.Underline()
+			if d.Author != "" {
+				name := d.Author
+				if !d.NoAt {
+					name = "@" + name
 				}
-			})
-			if b.Clicked() && d.OnAuthor != nil {
-				d.OnAuthor()
+				b := ui.ButtonBase(c.Key("shell-author")).FocusRing(false).Label(tl(name))
+				if b.Hovered() {
+					hovered = true
+				}
+				b.Children(func() {
+					t := ui.Text(c, tl(name)).FontSize(16).FontWeight(700).TextColor(white).TextShadow(0, 1, 2, ui.RGBA(0, 0, 0, 0.4))
+					if b.Hovered() {
+						t.Underline()
+					}
+				})
+				if b.Clicked() && d.OnAuthor != nil {
+					d.OnAuthor()
+				}
 			}
 			if d.Date != "" {
-				ui.Text(c, tl("· "+d.Date)).FontSize(12.5).TextColor(ui.RGBA(255, 255, 255, 0.6))
+				sep := "· "
+				if d.Author == "" {
+					sep = ""
+				}
+				ui.Text(c, tl(sep+d.Date)).FontSize(12.5).TextColor(ui.RGBA(255, 255, 255, 0.6))
 			}
 		})
 		if strings.TrimSpace(d.Title) != "" { // B站's title, between @人名 and the caption
 			ui.Text(c.Key("shell-title"), tl(d.Title)).FontSize(14).FontWeight(600).TextColor(white).
 				TextShadow(0, 1, 2, ui.RGBA(0, 0, 0, 0.4)).MaxLines(2).SingleLine()
+		}
+		if d.CaptionTop != nil {
+			d.CaptionTop(c)
 		}
 		desc := strings.TrimSpace(d.Desc)
 		if desc != "" {
@@ -842,6 +861,11 @@ func (a *app) shellBar(c *ui.Context, d shellData, w, alpha float32, active bool
 				}
 			}
 			ui.Box(c).Grow(1)
+			if d.BarEpisodes {
+				if chip(c.Key("shell-bar-episodes"), "选集", false).Clicked() && d.OnEpisodes != nil {
+					d.OnEpisodes()
+				}
+			}
 			// A finger opens a menu with a tap on its chip: no hover brings it
 			// out, so the chip toggles what the menu shows (shellBar).
 			menu := func(key, label string, on bool, open *bool, width float32, items func()) {

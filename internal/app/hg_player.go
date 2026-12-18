@@ -138,8 +138,12 @@ type hgPlayer struct {
 	relatedLoading bool
 	relatedGen     int
 	feed           bool // in 刷剧: the wheel and ↑/↓ move to another drama
+	binge          bool // 刷剧 locked to this drama: swipes step its episodes
 	epIdx          int
 	epGroup        int
+	epSeriesTab    bool // 选集 picker's 系列剧 tab
+	shellEpisodes  bool // the touch shell's episode sheet shows
+	shellDrawer    bool // the touch shell's side drawer was opened from its rail
 	preview        *hgSeasonPreview
 	drawerOpen     bool
 	drawerInit     bool
@@ -227,6 +231,13 @@ type hgPlayer struct {
 	// Comments & series reviews state.
 	epComments     *hgCommentFeed
 	seriesComments *hgCommentFeed
+
+	// The episode's like: count as the list gave it, and whether this
+	// account liked it (hg_like.go).
+	liked     bool
+	likes     int64
+	likesEpID string
+	likeBusy  bool
 }
 
 func (hp *hgPlayer) currentEpisode() (hg.Episode, bool) {
@@ -860,6 +871,9 @@ func hgFillSeriesInfo(s *hg.Series, detail hg.Series) {
 	}
 	if len(detail.Actors) > 0 {
 		s.Actors = detail.Actors
+	}
+	if len(detail.Creators) > 0 {
+		s.Creators = append([]hg.Creator(nil), detail.Creators...)
 	}
 	if s.RelatedNovel == nil && detail.RelatedNovel != nil {
 		rn := *detail.RelatedNovel
@@ -1766,6 +1780,21 @@ func (a *app) hgPlayEpisodeSeamless(idx int) {
 	a.hgPlayEpisode(idx)
 }
 
+// hgSelectEpisode is an episode chosen by hand — in 选集, with the picker's
+// keys, or with the previous/next episode buttons. In 刷剧 choosing an episode
+// enters the drama's own player: its episode list is now what ↑/↓ and swipes
+// go through (staying at the first or last episode), and the back arrow
+// returns to 刷剧.
+func (a *app) hgSelectEpisode(hp *hgPlayer, idx int) {
+	if hp == nil {
+		return
+	}
+	if hp.feed {
+		hp.binge = true
+	}
+	a.hgPlayEpisodeSeamless(idx)
+}
+
 func (a *app) hgStepEpisode(delta int) {
 	if a.hg == nil || a.hg.player == nil || delta == 0 {
 		return
@@ -1814,7 +1843,7 @@ const (
 	hgEpisodeGap   = 8
 	// hgPickCols is how many episodes a row of 选集's grid holds beside the
 	// video, which ↑ and ↓ move the pick by until the grid is laid out.
-	hgPickCols = (hgDrawerWidth - 2*hgDrawerPadX + hgEpisodeGap) / (hgEpisodeCellW + hgEpisodeGap)
+	hgPickCols = 8 // the picker's grid has 8 columns, as hongguo-desktop's
 )
 
 // movePick moves 选集's pick by d episodes, within the list, showing its
@@ -1839,6 +1868,9 @@ func (a *app) hgPickerKeys(c *ui.Context) {
 	}
 	c.OnShortcut(0, ui.KeyEnter, func() {
 		hp.picking = false
+		if hp.feed {
+			hp.binge = true
+		}
 		if hp.movePick(0); hp.pick != hp.epIdx {
 			a.hgPlayEpisodeSeamless(hp.pick)
 		}
@@ -1866,6 +1898,9 @@ func (a *app) hgNextSeason(hp *hgPlayer) {
 		i := (cur + n) % len(hp.seasons)
 		if sn := hp.seasons[i]; !sn.IsUpcoming() && sn.SeriesID != hp.series.ID {
 			hp.showEpisodes()
+			if hp.feed {
+				hp.binge = true
+			}
 			a.hgPlayerSwitchSeason(sn, false, nil, 0)
 			a.indicate("选季", a.hgSeasonLabel(sn, i))
 			return
@@ -2237,6 +2272,21 @@ func (a *app) hgPlayerView(c *ui.Context, h *hgApp, p *hgPage) {
 		hp.clearPreview()
 	}
 
+	// 触屏播放器外壳: the drama as Douyin draws a video — full screen, its
+	// words under the picture, the drawer at the right when opened (shell_hg.go).
+	if a.hgShellFits(hp) {
+		ui.Row(c.Key("hg-shell-row")).Grow(1).AlignItems(ui.Stretch).Children(func() {
+			a.hgStage(c, h, hp)
+			switch {
+			case hp.shellDrawer && a.shell.comments && hp.drawerOpen:
+				a.hgEpisodeDrawer(c, h, hp)
+			case !hp.drawerOpen:
+				a.shell.comments, hp.shellDrawer = false, false
+			}
+		})
+		return
+	}
+
 	if a.commentsBelow && hp.drawerOpen { // 互动面板位置 下方: the panel under the video (#325)
 		stage, panel := func() { a.hgStage(c, h, hp) }, func() { a.hgEpisodeDrawer(c, h, hp) }
 		if a.theater {
@@ -2271,7 +2321,7 @@ func (a *app) hgStage(c *ui.Context, h *hgApp, hp *hgPlayer) {
 		box.Background(ui.Color{})
 	}
 	box.HandleInput(func(ev ui.InputEvent) bool {
-		if fromFinger(ev) {
+		if a.fingerInput(ev) {
 			// A finger's scroll is the gestures', not a swipe of the feed; its
 			// press and release are the bar's buttons'.
 			return ev.Kind == ui.InputScroll || ev.Kind == ui.InputZoom
@@ -2295,6 +2345,12 @@ func (a *app) hgStage(c *ui.Context, h *hgApp, hp *hgPlayer) {
 		if !a.pipOn {
 			input := a.videoInput(a.hgTogglePlay)
 			picture.HandleInput(func(ev ui.InputEvent) bool {
+				if a.fingerInput(ev) {
+					// A finger's drag over the picture or one of the shell's
+					// sliders is the gestures' (touch.go), never the wheel's:
+					// dragging a slider past its end must not switch videos.
+					return input(ev)
+				}
 				// Only the picture owns wheel navigation. The drawer and the
 				// danmaku field have their own input targets outside it.
 				if ev.Kind != ui.InputScroll || a.hgWheelVolume != (ev.Mods&ui.Alt != 0) {
@@ -2324,7 +2380,8 @@ func (a *app) hgStage(c *ui.Context, h *hgApp, hp *hgPlayer) {
 		pinned := hp.paused || hp.dragging ||
 			(len(hp.episodes) == 0 && (hp.series.IsUpcoming() || hp.listLoaded)) ||
 			hp.errInfo.Kind != hg.ErrKindNone || hp.listErr.Kind != hg.ErrKindNone ||
-			hp.qualityOpen || hp.speedOpen || hp.volumeOpen || hp.subtitleOpen || hp.dmSettingsOpen || overBar || overOverlay
+			hp.qualityOpen || hp.speedOpen || hp.volumeOpen || hp.subtitleOpen || hp.dmSettingsOpen || overBar || overOverlay ||
+			a.shell.anyPanel() || hp.shellEpisodes
 		epKey := hp.epKey(hp.epIdx)
 		wantControls, hideIn := hp.hud.want(now, px, py, over, pinned)
 		a.clearStage = true
@@ -2387,6 +2444,14 @@ func (a *app) hgStage(c *ui.Context, h *hgApp, hp *hgPlayer) {
 		subBottom := onOff(wantControls, float32(76), 28)
 		a.syncAndDrawAISubtitle(c, "hg", hp.aiSubSource(), at, hp.paused, false, subBottom, bounds.H)
 
+		if a.hgShellFits(hp) { // the touch player shell, laid out as Douyin's (shell.go)
+			if a.shellStage(c, a.hgShell(h, hp), bounds.W, bounds.H, alpha, wantControls) {
+				hp.hud.overlayHovered = true
+			}
+			a.boostBadge(c)
+			return
+		}
+
 		// 网页全屏 draws no top bar: the stage's top edge moves the window.
 		if a.theater && !a.fullScreen() {
 			ui.Box(c.Key("hg-theater-drag")).Absolute().Top(0).Left(0).Right(0).Height(theaterDragH).DragWindow()
@@ -2422,6 +2487,8 @@ func (a *app) hgStageTopOverlay(c *ui.Context, h *hgApp, hp *hgPlayer, alpha flo
 	if alpha <= 0.01 && !active {
 		return false
 	}
+	a.hgSyncPlayerLike(h, hp)
+	a.hgEnsureInteractionState(h)
 	fav := hgIsFavorited(h, hp.series.ID)
 	padL, padR := a.windowButtonsInset(c, 16)
 	row := ui.Row(c.Key("hg-stage-top")).Absolute().Top(0).Left(0).Right(0).Padding(14, padR, 28, padL).Gap(10).
@@ -2448,6 +2515,35 @@ func (a *app) hgStageTopOverlay(c *ui.Context, h *hgApp, hp *hgPlayer, alpha flo
 				a.setFullScreen(false)
 			}
 		}
+		// 网页全屏 / 全屏 hide the page's top bar, where 刷剧's scope switch
+		// lives; over the stage it shows at the top instead.
+		if (a.theater || a.fullScreen()) && h.root == hgRootFeed && hp.feed && !hp.binge {
+			labels := make([]string, len(hgFeedScopes))
+			sel := 0
+			for i, sc := range hgFeedScopes {
+				labels[i] = sc.label
+				if sc.value == a.hgFeedScope {
+					sel = i
+				}
+			}
+			scope, over := hgSegmented(c, "hg-feed-scope", "刷剧范围", labels, sel, compact)
+			if over {
+				hovered = true
+			}
+			if scope >= 0 {
+				a.hgSetFeedScope(hgFeedScopes[scope].value)
+			}
+		}
+		if hp.feed && hp.binge && (a.theater || a.fullScreen()) {
+			// Entered the drama's own player: the back arrow returns to 刷剧.
+			back := iconButton(c.Key("hg-binge-back"), iconBack, 18, white, "返回刷剧")
+			if back.Hovered() {
+				hovered = true
+			}
+			if back.Clicked() {
+				hp.binge = false
+			}
+		}
 		ui.Text(c, tl(hgFirstNonEmpty(hp.series.Title, "剧集播放"))).FontSize(15).FontWeight(700).TextColor(white).SingleLine().Shrink(1).MinWidth(0)
 		var episode string
 		switch {
@@ -2463,8 +2559,30 @@ func (a *app) hgStageTopOverlay(c *ui.Context, h *hgApp, hp *hgPlayer, alpha flo
 				ui.Text(c, tl(episode)).FontSize(12).FontWeight(600).TextColor(white).SingleLine()
 			})
 		}
-		if hp.feed && a.hgFeedBar(c, compact) {
+		if hp.feed && !hp.binge && a.hgFeedBar(c, hp, compact) {
 			hovered = true
+		}
+		// The episode's like: filled and accent once this account liked it,
+		// with the count the list gave (and one more or less after a press).
+		likeLabel := onOff(hp.liked, "取消点赞", "点赞")
+		lb := ui.ButtonBase(c.Key("hg-stage-like")).Height(28).PaddingX(onOff(compact, float32(6), 10)).Gap(5).Radius(14).
+			AlignItems(ui.Center).FocusRing(false).Label(tl(likeLabel)).Disabled(hp.likeBusy)
+		if lb.Hovered() {
+			hovered = true
+		}
+		if hp.liked {
+			lb.Background(pal.accent.Alpha(0.28)).Border(1, pal.accent.Alpha(0.65))
+		} else {
+			lb.Background(onOff(lb.Hovered(), ui.RGBA(255, 255, 255, 0.22), ui.RGBA(255, 255, 255, 0.12)))
+		}
+		lb.Children(func() {
+			ui.Icon(c, onOff(hp.liked, iconHeartFill, iconHeart)).Size(13, 13).TextColor(onOff(hp.liked, pal.accent, white))
+			if hp.likes > 0 && !compact {
+				ui.Text(c, tl(count(int(hp.likes)))).FontSize(12).FontWeight(600).TextColor(white).SingleLine()
+			}
+		})
+		if lb.Clicked() {
+			a.hgToggleEpisodeLike(hp)
 		}
 		if hp.series.ID != "" {
 			favLabel := onOff(fav, "已追剧", "追剧")
@@ -2688,13 +2806,13 @@ func (a *app) hgControls(c *ui.Context, hp *hgPlayer, at, dur time.Duration, w, 
 				if hp.epIdx <= 0 {
 					prev.Disabled(true)
 				} else if prev.Clicked() {
-					a.hgPlayEpisodeSeamless(hp.epIdx - 1)
+					a.hgSelectEpisode(hp, hp.epIdx-1)
 				}
 				next := iconButton(c.Key("hg-next-ep"), iconNext, 15, onOff(hp.epIdx+1 < len(hp.episodes), white, vid.faint), "下一集")
 				if hp.epIdx+1 >= len(hp.episodes) {
 					next.Disabled(true)
 				} else if next.Clicked() {
-					a.hgPlayEpisodeSeamless(hp.epIdx + 1)
+					a.hgSelectEpisode(hp, hp.epIdx+1)
 				}
 			}
 
@@ -3103,7 +3221,14 @@ func (a *app) hgVolumeButton(c *ui.Context, hp *hgPlayer) {
 func (a *app) hgEpisodeDrawer(c *ui.Context, h *hgApp, hp *hgPlayer) {
 	fav := hgIsFavorited(h, hp.series.ID)
 
-	a.panelWidth(ui.Column(c.Key("hg-drawer")), hgDrawerWidth).Radius(12).Clip().Background(pal.raised).Border(1, pal.cardBorder).Children(func() {
+	col := a.panelWidth(ui.Column(c.Key("hg-drawer")), hgDrawerWidth)
+	col.Radius(12).Clip().Background(pal.raised).Border(1, pal.cardBorder).Children(func() {
+		// The drawer's laid-out width: under the video it is the window's
+		// width, not the side panel's, so the eight columns take what there is.
+		drawerW := col.Bounds().W
+		if drawerW <= 0 {
+			drawerW = hgDrawerWidth
+		}
 		// Series header
 		ui.Column(c.Key("hg-drawer-head")).Padding(14, 14, 10, 16).Gap(8).Children(func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
@@ -3193,6 +3318,8 @@ func (a *app) hgEpisodeDrawer(c *ui.Context, h *hgApp, hp *hgPlayer) {
 				if b.Clicked() {
 					hp.drawerTab = tb.idx
 					switch tb.idx {
+					case hgDrawerTabEpisodes:
+						hp.epSeriesTab = false
 					case hgDrawerTabInfo:
 						if !hp.relatedLoaded && !hp.relatedLoading {
 							a.hgLoadPlayerRelated(hp)
@@ -3223,114 +3350,157 @@ func (a *app) hgEpisodeDrawer(c *ui.Context, h *hgApp, hp *hgPlayer) {
 			return
 		}
 
-		id, eps, group := hp.series.ID, hp.episodes, &hp.epGroup
-		loading, listErr := hp.listLoading, hp.listErr
-		preview := hp.preview
-		if preview != nil {
-			id, eps, group = preview.season.SeriesID, preview.episodes, &preview.group
-			loading, listErr = preview.loading, preview.err
+		// 选集 / 系列剧 tabs as hongguo-desktop's picker draws them: plain
+		// labels with an underline, the total on the right, then the ranges
+		// of 30 as labels and a grid of 8 columns with the episode playing
+		// selected.
+		if len(hp.seasons) <= 1 {
+			hp.epSeriesTab = false
 		}
-		// Keep both wrapping rows in the grid's scroll area, even under the video.
-		ui.Scroll(c.Key("hg-drawer-scroll:"+id)).Grow(1).MinHeight(0).Padding(10, hgDrawerPadX, 16, hgDrawerPadX).Gap(10).Children(func() {
-			if len(hp.seasons) > 1 {
-				ui.Row(c.Key("hg-drawer-seasons")).FillWidth().Wrap().Shrink(0).Gap(6).Children(func() {
-					for i, sn := range hp.seasons {
-						label := a.hgSeasonLabel(sn, i)
-						on := sn.SeriesID == id
-						if a.hgSeasonPill(c, fmt.Sprintf("pseason:%s:%d", sn.SeriesID, i), label, on, sn.IsUpcoming()) {
-							a.hgPreviewSeason(hp, sn)
+		ui.Row(c.Key("hg-picker-tabs")).Padding(10, hgDrawerPadX, 4, hgDrawerPadX).Gap(18).AlignItems(ui.Center).Children(func() {
+			tab := func(key, label string, on bool, badge int, click func()) {
+				b := ui.ButtonBase(c.Key(key)).Column().Gap(4).AlignItems(ui.Center).FocusRing(false).Label(tl(label))
+				b.Children(func() {
+					ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+						col := pal.muted
+						if on {
+							col = pal.strong
 						}
+						ui.Text(c, tl(label)).FontSize(13.5).FontWeight(onOff(on, 700, 500)).TextColor(col).SingleLine()
+						if badge > 0 {
+							ui.Text(c, fmt.Sprintf("%d", badge)).FontSize(10.5).FontWeight(600).TextColor(pal.accent).SingleLine()
+						}
+					})
+					bar := ui.Box(c).Width(18).Height(2.5).Radius(2)
+					if on {
+						bar.Background(pal.accent)
 					}
 				})
+				if b.Clicked() {
+					click()
+				}
 			}
-
+			tab("hg-picker-tab-episodes", "选集", !hp.epSeriesTab, 0, func() { hp.epSeriesTab = false })
+			if len(hp.seasons) > 1 {
+				tab("hg-picker-tab-seasons", "系列剧", hp.epSeriesTab, len(hp.seasons), func() { hp.epSeriesTab = true })
+			}
+			ui.Box(c).Grow(1)
+			if !hp.epSeriesTab && len(hp.episodes) > 0 {
+				ui.Text(c, tl(fmt.Sprintf("全%d集", len(hp.episodes)))).FontSize(12).TextColor(pal.faint).SingleLine()
+			}
+		})
+		if hp.epSeriesTab && len(hp.seasons) > 1 {
+			a.hgSeasonCards(c, h, hp, drawerW, false)
+			return
+		}
+		eps := hp.episodes
+		ui.Scroll(c.Key("hg-drawer-scroll:"+hp.series.ID)).Grow(1).MinHeight(0).Padding(4, hgDrawerPadX, 16, hgDrawerPadX).Gap(10).Children(func() {
 			groups := (len(eps) + hgEpisodeGroupSize - 1) / hgEpisodeGroupSize
-			if *group < 0 || *group >= groups {
-				*group = 0
+			if hp.epGroup < 0 || hp.epGroup >= groups {
+				hp.epGroup = 0
 			}
 			showGrid := false
 			if groups > 1 {
-				ui.Row(c.Key("hg-drawer-groups")).FillWidth().Wrap().Shrink(0).Gap(6).Children(func() {
+				ui.ScrollHorizontal(c.Key("hg-drawer-groups")).Height(32).Shrink(0).Gap(18).AlignItems(ui.Center).Children(func() {
 					for g := range groups {
 						start := g * hgEpisodeGroupSize
 						end := min(len(eps), start+hgEpisodeGroupSize)
 						label := fmt.Sprintf("%d-%d", hgEpisodeNumber(eps, start), hgEpisodeNumber(eps, end-1))
-						if a.hgPill(c, fmt.Sprintf("pepg:%d", g), label, *group == g) {
-							*group = g
+						on := g == hp.epGroup
+						b := ui.ButtonBase(c.Key(fmt.Sprintf("pepg:%d", g))).Column().Gap(3).AlignItems(ui.Center).
+							FocusRing(false).Label(tl(label))
+						b.Children(func() {
+							col := pal.muted
+							if on {
+								col = pal.strong
+							}
+							ui.Text(c, tl(label)).FontSize(13).FontWeight(onOff(on, 700, 500)).TextColor(col).SingleLine()
+							bar := ui.Box(c).Width(14).Height(2).Radius(1)
+							if on {
+								bar.Background(pal.accent)
+							}
+						})
+						if b.Clicked() {
+							hp.epGroup = g
 							showGrid = true
 							hp.picking = false
 						}
 					}
 				})
 			}
-
 			if len(eps) == 0 {
 				switch {
-				case preview == nil && hp.series.IsUpcoming():
+				case hp.series.IsUpcoming():
 					ui.Text(c, tl(hgEmptyEpisodesNotice(hp.series, len(hp.seasons) > 1))).FontSize(12.5).TextColor(pal.faint)
-				case listErr.Kind != hg.ErrKindNone:
+				case hp.listErr.Kind != hg.ErrKindNone:
 					ui.Text(c, tl("剧集列表加载失败")).FontSize(12.5).TextColor(pal.faint)
-				case loading:
+				case hp.listLoading:
 					ui.Text(c, tl("正在加载剧集列表…")).FontSize(12.5).TextColor(pal.faint)
 				default:
 					ui.Text(c, tl("暂无可播放剧集")).FontSize(12.5).TextColor(pal.faint)
 				}
 				return
 			}
-			histEntry, _ := hgMergedProgress(h, id)
-			start := *group * hgEpisodeGroupSize
+			histEntry, _ := hgMergedProgress(h, hp.series.ID)
+			start := hp.epGroup * hgEpisodeGroupSize
 			end := min(len(eps), start+hgEpisodeGroupSize)
 			picking := hp.pickingEpisodes()
-			grid := ui.Row(c.Key(fmt.Sprintf("hg-drawer-grid:%d", *group))).FillWidth().Wrap().Shrink(0).Gap(hgEpisodeGap)
+			const gap = float32(8)
+			cellW := (drawerW - 2*hgDrawerPadX - 7*gap) / 8
+			if cellW > 56 {
+				cellW = 56
+			}
+			if cellW < 28 {
+				cellW = 28
+			}
+			// Rows of eight, so the columns stay eight however wide the panel is.
+			grid := ui.Column(c.Key(fmt.Sprintf("hg-drawer-grid:%d", hp.epGroup))).FillWidth().Shrink(0).Gap(gap)
 			if showGrid {
 				grid.ScrollIntoView()
 			}
-			if w := grid.Bounds().W; w > 0 {
-				hp.pickCols = max(1, int((w+hgEpisodeGap)/(hgEpisodeCellW+hgEpisodeGap)))
-			}
+			hp.pickCols = 8
 			grid.Children(func() {
-				for i := start; i < end; i++ {
-					ep := eps[i]
-					num := hgEpisodeNumber(eps, i)
-					active := preview == nil && i == hp.epIdx
-					watched := !active && histEntry.HasWatched(ep.ID, num)
-					epLabel := fmt.Sprintf("%d", num)
-					eb := ui.ButtonBase(c.Key(fmt.Sprintf("dep:%s:%d", ep.ID, i))).Width(hgEpisodeCellW).Height(36).Radius(8).
-						Center().FocusRing(false).Label(tl(fmt.Sprintf("第%d集", num)))
-					if picking && i == hp.pick {
-						eb.Shadow(0, 0, 0, 2.5, pal.strong).AccessSelected(true) // a ring around it, whatever its fill
-						if hp.pickMoved {
-							eb.ScrollIntoView()
-							hp.pickMoved = false
+				for rowStart := start; rowStart < end; rowStart += 8 {
+					ui.Row(c).FillWidth().Shrink(0).Gap(gap).Children(func() {
+						for i := rowStart; i < min(end, rowStart+8); i++ {
+							ep := eps[i]
+							num := hgEpisodeNumber(eps, i)
+							active := i == hp.epIdx
+							watched := !active && histEntry.HasWatched(ep.ID, num)
+							eb := ui.ButtonBase(c.Key(fmt.Sprintf("dep:%s:%d", ep.ID, i))).Width(cellW).Height(36).Radius(8).
+								Center().FocusRing(false).Label(tl(fmt.Sprintf("第%d集", num)))
+							if picking && i == hp.pick {
+								eb.Shadow(0, 0, 0, 2.5, pal.strong).AccessSelected(true)
+								if hp.pickMoved {
+									eb.ScrollIntoView()
+									hp.pickMoved = false
+								}
+							}
+							switch {
+							case active:
+								eb.Background(pal.accent)
+							case watched:
+								eb.Background(tvOKColor.Alpha(0.10)).Border(1, tvOKColor.Alpha(0.28))
+							case eb.Hovered():
+								eb.Background(pal.hover).Border(1, pal.cardHoverBd)
+							default:
+								eb.Background(pal.pillBg).Border(1, pal.hairline)
+							}
+							eb.Children(func() {
+								tc := pal.text
+								if active {
+									tc = white
+								} else if watched {
+									tc = pal.muted
+									ui.Box(c).Absolute().Left(4).Bottom(4).Size(5, 5).Radius(3).Background(tvOKColor).PassThrough().Label(tl("看过"))
+								}
+								ui.Text(c, tl(fmt.Sprintf("%d", num))).FontSize(13).FontWeight(onOff(active || watched, 700, 500)).TextColor(tc).SingleLine()
+							})
+							if eb.Clicked() {
+								a.hgSelectEpisode(hp, i)
+							}
 						}
-					}
-					switch {
-					case active:
-						eb.Background(pal.accent)
-					case watched:
-						eb.Background(tvOKColor.Alpha(0.10)).Border(1, tvOKColor.Alpha(0.28))
-					case eb.Hovered():
-						eb.Background(pal.hover).Border(1, pal.cardHoverBd)
-					default:
-						eb.Background(pal.pillBg).Border(1, pal.hairline)
-					}
-					eb.Children(func() {
-						tc := pal.text
-						if active {
-							tc = white
-						} else if watched {
-							tc = pal.muted
-							ui.Box(c).Absolute().Left(4).Bottom(4).Size(5, 5).Radius(3).Background(tvOKColor).PassThrough().Label(tl("看过"))
-						}
-						ui.Text(c, tl(epLabel)).FontSize(13).FontWeight(onOff(active || watched, 700, 500)).TextColor(tc).SingleLine()
 					})
-					if eb.Clicked() {
-						if preview != nil {
-							a.hgPlayerSwitchSeason(preview.season, false, eps, i)
-						} else {
-							a.hgPlayEpisodeSeamless(i)
-						}
-					}
 				}
 			})
 		})
