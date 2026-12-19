@@ -2497,6 +2497,9 @@ type sheet struct {
 	tab              sheetTab
 	from             sheetTab
 	fading           bool
+	slideDir         int     // +1 the page on the right is arriving, -1 the one on the left
+	bodyRect         ui.Rect // the tab page's area, where a sideways drag moves along the tabs
+	swipe            sidebarSwipe
 	v                dy.Video
 	mix, author, rel *sheetFeed // the other tabs' videos, loaded once each shows (feed)
 
@@ -2522,9 +2525,10 @@ var sheetTabs = [...]struct{ label, empty string }{
 	sheetTabRelated:  {"相关推荐", "没有相关推荐"},
 }
 
-// sheetTabOrder is where each tab shows beside the video. TA的作品 leads,
-// left of 评论; the enum stays as it is so its values keep their meaning.
-var sheetTabOrder = []sheetTab{sheetTabAuthor, sheetTabComments, sheetTabMix, sheetTabRelated}
+// sheetTabOrder is where each tab shows beside the video: 评论 leads every
+// video's sidebar, as it does on 红果 and B站; the enum stays as it is so its
+// values keep their meaning.
+var sheetTabOrder = []sheetTab{sheetTabComments, sheetTabAuthor, sheetTabMix, sheetTabRelated}
 
 // tabShows reports whether tab t has a place beside v.
 func (a *app) tabShows(t sheetTab, v dy.Video) bool {
@@ -2725,13 +2729,46 @@ func (a *app) showSheetTab(sh *sheet, t sheetTab) {
 	}
 }
 
-// pickSheetTab shows tab t of sh as its tab was pressed: the tab on screen
-// fades out before t fades in. A press before it has faded goes to its own
-// tab from the one still on screen.
+// pickSheetTab shows tab t of sh and records which way the pages move: from
+// a tab to the one after it in the row, the next page comes in from the
+// right; back to the one before it, from the left.
 func (a *app) pickSheetTab(sh *sheet, t sheetTab) {
-	shown := sh.shown()
+	if !a.tabShows(t, sh.v) {
+		t = sheetTabComments
+	}
+	shown := sh.tab
+	if shown != t {
+		sh.slideDir = a.sheetTabDirection(sh, shown, t)
+	}
 	a.showSheetTab(sh, t)
-	sh.from, sh.fading = shown, shown != sh.tab
+	sh.from, sh.fading = shown, false
+}
+
+// sheetTabDirection is which way the pages move from tab from to tab to in
+// sh's row: +1 when to shows further right, -1 when it shows further left.
+func (a *app) sheetTabDirection(sh *sheet, from, to sheetTab) int {
+	at := func(t sheetTab) int {
+		pos := -1
+		for _, id := range sheetTabOrder {
+			if !a.tabShows(id, sh.v) {
+				continue
+			}
+			pos++
+			if id == t {
+				return pos
+			}
+		}
+		return -1
+	}
+	p, q := at(from), at(to)
+	switch {
+	case p >= 0 && q >= 0 && q != p:
+		return onOff(q > p, 1, -1)
+	case q >= p:
+		return 1
+	default:
+		return -1
+	}
 }
 
 // shown is the tab on screen: the one fading out, else the one asked for.

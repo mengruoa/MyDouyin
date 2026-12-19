@@ -602,15 +602,13 @@ func (a *app) view(c *ui.Context) {
 	// touch keyboard goes then, as Windows' own does (softkeyboard.go).
 	root := ui.Box(c).Fill().Font(t.Font).Focusable().FocusRing(false)
 	a.dragTrack.watch(root)
-	root.ObserveInput(a.biliTabSwipeInput)
+	root.ObserveInput(a.sidebarSwipeInput)
 	// The fingers the window saw this frame: a player's gestures take a
 	// precise scroll of theirs as one, not as the wheel's, and one on a text
 	// field asks for the touch keyboard (touch.go, softkeyboard.go).
 	fingers := root.Touches()
 	a.observeTouch(fingers)
-	if a.mode == modeBili && a.bili != nil {
-		a.biliTabSwipeTouches(a.bili.player, fingers)
-	}
+	a.sidebarSwipeTouches(fingers)
 	shortVideoBlocked := modalOpen || textFocused
 	if toggle := a.playPause(modalOpen || textFocused, shortVideoBlocked); toggle != nil {
 		// 播放/暂停 works wherever the focus is, as in MySpotify: on the box
@@ -964,6 +962,7 @@ func (a *app) view(c *ui.Context) {
 	// none up for a view drawn of its own (softkeyboard_*.go), so the app shows
 	// it while a text field has the focus, which a finger tapped.
 	a.touchKeyboard(c, a.textEditing)
+	a.sidebarSwipeSettle(c, root)
 	a.biliInvalidateWindows()
 	a.liveInvalidateWindows()
 }
@@ -4904,40 +4903,44 @@ var commentsBelowMotion = ui.ElementTransition{
 }
 
 // commentPanel is the panel beside the video, or under it (#207): its tabs,
-// and under them the tab on screen, which dissolves into the one pressed next
-// rather than cuts. panelW is its width beside the video, and the width its
-// lists lay out in. Beside the video, its left edge sizes it
-// (commentsResizer): it reports whether that edge is being dragged.
+// and under them the tab on screen. A tab pressed or swiped to slides in
+// across the page leaving, the next from the right and the previous from the
+// left. panelW is its width beside the video, and the width its lists lay out
+// in. Beside the video, its left edge sizes it (commentsResizer): it reports
+// whether that edge is being dragged.
 func (a *app) commentPanel(c *ui.Context, sh *sheet, panelW float32) (resizing bool) {
 	panel := a.panelWidth(ui.Column(c.Key("comments")).Radius(12).Clip().Background(pal.raised), panelW)
 	panel.Children(func() {
 		a.sheetTabsRow(c, sh)
-		dissolve := ui.Animation{Duration: 150 * time.Millisecond, Ease: smoothstep, NonMotion: true}
-		body := ui.Column(c.Key("sheet-body")).Grow(1).MinHeight(0)
-		vis := body.AnimateTo("vis", onOff[float32](sh.fading, 0, 1), dissolve)
-		if sh.fading && vis <= 0.02 { // faded out: the tab asked for fades in
-			sh.fading = false
-			vis = body.AnimateTo("vis", 1, dissolve)
+		sh.fading = false
+		dir := sh.slideDir
+		if dir == 0 {
+			dir = 1
 		}
-		if vis < 1 {
-			body.Opacity(vis)
-		}
+		// The tab pages sit in a clipped strip: one slides out and the next
+		// slides in after it, whether a tab was pressed or the page swiped.
+		body := ui.Column(c.Key("sheet-body")).Grow(1).MinHeight(0).Clip()
+		body.ChildExit(sidebarPageExit(dir))
 		body.Children(func() {
-			switch t := sh.shown(); t {
-			case sheetTabComments:
-				a.commentList(c, sh)
-			case sheetTabAuthor:
-				a.worksTab(c, sh, panelW)
-			default:
-				if t == sheetTabMix {
-					a.mixHead(c, sh)
+			page := ui.Column(c.Key(fmt.Sprintf("sheet-page:%d", sh.tab))).Grow(1).MinHeight(0).Transition(sidebarPageMotion(dir))
+			page.Children(func() {
+				switch t := sh.tab; t {
+				case sheetTabComments:
+					a.commentList(c, sh)
+				case sheetTabAuthor:
+					a.worksTab(c, sh, panelW)
+				default:
+					if t == sheetTabMix {
+						a.mixHead(c, sh)
+					}
+					ui.Column(c).Grow(1).MinHeight(0).Children(func() {
+						listFoot(c)
+						a.sheetVideoList(c, sh, t, panelW)
+					})
 				}
-				ui.Column(c).Grow(1).MinHeight(0).Children(func() {
-					listFoot(c)
-					a.sheetVideoList(c, sh, t, panelW)
-				})
-			}
+			})
 		})
+		sh.bodyRect = body.Bounds()
 		if !a.commentsBelow {
 			resizing = a.commentsResizer(c, panelW)
 		}

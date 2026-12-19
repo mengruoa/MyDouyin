@@ -15,21 +15,23 @@ import (
 )
 
 type liveRoomView struct {
-	room      *dy.Live
-	view      *mygo.WebView
-	webIdle   *time.Timer
-	webGen    int
-	webBusy   int
-	cancel    context.CancelFunc
-	started   time.Time
-	signedIn  bool
-	status    string
-	hidden    bool
-	scroll    ui.ScrollState
-	messages  []dy.LiveMessage
-	seen      map[uint64]bool
-	seenOrder []uint64
-	lottery   dy.LiveLottery
+	room       *dy.Live
+	view       *mygo.WebView
+	webIdle    *time.Timer
+	webGen     int
+	webBusy    int
+	cancel     context.CancelFunc
+	started    time.Time
+	signedIn   bool
+	status     string
+	hidden     bool
+	drawerBody ui.Rect // the interaction panel's area, where a right swipe puts it away
+	swipe      sidebarSwipe
+	scroll     ui.ScrollState
+	messages   []dy.LiveMessage
+	seen       map[uint64]bool
+	seenOrder  []uint64
+	lottery    dy.LiveLottery
 
 	draft      string
 	input      ui.Handle
@@ -293,6 +295,7 @@ func (a *app) liveMessagePanel(c *ui.Context, chat *liveRoomView) {
 		})
 		a.liveCommentInput(c, chat)
 	})
+	chat.drawerBody = panel.Bounds()
 }
 
 func (a *app) liveMessageLine(c *ui.Context, msg dy.LiveMessage) {

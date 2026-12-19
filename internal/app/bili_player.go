@@ -270,20 +270,16 @@ type biliPlayer struct {
 	drawerInit     bool
 	drawerFull     theaterDrawer
 	drawerTab      int
+	drawerTabDir   int     // +1 the tab to the right is arriving, -1 the one to the left
+	drawerBody     ui.Rect // the tab page's area, where a sideways drag changes the tab
+	drawerSwipe    sidebarSwipe
 	works          *biliSpaceState // TA的作品 beside this player
 	autoTab        bool
 	descOpen       bool
 	descDialogOpen bool           // the full description in a centred window
 	footScroll     ui.ScrollState // under the stage, where a long 简介 opened scrolls
-	tabSwipeX      float32        // where a finger landed on the drawer's tabs
-	tabSwipeDown   bool
-	tabTouchID     uint64 // the finger swiping across the tabs, 0 for none
-	tabTouchX      float32
-	tabTouchY      float32
-	tabTouchSwiped bool
-	tabBar         ui.Rect // the drawer's tabs, in window coordinates
-	tabOrder       []int   // the drawer's tabs, left to right
-	worksSeek      bool    // 正在播放 pressed: load pages until the video is found
+	tabOrder       []int          // the drawer's tabs, left to right
+	worksSeek      bool           // 正在播放 pressed: load pages until the video is found
 	worksSeekTries int
 	epGridMode     bool
 	epGridInit     bool
@@ -2006,6 +2002,7 @@ func (a *app) biliRenderPlayer(c *ui.Context, b *biliApp, bp *biliPlayer) {
 	if bp == nil {
 		return
 	}
+	bp.drawerBody = ui.Rect{}
 	bw := bp.owner
 	theater := a.biliTheater(bw)
 	winW, winH := a.biliRoomSize(c, bw)
@@ -2139,12 +2136,30 @@ func biliPreviewCut(bp *biliPlayer, at, dur time.Duration) bool {
 	return want > 0 && end > 0 && end < want-10*time.Second
 }
 
+// biliTitleViews is the video's play count, shown right beside its title:
+// in the classic header under the page's top bar, and in white over the
+// stage in 网页全屏 and 全屏.
+func (a *app) biliTitleViews(c *ui.Context, bp *biliPlayer, light bool) {
+	if bp == nil || bp.video.Stat.View <= 0 {
+		return
+	}
+	color := pal.faint
+	if light {
+		color = ui.RGBA(255, 255, 255, 0.82)
+	}
+	ui.Row(c.Key("bili-title-views")).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
+		ui.Icon(c, iconPlay).Size(11, 11).TextColor(color)
+		ui.Text(c, tl(biliCount(bp.video.Stat.View))).FontSize(12.5).TextColor(color).SingleLine()
+	})
+}
+
 func (a *app) biliWatchHeader(c *ui.Context, bp *biliPlayer) {
 	ui.Column(c.Key("bili-watch-head")).Padding(0, 2, 10, 2).Gap(5).Children(func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			if bp.owner == nil {
 				ui.Text(c, tl(biliFirstNonEmpty(bp.video.Title, bp.video.BVID))).FontSize(18.5).FontWeight(700).
-					TextColor(pal.strong).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+					TextColor(pal.strong).SingleLine().Shrink(1).MinWidth(0)
+				a.biliTitleViews(c, bp, false)
 			}
 			if ep, ok := bp.currentPGCEpisode(); ok {
 				ui.Row(c).Height(22).PaddingX(8).Radius(6).AlignItems(ui.Center).Background(pal.accent.Alpha(0.14)).Children(func() {
@@ -2176,12 +2191,6 @@ func (a *app) biliWatchHeader(c *ui.Context, bp *biliPlayer) {
 					ui.Text(c, tl(fmt.Sprintf("弹幕 %d", len(bp.danmaku)))).FontSize(12).TextColor(pal.faint).SingleLine()
 				}
 			} else {
-				if bp.video.Stat.View > 0 {
-					ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-						ui.Icon(c, iconPlay).Size(10, 10).TextColor(pal.faint)
-						ui.Text(c, tl(biliCount(bp.video.Stat.View))).FontSize(12).TextColor(pal.faint).SingleLine()
-					})
-				}
 				if bp.video.Stat.Danmaku > 0 || len(bp.danmaku) > 0 {
 					dmN := bp.video.Stat.Danmaku
 					if dmN == 0 {
@@ -2660,6 +2669,7 @@ func (a *app) biliStageTopOverlay(c *ui.Context, bp *biliPlayer, alpha float32, 
 			}
 		}
 		ui.Text(c, tl(biliFirstNonEmpty(bp.video.Title, bp.video.BVID))).FontSize(15).FontWeight(700).TextColor(white).SingleLine().Shrink(1).MinWidth(0)
+		a.biliTitleViews(c, bp, true)
 		if ep, ok := bp.currentPGCEpisode(); ok {
 			ui.Row(c).Height(24).PaddingX(9).Radius(12).AlignItems(ui.Center).Background(ui.RGBA(255, 255, 255, 0.16)).Children(func() {
 				ui.Text(c, tl(pgcEpisodeLabel(ep))).FontSize(12).FontWeight(600).TextColor(white).SingleLine().MaxWidth(240)
@@ -3671,9 +3681,33 @@ func (a *app) biliDetailDrawerBody(c *ui.Context, b *biliApp, bp *biliPlayer) {
 
 // biliSelectDrawerTab shows tab idx of the drawer, loading what it needs as
 // a click on its tab does.
+func (a *app) biliTabIndex(bp *biliPlayer, idx int) int {
+	for i, id := range bp.tabOrder {
+		if id == idx {
+			return i
+		}
+	}
+	return -1
+}
+
+// biliSelectDrawerTab shows idx and records which way the pages move: from
+// a tab to the one after it in the row, the next one comes in from the
+// right; back to the one before it, from the left.
 func (a *app) biliSelectDrawerTab(bp *biliPlayer, idx int) {
 	if bp == nil {
 		return
+	}
+	old := bp.drawerTab
+	if old != idx {
+		from, to := a.biliTabIndex(bp, old), a.biliTabIndex(bp, idx)
+		switch {
+		case from >= 0 && to >= 0 && to != from:
+			bp.drawerTabDir = onOff(to > from, 1, -1)
+		case idx >= old:
+			bp.drawerTabDir = 1
+		default:
+			bp.drawerTabDir = -1
+		}
 	}
 	bp.autoTab = false
 	bp.drawerTab = idx
@@ -3693,105 +3727,24 @@ func (a *app) biliSelectDrawerTab(bp *biliPlayer, idx int) {
 	}
 }
 
-// biliTabStep moves the drawer's tab d places along its row, if there is one
-// that way.
+// biliTabStep moves the drawer's tab d places along its row. There is no
+// tab past the first: a swipe back from 评论, the first tab, puts the drawer
+// away. Past the last tab there is nowhere further to go.
 func (a *app) biliTabStep(bp *biliPlayer, d int) {
 	if bp == nil {
 		return
 	}
-	at := -1
-	for i, idx := range bp.tabOrder {
-		if idx == bp.drawerTab {
-			at = i
-			break
-		}
-	}
+	at := a.biliTabIndex(bp, bp.drawerTab)
 	if at < 0 {
 		return
 	}
-	at += d
-	if at >= 0 && at < len(bp.tabOrder) {
-		a.biliSelectDrawerTab(bp, bp.tabOrder[at])
-	}
-}
-
-// biliTabSwipeInput follows the mouse dragging across the drawer's tabs,
-// from the window's root: the tab buttons take the press and its release,
-// which they get wherever it lifts, and the root sees the release too, so a
-// drag that ends off the tab row still moves on. A finger drag is no
-// pointer press and release (a touch's drag is scroll events), so fingers
-// are followed by biliTabSwipeTouches instead.
-func (a *app) biliTabSwipeInput(ev ui.InputEvent) {
-	if a.mode != modeBili || a.bili == nil {
+	to := at + d
+	if to >= 0 && to < len(bp.tabOrder) {
+		a.biliSelectDrawerTab(bp, bp.tabOrder[to])
 		return
 	}
-	a.biliTabSwipeInputFor(a.bili.player, ev)
-}
-
-func (a *app) biliTabSwipeInputFor(bp *biliPlayer, ev ui.InputEvent) {
-	if bp == nil || bp.descDialogOpen || a.biliModalOpen() || a.picViewer.open || a.settingsOpen || a.upd.dialogOpen {
-		return
-	}
-	switch ev.Kind {
-	case ui.InputPointerDown:
-		if ev.Button != 0 || bp.tabBar.W <= 0 {
-			return
-		}
-		if ev.X < bp.tabBar.X || ev.X > bp.tabBar.X+bp.tabBar.W || ev.Y < bp.tabBar.Y || ev.Y > bp.tabBar.Y+bp.tabBar.H {
-			return
-		}
-		bp.tabSwipeX, bp.tabSwipeDown = ev.X, true
-	case ui.InputPointerUp:
-		if ev.Button != 0 || !bp.tabSwipeDown {
-			return
-		}
-		bp.tabSwipeDown = false
-		dx := ev.X - bp.tabSwipeX
-		if ev.Canceled || math.Abs(float64(dx)) < 60 {
-			return
-		}
-		a.biliTabStep(bp, onOff(dx < 0, 1, -1))
-	}
-}
-
-// biliTabSwipeTouches follows the fingers the window saw this frame: a finger
-// that landed on the drawer's tabs and moves 60 DIPs sideways switches to the
-// next or the previous tab, once for the finger. MyGo gives a finger's drag
-// as scroll events and touches, no pointer press and release; the touches
-// say both where it landed and where it went.
-func (a *app) biliTabSwipeTouches(bp *biliPlayer, fingers []ui.Touch) {
-	if bp == nil || bp.tabBar.W <= 0 || bp.descDialogOpen || a.biliModalOpen() || a.picViewer.open || a.settingsOpen || a.upd.dialogOpen {
-		return
-	}
-	for _, f := range fingers {
-		switch f.Phase {
-		case ui.TouchBegan:
-			if bp.tabTouchID != 0 {
-				continue
-			}
-			if f.StartX < bp.tabBar.X || f.StartX > bp.tabBar.X+bp.tabBar.W || f.StartY < bp.tabBar.Y || f.StartY > bp.tabBar.Y+bp.tabBar.H {
-				continue
-			}
-			bp.tabTouchID, bp.tabTouchSwiped = f.ID, false
-			bp.tabTouchX, bp.tabTouchY = f.StartX, f.StartY
-		case ui.TouchMoved:
-			if f.ID != bp.tabTouchID || bp.tabTouchSwiped {
-				continue
-			}
-			dx, dy := f.X-bp.tabTouchX, f.Y-bp.tabTouchY
-			if math.Abs(float64(dx)) < 60 || math.Abs(float64(dx)) <= math.Abs(float64(dy)) {
-				continue
-			}
-			bp.tabTouchSwiped = true
-			a.biliTabStep(bp, onOff(dx < 0, 1, -1))
-		case ui.TouchEnded, ui.TouchCanceled:
-			if f.ID == bp.tabTouchID {
-				bp.tabTouchID = 0
-			}
-		}
-	}
-	if len(fingers) == 0 {
-		bp.tabTouchID = 0
+	if d < 0 && at == 0 && bp.tabOrder[0] == biliDrawerTabComments {
+		bp.drawerOpen = false
 	}
 }
 
@@ -3805,11 +3758,11 @@ func (a *app) biliDrawer(c *ui.Context, b *biliApp, bp *biliPlayer, sideW float3
 		bp.autoTab = false
 		empty := f.loaded && !f.guestLimited && !f.hasMore && f.total == 0 && len(f.items) == 0
 		if empty && bp.video.Stat.Reply == 0 && bp.drawerTab == biliDrawerTabComments && bp.hasCollection() {
-			bp.drawerTab = biliDrawerTabParts
+			bp.drawerTab, bp.drawerTabDir = biliDrawerTabParts, 1
 		}
 	}
 	if !immersive && (bp.drawerTab == biliDrawerTabDetail || bp.drawerTab == biliDrawerTabWorks) {
-		bp.drawerTab = biliDrawerTabComments
+		bp.drawerTab, bp.drawerTabDir = biliDrawerTabComments, -1
 	}
 	var drawerTop float32
 	if immersive && a.biliImmersiveStage(bp.owner) {
@@ -3839,14 +3792,19 @@ func (a *app) biliDrawer(c *ui.Context, b *biliApp, bp *biliPlayer, sideW float3
 				key   string
 				label string
 			}
-			var tabs []tabSpec
+			cmLabel := "评论"
+			if bp.comments != nil && bp.comments.total > 0 {
+				cmLabel = "评论 " + biliCount(bp.comments.total)
+			}
+			// 评论 leads every drawer, as it does on 抖音.
+			tabs := []tabSpec{{idx: biliDrawerTabComments, key: "comments", label: cmLabel}}
 			if immersive {
 				tabs = append(tabs, tabSpec{idx: biliDrawerTabWorks, key: "works", label: "TA的作品"})
 			}
 			if bp.hasPlaylist() {
 				tabs = append(tabs, tabSpec{idx: biliDrawerTabPlaylist, key: "playlist", label: "播放列表"})
 			} else if bp.drawerTab == biliDrawerTabPlaylist {
-				bp.drawerTab = biliDrawerTabComments
+				bp.drawerTab, bp.drawerTabDir = biliDrawerTabComments, -1
 			}
 			if bp.hasCollection() {
 				partsLbl := "选集"
@@ -3857,18 +3815,13 @@ func (a *app) biliDrawer(c *ui.Context, b *biliApp, bp *biliPlayer, sideW float3
 				}
 				tabs = append(tabs, tabSpec{idx: biliDrawerTabParts, key: "parts", label: partsLbl})
 			} else if bp.drawerTab == biliDrawerTabParts {
-				bp.drawerTab = biliDrawerTabComments
+				bp.drawerTab, bp.drawerTabDir = biliDrawerTabComments, -1
 			}
-			cmLabel := "评论"
-			if bp.comments != nil && bp.comments.total > 0 {
-				cmLabel = "评论 " + biliCount(bp.comments.total)
-			}
-			tabs = append(tabs, tabSpec{idx: biliDrawerTabComments, key: "comments", label: cmLabel})
 			if bp.pgc == nil || strings.HasPrefix(bp.video.BVID, "BV") {
-				// 推荐 in immersive: five tabs and the close button on one line of the panel
+				// 推荐 in immersive: the close button shares the line of tabs.
 				tabs = append(tabs, tabSpec{idx: biliDrawerTabRelated, key: "related", label: onOff(immersive, "推荐", "相关推荐")})
 			} else if bp.drawerTab == biliDrawerTabRelated {
-				bp.drawerTab = biliDrawerTabParts
+				bp.drawerTab, bp.drawerTabDir = biliDrawerTabParts, 1
 			}
 			dmLabel := "弹幕"
 			if bp.video.Stat.Danmaku > 0 {
@@ -3880,10 +3833,8 @@ func (a *app) biliDrawer(c *ui.Context, b *biliApp, bp *biliPlayer, sideW float3
 			if immersive && sideW < 380 {
 				tabGap, tabPad = 5, 8
 			}
-			// A finger swiping across the tabs moves to the next or the
-			// previous one (biliTabSwipeInput). The tab buttons take the press
-			// themselves and get its release wherever it lifts, which an
-			// observer of this row would not: the window's root watches it.
+			// The tabs in the order they show, left to right: a sideways drag
+			// inside the page below moves along this order.
 			bp.tabOrder = bp.tabOrder[:0]
 			for _, tb := range tabs {
 				bp.tabOrder = append(bp.tabOrder, tb.idx)
@@ -3898,36 +3849,41 @@ func (a *app) biliDrawer(c *ui.Context, b *biliApp, bp *biliPlayer, sideW float3
 				}
 				if immersive {
 					ui.Spacer(c)
-					// 播放量 beside the ×, when the panel is wide enough for
-					// it; 弹幕量 lives in the 弹幕 tab like 评论 does.
-					if sideW >= 380 && bp.video.Stat.View > 0 {
-						ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
-							ui.Icon(c, iconPlay).Size(11, 11).TextColor(pal.faint)
-							ui.Text(c, tl(biliCount(bp.video.Stat.View))).FontSize(11.5).TextColor(pal.faint).SingleLine()
-						})
-					}
 					if iconButton(c.Key("bili-drawer-close"), iconClose, 14, pal.muted, "收起侧栏").Clicked() {
 						bp.drawerOpen = false
 					}
 				}
 			})
-			bp.tabBar = tabRow.Bounds()
 			ui.Box(c).FillWidth().Height(1).Background(pal.hairline)
 
-			switch bp.drawerTab {
-			case biliDrawerTabWorks:
-				a.biliWorksDrawerBody(c, b, bp)
-			case biliDrawerTabPlaylist:
-				a.biliPlaylistDrawerBody(c, b, bp)
-			case biliDrawerTabParts:
-				a.biliPartsDrawerBody(c, b, bp)
-			case biliDrawerTabRelated:
-				a.biliRelatedDrawerBody(c, b, bp)
-			case biliDrawerTabDanmaku:
-				a.biliDanmakuDrawerBody(c, bp)
-			default:
-				a.biliCommentsDrawerBody(c, b, bp.commentPanel())
+			// The tab pages sit in a clipped strip: one slides out and the next
+			// slides in after it, whether a tab was pressed or the page swiped.
+			body := ui.Column(c.Key("bili-drawer-body")).Grow(1).MinHeight(0).Clip()
+			dir := bp.drawerTabDir
+			if dir == 0 {
+				dir = 1
 			}
+			body.ChildExit(sidebarPageExit(dir))
+			body.Children(func() {
+				page := ui.Column(c.Key(fmt.Sprintf("bili-drawer-page:%d", bp.drawerTab))).Grow(1).MinHeight(0).Transition(sidebarPageMotion(dir))
+				page.Children(func() {
+					switch bp.drawerTab {
+					case biliDrawerTabWorks:
+						a.biliWorksDrawerBody(c, b, bp)
+					case biliDrawerTabPlaylist:
+						a.biliPlaylistDrawerBody(c, b, bp)
+					case biliDrawerTabParts:
+						a.biliPartsDrawerBody(c, b, bp)
+					case biliDrawerTabRelated:
+						a.biliRelatedDrawerBody(c, b, bp)
+					case biliDrawerTabDanmaku:
+						a.biliDanmakuDrawerBody(c, bp)
+					default:
+						a.biliCommentsDrawerBody(c, b, bp.commentPanel())
+					}
+				})
+			})
+			bp.drawerBody = body.Bounds()
 		})
 	})
 	// 评论/侧栏打开、收起时从右侧滑入滑出，和抖音的评论面板一样。
@@ -4575,6 +4531,9 @@ func (bp *biliPlayer) toggleComments() {
 	if bp.drawerOpen && bp.drawerTab == biliDrawerTabComments {
 		bp.drawerOpen = false
 		return
+	}
+	if bp.drawerTab != biliDrawerTabComments {
+		bp.drawerTabDir = -1 // 评论 leads: coming back to it slides in from the left
 	}
 	bp.drawerOpen, bp.drawerTab = true, biliDrawerTabComments
 }

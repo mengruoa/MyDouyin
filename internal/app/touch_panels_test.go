@@ -56,64 +56,6 @@ func TestBiliShellCaptionDrawsOnceAndLinks(t *testing.T) {
 	}
 }
 
-// A finger or the mouse swiping across the drawer's tabs moves to the next
-// tab, even when the lift lands off the tab row.
-func TestBiliDrawerTabsSwipe(t *testing.T) {
-	svc := &stubBiliService{loggedIn: true, account: bili.Account{MID: 1, Name: "测试号"}}
-	a, tt := newBiliPlayingApp(t, svc)
-	a.playerShell = true
-	bp := a.bili.player
-	bp.drawerOpen, a.shell.comments = true, true
-	bp.drawerTab = biliDrawerTabWorks
-	tt.SetSize(1622, 1013)
-	for i := 0; i < 4; i++ {
-		tt.Frame()
-	}
-	swipe := func(touch bool) {
-		t.Helper()
-		r, ok := tt.Find("TA的作品")
-		if !ok {
-			t.Fatalf("no tab: %q", tt.Texts())
-		}
-		x, y := r.X+r.W/2, r.Y+r.H/2
-		if touch {
-			tt.UsePointer(ui.PointerTouch, 0.5)
-		} else {
-			tt.UsePointer(ui.PointerMouse, 0.5)
-		}
-		tt.Press(x, y)
-		tt.Move(x-140, y)
-		tt.Release(x-140, y)
-		tt.Frame()
-	}
-	swipe(false)
-	if bp.drawerTab == biliDrawerTabWorks {
-		t.Fatalf("the mouse's swipe left did not change the tab: %q", tt.Texts())
-	}
-	bp.drawerTab = biliDrawerTabWorks
-	tt.Frame()
-	swipe(true)
-	if bp.drawerTab != biliDrawerTabComments {
-		t.Fatalf("a finger's swipe left left the tab at %d, want 评论", bp.drawerTab)
-	}
-
-	// A real finger's drag sends touches and scrolls, no pointer press and
-	// release: the window's touches themselves must move the tab.
-	bp.drawerTab = biliDrawerTabWorks
-	tt.Frame()
-	r, _ := tt.Find("TA的作品")
-	x, y := r.X+r.W/2, r.Y+r.H/2
-	tt.TouchDown(7, x, y)
-	tt.Frame()
-	tt.TouchMove(7, x-140, y)
-	tt.Frame()
-	tt.TouchUp(7, x-140, y)
-	tt.Frame()
-	if bp.drawerTab != biliDrawerTabComments {
-		t.Fatalf("a finger's touch drag left the tab at %d, want 评论", bp.drawerTab)
-	}
-}
-
 // A comment's picture zooms with two fingers and pans with one.
 func TestPicViewerTouchPinchAndPan(t *testing.T) {
 	svc := &stubBiliService{}

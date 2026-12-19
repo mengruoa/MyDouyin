@@ -1123,6 +1123,7 @@ func TestBiliPlayerMultiPartDanmakuCommentsAndRelated(t *testing.T) {
 	// Switch to part 2 via 选集 tab.
 	a.bili.player.drawerTab = biliDrawerTabParts
 	tt.Frame()
+	tt.Advance(sidebarSlideDuration)
 	if err := tt.Click("P2  第二章"); err != nil {
 		t.Fatal(err)
 	}
@@ -1139,6 +1140,7 @@ func TestBiliPlayerMultiPartDanmakuCommentsAndRelated(t *testing.T) {
 	// Danmaku drawer click seeks to bullet timestamp.
 	a.bili.player.drawerTab = biliDrawerTabDanmaku
 	tt.Frame()
+	tt.Advance(sidebarSlideDuration)
 	if err := tt.Click("00:25 第二章打卡"); err != nil {
 		t.Fatal(err)
 	}
@@ -1150,6 +1152,7 @@ func TestBiliPlayerMultiPartDanmakuCommentsAndRelated(t *testing.T) {
 	// Comments drawer renders comment, expands replies, and shows guest notice.
 	a.bili.player.drawerTab = biliDrawerTabComments
 	tt.Frame()
+	tt.Advance(sidebarSlideDuration)
 	if !tt.HasText("讲得真清楚") || !tt.HasText("游客模式") {
 		t.Fatalf("comments drawer missing content: %q", tt.Texts())
 	}
@@ -1167,6 +1170,7 @@ func TestBiliPlayerMultiPartDanmakuCommentsAndRelated(t *testing.T) {
 	// Related tab click switches to the related video.
 	a.bili.player.drawerTab = biliDrawerTabRelated
 	tt.Frame()
+	tt.Advance(sidebarSlideDuration)
 	if err := tt.Click("相关下一条"); err != nil {
 		t.Fatal(err)
 	}
@@ -2683,6 +2687,7 @@ func TestBiliUGCSeasonAutoNextAndStep(t *testing.T) {
 		// Sidebar highlights only the active season CID (not both) and clicking
 		// another same-BVID season row switches part in-place without reloading.
 		tt.Frame()
+		tt.Advance(sidebarSlideDuration) // let the 选集 page finish sliding in
 		playingCount := 0
 		for _, txt := range tt.Texts() {
 			if txt == "正在播放" {

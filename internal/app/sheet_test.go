@@ -287,7 +287,7 @@ func TestSearchPromptAskedOnce(t *testing.T) {
 func TestSheetTabsFitNarrowPanel(t *testing.T) {
 	a := withRoots(&app{pages: []*page{stub("推荐", 1)}})
 	sh := &sheet{total: 123456, done: true, v: dy.Video{ID: "v", AuthorID: "au", Mix: dy.Mix{ID: "m", Name: "某剧"}}}
-	labels := []string{"TA的作品", "评论 " + count(sh.total), "合集", "相关推荐", "关闭评论"}
+	labels := []string{"评论 " + count(sh.total), "TA的作品", "合集", "相关推荐", "关闭评论"}
 	widths := func(winW int) []ui.Rect {
 		tt := ui.NewTester(func(c *ui.Context) { a.commentPanel(c, sh, sideW(float32(winW))) }, winW, 760)
 		var rs []ui.Rect
@@ -379,11 +379,11 @@ func TestVideoSheetShortcuts(t *testing.T) {
 	}
 }
 
-// A tab pressed dissolves in under the bar. A second press before the first
-// has faded lands on its own tab, the one still on screen included, with
-// the bar under it and no frame asked for after. Only the comments have the
-// composer.
-func TestSheetTabsDissolve(t *testing.T) {
+// A tab pressed slides its page in under the bar, the page it replaces
+// sliding out the other way. A second press before the first has settled
+// lands on its own tab, the one still on screen included, with the bar under
+// it and no frame asked for after. Only the comments have the composer.
+func TestSheetTabsSlide(t *testing.T) {
 	const composer = "登录后发表评论、表情和图片" // the composer, signed out
 	labels := map[sheetTab]string{sheetTabComments: "评论", sheetTabMix: "合集", sheetTabAuthor: "TA的作品", sheetTabRelated: "相关推荐"}
 	for _, tc := range []struct {

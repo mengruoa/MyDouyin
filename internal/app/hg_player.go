@@ -148,7 +148,10 @@ type hgPlayer struct {
 	drawerOpen     bool
 	drawerInit     bool
 	drawerFull     theaterDrawer
-	drawerTab      int // 0 = 选集, 1 = 评论, 2 = 弹幕, 3 = 简介, 4 = 相关
+	drawerTab      int     // 0 = 选集, 1 = 评论, 2 = 弹幕, 3 = 简介, 4 = 相关
+	drawerTabDir   int     // +1 the page on the right is arriving, -1 the one on the left
+	drawerBody     ui.Rect // the tab page's area, where a sideways drag moves along the tabs
+	drawerSwipe    sidebarSwipe
 	commentTab     int // 0 = 本集评论, 1 = 剧评
 
 	picking   bool // the 选集 key opened the drawer: the arrows move pick, Enter plays it (pickingEpisodes)
@@ -761,11 +764,19 @@ func (a *app) hgOpenPlayer(series hg.Series, episodes []hg.Episode, epIndex int)
 		relatedLoaded: relatedLoaded,
 		epIdx:         epIndex,
 		epGroup:       epIndex / hgEpisodeGroupSize,
+		drawerTab:     hgDrawerTabComments, // 评论 leads when the drawer opens
 		quality:       a.quality,
 		prefetchEpID:  preEpID,
 		prefetchPB:    prePB,
 		prefetchURL:   preURL,
 		prefetchWarm:  preWarm,
+	}
+	// 评论 leads the tabs and is where a player opens. A series with no
+	// episodes yet opens on 选集 instead, whose notice says why there is
+	// nothing to play while the list loads or until it airs.
+	hp.drawerTab = hgDrawerTabComments
+	if len(eps) == 0 {
+		hp.drawerTab = hgDrawerTabEpisodes
 	}
 	p := &hgPage{
 		kind:     hgPagePlayer,
@@ -1834,6 +1845,9 @@ func (hp *hgPlayer) togglePicker() {
 
 func (hp *hgPlayer) showEpisodes() {
 	hp.clearPreview()
+	if hp.drawerTab != hgDrawerTabEpisodes {
+		hp.drawerTabDir = hgTabDir(hp.drawerTab, hgDrawerTabEpisodes)
+	}
 	hp.drawerOpen, hp.drawerInit, hp.drawerTab = true, true, hgDrawerTabEpisodes
 }
 
@@ -1916,6 +1930,7 @@ func (a *app) hgToggleComments(hp *hgPlayer) {
 		return
 	}
 	hp.drawerOpen = true
+	hp.drawerTabDir = hgTabDir(hp.drawerTab, hgDrawerTabComments)
 	hp.drawerTab = hgDrawerTabComments
 	a.hgEnsureActiveComments(hp)
 }
@@ -2254,14 +2269,16 @@ func (a *app) hgPlayerView(c *ui.Context, h *hgApp, p *hgPage) {
 	if hp == nil {
 		// Recover cleanly if a page stack entry exists without an active player controller.
 		hp = &hgPlayer{
-			series:   p.series,
-			episodes: slices.Clone(p.episodes),
-			epIdx:    p.epIdx,
-			epGroup:  p.epIdx / hgEpisodeGroupSize,
-			quality:  a.quality,
+			series:    p.series,
+			episodes:  slices.Clone(p.episodes),
+			epIdx:     p.epIdx,
+			epGroup:   p.epIdx / hgEpisodeGroupSize,
+			drawerTab: hgDrawerTabComments,
+			quality:   a.quality,
 		}
 		h.player = hp
 	}
+	hp.drawerBody = ui.Rect{}
 	if !hp.drawerInit {
 		winW, _ := a.roomSize(c)
 		hp.drawerOpen = hp.drawerFull.start(a.theater, winW >= hgDrawerDefaultMinW)
@@ -2897,6 +2914,7 @@ func (a *app) hgControls(c *ui.Context, hp *hgPlayer, at, dur time.Duration, w, 
 					hp.drawerOpen = false
 				} else {
 					hp.drawerOpen = true
+					hp.drawerTabDir = hgTabDir(hp.drawerTab, hgDrawerTabEpisodes)
 					hp.drawerTab = hgDrawerTabEpisodes
 				}
 			}
@@ -3227,6 +3245,86 @@ func (a *app) hgVolumeButton(c *ui.Context, hp *hgPlayer) {
 	}).HandleInput(wheel)
 }
 
+// hgDrawerTabOrder is the drawer's tabs left to right: 评论 leads, then the
+// episodes, 简介 and 弹幕. The constants keep their values, so the zero tab
+// remains 选集 for callers that name it directly.
+var hgDrawerTabOrder = []int{hgDrawerTabComments, hgDrawerTabEpisodes, hgDrawerTabInfo, hgDrawerTabDanmaku}
+
+func hgDrawerTabPos(idx int) int {
+	for i, id := range hgDrawerTabOrder {
+		if id == idx {
+			return i
+		}
+	}
+	return -1
+}
+
+// hgTabDir is which way the pages move from tab from to tab to: +1 when to
+// is further right in the row, -1 when it is further left.
+func hgTabDir(from, to int) int {
+	if from == to {
+		return 0
+	}
+	a, b := hgDrawerTabPos(from), hgDrawerTabPos(to)
+	switch {
+	case a >= 0 && b >= 0:
+		return onOff(b > a, 1, -1)
+	case to >= from:
+		return 1
+	default:
+		return -1
+	}
+}
+
+// hgSelectDrawerTab shows idx and records which way the page moves: to a
+// tab further right in the row, the next page arrives from the right; back
+// to one on its left, it arrives from the left.
+func (a *app) hgSelectDrawerTab(hp *hgPlayer, idx int) {
+	if hp == nil {
+		return
+	}
+	if old := hp.drawerTab; old != idx {
+		hp.drawerTabDir = hgTabDir(old, idx)
+	}
+	hp.drawerTab = idx
+	switch idx {
+	case hgDrawerTabEpisodes:
+		hp.epSeriesTab = false
+	case hgDrawerTabInfo:
+		if !hp.relatedLoaded && !hp.relatedLoading {
+			a.hgLoadPlayerRelated(hp)
+		}
+	case hgDrawerTabComments:
+		a.hgEnsureActiveComments(hp)
+	case hgDrawerTabDanmaku:
+		if !hp.dmLoaded && !hp.dmLoading {
+			if ep, ok := hp.currentEpisode(); ok {
+				a.hgLoadDanmaku(hp, ep, 0, "")
+			}
+		}
+	}
+}
+
+// hgDrawerSwipeStep moves d tabs along the row for a sideways swipe inside
+// the page. Back past the first tab, 评论, there is no page: the drawer goes.
+func (a *app) hgDrawerSwipeStep(hp *hgPlayer, d int) {
+	if hp == nil {
+		return
+	}
+	at := hgDrawerTabPos(hp.drawerTab)
+	if at < 0 {
+		return
+	}
+	to := at + d
+	if to >= 0 && to < len(hgDrawerTabOrder) {
+		a.hgSelectDrawerTab(hp, hgDrawerTabOrder[to])
+		return
+	}
+	if d < 0 && at == 0 && hp.drawerTab == hgDrawerTabComments {
+		hp.drawerOpen, hp.picking = false, false
+	}
+}
+
 func (a *app) hgEpisodeDrawer(c *ui.Context, h *hgApp, hp *hgPlayer) {
 	fav := hgIsFavorited(h, hp.series.ID)
 
@@ -3286,7 +3384,7 @@ func (a *app) hgEpisodeDrawer(c *ui.Context, h *hgApp, hp *hgPlayer) {
 
 		ui.Box(c).Height(1).Background(pal.hairline)
 
-		// Drawer tabs: 选集 / 简介 / 评论 / 弹幕
+		// Drawer tabs: 评论 / 选集 / 简介 / 弹幕 — 评论 leads, as on 抖音.
 		cmLabel := "评论"
 		if hp.epComments != nil {
 			switch {
@@ -3309,9 +3407,9 @@ func (a *app) hgEpisodeDrawer(c *ui.Context, h *hgApp, hp *hgPlayer) {
 				key   string
 				label string
 			}{
+				{idx: hgDrawerTabComments, key: "comments", label: cmLabel},
 				{idx: hgDrawerTabEpisodes, key: "episodes", label: "选集"},
 				{idx: hgDrawerTabInfo, key: "info", label: "简介"},
-				{idx: hgDrawerTabComments, key: "comments", label: cmLabel},
 				{idx: hgDrawerTabDanmaku, key: "danmaku", label: dmLabel},
 			}
 			for _, tb := range tabs {
@@ -3331,194 +3429,192 @@ func (a *app) hgEpisodeDrawer(c *ui.Context, h *hgApp, hp *hgPlayer) {
 					}
 				})
 				if b.Clicked() {
-					hp.drawerTab = tb.idx
-					switch tb.idx {
-					case hgDrawerTabEpisodes:
-						hp.epSeriesTab = false
-					case hgDrawerTabInfo:
-						if !hp.relatedLoaded && !hp.relatedLoading {
-							a.hgLoadPlayerRelated(hp)
-						}
-					case hgDrawerTabComments:
-						a.hgEnsureActiveComments(hp)
-					case hgDrawerTabDanmaku:
-						if !hp.dmLoaded && !hp.dmLoading {
-							if ep, ok := hp.currentEpisode(); ok {
-								a.hgLoadDanmaku(hp, ep, 0, "")
-							}
-						}
-					}
+					a.hgSelectDrawerTab(hp, tb.idx)
 				}
 			}
 		})
 		ui.Box(c).Height(1).Background(pal.hairline)
 
-		switch hp.drawerTab {
-		case hgDrawerTabInfo:
-			a.hgInfoDrawerBody(c, h, hp)
-			return
-		case hgDrawerTabComments:
-			a.hgCommentsDrawerBody(c, h, hp)
-			return
-		case hgDrawerTabDanmaku:
-			a.hgDanmakuDrawerBody(c, hp)
-			return
+		// The tab pages sit in a clipped strip: one slides out and the next
+		// slides in after it, whether a tab was pressed or the page swiped.
+		body := ui.Column(c.Key("hg-drawer-body")).Grow(1).MinHeight(0).Clip()
+		dir := hp.drawerTabDir
+		if dir == 0 {
+			dir = 1
 		}
-
-		// 选集 / 系列剧 tabs as hongguo-desktop's picker draws them: plain
-		// labels with an underline, the total on the right, then the ranges
-		// of 30 as labels and a grid of 8 columns with the episode playing
-		// selected.
-		if len(hp.seasons) <= 1 {
-			hp.epSeriesTab = false
-		}
-		ui.Row(c.Key("hg-picker-tabs")).Padding(10, hgDrawerPadX, 4, hgDrawerPadX).Gap(18).AlignItems(ui.Center).Children(func() {
-			tab := func(key, label string, on bool, badge int, click func()) {
-				b := ui.ButtonBase(c.Key(key)).Column().Gap(4).AlignItems(ui.Center).FocusRing(false).Label(tl(label))
-				b.Children(func() {
-					ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-						col := pal.muted
-						if on {
-							col = pal.strong
-						}
-						ui.Text(c, tl(label)).FontSize(13.5).FontWeight(onOff(on, 700, 500)).TextColor(col).SingleLine()
-						if badge > 0 {
-							ui.Text(c, fmt.Sprintf("%d", badge)).FontSize(10.5).FontWeight(600).TextColor(pal.accent).SingleLine()
-						}
-					})
-					bar := ui.Box(c).Width(18).Height(2.5).Radius(2)
-					if on {
-						bar.Background(pal.accent)
-					}
-				})
-				if b.Clicked() {
-					click()
+		body.ChildExit(sidebarPageExit(dir))
+		body.Children(func() {
+			page := ui.Column(c.Key(fmt.Sprintf("hg-drawer-page:%d", hp.drawerTab))).Grow(1).MinHeight(0).Transition(sidebarPageMotion(dir))
+			page.Children(func() {
+				switch hp.drawerTab {
+				case hgDrawerTabInfo:
+					a.hgInfoDrawerBody(c, h, hp)
+					return
+				case hgDrawerTabComments:
+					a.hgCommentsDrawerBody(c, h, hp)
+					return
+				case hgDrawerTabDanmaku:
+					a.hgDanmakuDrawerBody(c, hp)
+					return
 				}
-			}
-			tab("hg-picker-tab-episodes", "选集", !hp.epSeriesTab, 0, func() { hp.epSeriesTab = false })
-			if len(hp.seasons) > 1 {
-				tab("hg-picker-tab-seasons", "系列剧", hp.epSeriesTab, len(hp.seasons), func() { hp.epSeriesTab = true })
-			}
-			ui.Box(c).Grow(1)
-			if !hp.epSeriesTab && len(hp.episodes) > 0 {
-				ui.Text(c, tl(fmt.Sprintf("全%d集", len(hp.episodes)))).FontSize(12).TextColor(pal.faint).SingleLine()
-			}
-		})
-		if hp.epSeriesTab && len(hp.seasons) > 1 {
-			a.hgSeasonCards(c, h, hp, drawerW, false)
-			return
-		}
-		eps := hp.episodes
-		ui.Scroll(c.Key("hg-drawer-scroll:"+hp.series.ID)).Grow(1).MinHeight(0).Padding(4, hgDrawerPadX, 16, hgDrawerPadX).Gap(10).Children(func() {
-			groups := (len(eps) + hgEpisodeGroupSize - 1) / hgEpisodeGroupSize
-			if hp.epGroup < 0 || hp.epGroup >= groups {
-				hp.epGroup = 0
-			}
-			showGrid := false
-			if groups > 1 {
-				ui.ScrollHorizontal(c.Key("hg-drawer-groups")).Height(32).Shrink(0).Gap(18).AlignItems(ui.Center).Children(func() {
-					for g := range groups {
-						start := g * hgEpisodeGroupSize
-						end := min(len(eps), start+hgEpisodeGroupSize)
-						label := fmt.Sprintf("%d-%d", hgEpisodeNumber(eps, start), hgEpisodeNumber(eps, end-1))
-						on := g == hp.epGroup
-						b := ui.ButtonBase(c.Key(fmt.Sprintf("pepg:%d", g))).Column().Gap(3).AlignItems(ui.Center).
-							FocusRing(false).Label(tl(label))
+
+				// 选集 / 系列剧 tabs as hongguo-desktop's picker draws them: plain
+				// labels with an underline, the total on the right, then the ranges
+				// of 30 as labels and a grid of 8 columns with the episode playing
+				// selected.
+				if len(hp.seasons) <= 1 {
+					hp.epSeriesTab = false
+				}
+				ui.Row(c.Key("hg-picker-tabs")).Padding(10, hgDrawerPadX, 4, hgDrawerPadX).Gap(18).AlignItems(ui.Center).Children(func() {
+					tab := func(key, label string, on bool, badge int, click func()) {
+						b := ui.ButtonBase(c.Key(key)).Column().Gap(4).AlignItems(ui.Center).FocusRing(false).Label(tl(label))
 						b.Children(func() {
-							col := pal.muted
-							if on {
-								col = pal.strong
-							}
-							ui.Text(c, tl(label)).FontSize(13).FontWeight(onOff(on, 700, 500)).TextColor(col).SingleLine()
-							bar := ui.Box(c).Width(14).Height(2).Radius(1)
+							ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+								col := pal.muted
+								if on {
+									col = pal.strong
+								}
+								ui.Text(c, tl(label)).FontSize(13.5).FontWeight(onOff(on, 700, 500)).TextColor(col).SingleLine()
+								if badge > 0 {
+									ui.Text(c, fmt.Sprintf("%d", badge)).FontSize(10.5).FontWeight(600).TextColor(pal.accent).SingleLine()
+								}
+							})
+							bar := ui.Box(c).Width(18).Height(2.5).Radius(2)
 							if on {
 								bar.Background(pal.accent)
 							}
 						})
 						if b.Clicked() {
-							hp.epGroup = g
-							showGrid = true
-							hp.picking = false
+							click()
 						}
 					}
+					tab("hg-picker-tab-episodes", "选集", !hp.epSeriesTab, 0, func() { hp.epSeriesTab = false })
+					if len(hp.seasons) > 1 {
+						tab("hg-picker-tab-seasons", "系列剧", hp.epSeriesTab, len(hp.seasons), func() { hp.epSeriesTab = true })
+					}
+					ui.Box(c).Grow(1)
+					if !hp.epSeriesTab && len(hp.episodes) > 0 {
+						ui.Text(c, tl(fmt.Sprintf("全%d集", len(hp.episodes)))).FontSize(12).TextColor(pal.faint).SingleLine()
+					}
 				})
-			}
-			if len(eps) == 0 {
-				switch {
-				case hp.series.IsUpcoming():
-					ui.Text(c, tl(hgEmptyEpisodesNotice(hp.series, len(hp.seasons) > 1))).FontSize(12.5).TextColor(pal.faint)
-				case hp.listErr.Kind != hg.ErrKindNone:
-					ui.Text(c, tl("剧集列表加载失败")).FontSize(12.5).TextColor(pal.faint)
-				case hp.listLoading:
-					ui.Text(c, tl("正在加载剧集列表…")).FontSize(12.5).TextColor(pal.faint)
-				default:
-					ui.Text(c, tl("暂无可播放剧集")).FontSize(12.5).TextColor(pal.faint)
+				if hp.epSeriesTab && len(hp.seasons) > 1 {
+					a.hgSeasonCards(c, h, hp, drawerW, false)
+					return
 				}
-				return
-			}
-			histEntry, _ := hgMergedProgress(h, hp.series.ID)
-			start := hp.epGroup * hgEpisodeGroupSize
-			end := min(len(eps), start+hgEpisodeGroupSize)
-			picking := hp.pickingEpisodes()
-			const gap = float32(8)
-			cellW := (drawerW - 2*hgDrawerPadX - 7*gap) / 8
-			if cellW > 56 {
-				cellW = 56
-			}
-			if cellW < 28 {
-				cellW = 28
-			}
-			// Rows of eight, so the columns stay eight however wide the panel is.
-			grid := ui.Column(c.Key(fmt.Sprintf("hg-drawer-grid:%d", hp.epGroup))).FillWidth().Shrink(0).Gap(gap)
-			if showGrid {
-				grid.ScrollIntoView()
-			}
-			hp.pickCols = 8
-			grid.Children(func() {
-				for rowStart := start; rowStart < end; rowStart += 8 {
-					ui.Row(c).FillWidth().Shrink(0).Gap(gap).Children(func() {
-						for i := rowStart; i < min(end, rowStart+8); i++ {
-							ep := eps[i]
-							num := hgEpisodeNumber(eps, i)
-							active := i == hp.epIdx
-							watched := !active && histEntry.HasWatched(ep.ID, num)
-							eb := ui.ButtonBase(c.Key(fmt.Sprintf("dep:%s:%d", ep.ID, i))).Width(cellW).Height(36).Radius(8).
-								Center().FocusRing(false).Label(tl(fmt.Sprintf("第%d集", num)))
-							if picking && i == hp.pick {
-								eb.Shadow(0, 0, 0, 2.5, pal.strong).AccessSelected(true)
-								if hp.pickMoved {
-									eb.ScrollIntoView()
-									hp.pickMoved = false
+				eps := hp.episodes
+				ui.Scroll(c.Key("hg-drawer-scroll:"+hp.series.ID)).Grow(1).MinHeight(0).Padding(4, hgDrawerPadX, 16, hgDrawerPadX).Gap(10).Children(func() {
+					groups := (len(eps) + hgEpisodeGroupSize - 1) / hgEpisodeGroupSize
+					if hp.epGroup < 0 || hp.epGroup >= groups {
+						hp.epGroup = 0
+					}
+					showGrid := false
+					if groups > 1 {
+						ui.ScrollHorizontal(c.Key("hg-drawer-groups")).Height(32).Shrink(0).Gap(18).AlignItems(ui.Center).Children(func() {
+							for g := range groups {
+								start := g * hgEpisodeGroupSize
+								end := min(len(eps), start+hgEpisodeGroupSize)
+								label := fmt.Sprintf("%d-%d", hgEpisodeNumber(eps, start), hgEpisodeNumber(eps, end-1))
+								on := g == hp.epGroup
+								b := ui.ButtonBase(c.Key(fmt.Sprintf("pepg:%d", g))).Column().Gap(3).AlignItems(ui.Center).
+									FocusRing(false).Label(tl(label))
+								b.Children(func() {
+									col := pal.muted
+									if on {
+										col = pal.strong
+									}
+									ui.Text(c, tl(label)).FontSize(13).FontWeight(onOff(on, 700, 500)).TextColor(col).SingleLine()
+									bar := ui.Box(c).Width(14).Height(2).Radius(1)
+									if on {
+										bar.Background(pal.accent)
+									}
+								})
+								if b.Clicked() {
+									hp.epGroup = g
+									showGrid = true
+									hp.picking = false
 								}
 							}
-							switch {
-							case active:
-								eb.Background(pal.accent)
-							case watched:
-								eb.Background(tvOKColor.Alpha(0.10)).Border(1, tvOKColor.Alpha(0.28))
-							case eb.Hovered():
-								eb.Background(pal.hover).Border(1, pal.cardHoverBd)
-							default:
-								eb.Background(pal.pillBg).Border(1, pal.hairline)
-							}
-							eb.Children(func() {
-								tc := pal.text
-								if active {
-									tc = white
-								} else if watched {
-									tc = pal.muted
-									ui.Box(c).Absolute().Left(4).Bottom(4).Size(5, 5).Radius(3).Background(tvOKColor).PassThrough().Label(tl("看过"))
+						})
+					}
+					if len(eps) == 0 {
+						switch {
+						case hp.series.IsUpcoming():
+							ui.Text(c, tl(hgEmptyEpisodesNotice(hp.series, len(hp.seasons) > 1))).FontSize(12.5).TextColor(pal.faint)
+						case hp.listErr.Kind != hg.ErrKindNone:
+							ui.Text(c, tl("剧集列表加载失败")).FontSize(12.5).TextColor(pal.faint)
+						case hp.listLoading:
+							ui.Text(c, tl("正在加载剧集列表…")).FontSize(12.5).TextColor(pal.faint)
+						default:
+							ui.Text(c, tl("暂无可播放剧集")).FontSize(12.5).TextColor(pal.faint)
+						}
+						return
+					}
+					histEntry, _ := hgMergedProgress(h, hp.series.ID)
+					start := hp.epGroup * hgEpisodeGroupSize
+					end := min(len(eps), start+hgEpisodeGroupSize)
+					picking := hp.pickingEpisodes()
+					const gap = float32(8)
+					cellW := (drawerW - 2*hgDrawerPadX - 7*gap) / 8
+					if cellW > 56 {
+						cellW = 56
+					}
+					if cellW < 28 {
+						cellW = 28
+					}
+					// Rows of eight, so the columns stay eight however wide the panel is.
+					grid := ui.Column(c.Key(fmt.Sprintf("hg-drawer-grid:%d", hp.epGroup))).FillWidth().Shrink(0).Gap(gap)
+					if showGrid {
+						grid.ScrollIntoView()
+					}
+					hp.pickCols = 8
+					grid.Children(func() {
+						for rowStart := start; rowStart < end; rowStart += 8 {
+							ui.Row(c).FillWidth().Shrink(0).Gap(gap).Children(func() {
+								for i := rowStart; i < min(end, rowStart+8); i++ {
+									ep := eps[i]
+									num := hgEpisodeNumber(eps, i)
+									active := i == hp.epIdx
+									watched := !active && histEntry.HasWatched(ep.ID, num)
+									eb := ui.ButtonBase(c.Key(fmt.Sprintf("dep:%s:%d", ep.ID, i))).Width(cellW).Height(36).Radius(8).
+										Center().FocusRing(false).Label(tl(fmt.Sprintf("第%d集", num)))
+									if picking && i == hp.pick {
+										eb.Shadow(0, 0, 0, 2.5, pal.strong).AccessSelected(true)
+										if hp.pickMoved {
+											eb.ScrollIntoView()
+											hp.pickMoved = false
+										}
+									}
+									switch {
+									case active:
+										eb.Background(pal.accent)
+									case watched:
+										eb.Background(tvOKColor.Alpha(0.10)).Border(1, tvOKColor.Alpha(0.28))
+									case eb.Hovered():
+										eb.Background(pal.hover).Border(1, pal.cardHoverBd)
+									default:
+										eb.Background(pal.pillBg).Border(1, pal.hairline)
+									}
+									eb.Children(func() {
+										tc := pal.text
+										if active {
+											tc = white
+										} else if watched {
+											tc = pal.muted
+											ui.Box(c).Absolute().Left(4).Bottom(4).Size(5, 5).Radius(3).Background(tvOKColor).PassThrough().Label(tl("看过"))
+										}
+										ui.Text(c, tl(fmt.Sprintf("%d", num))).FontSize(13).FontWeight(onOff(active || watched, 700, 500)).TextColor(tc).SingleLine()
+									})
+									if eb.Clicked() {
+										a.hgSelectEpisode(hp, i)
+									}
 								}
-								ui.Text(c, tl(fmt.Sprintf("%d", num))).FontSize(13).FontWeight(onOff(active || watched, 700, 500)).TextColor(tc).SingleLine()
 							})
-							if eb.Clicked() {
-								a.hgSelectEpisode(hp, i)
-							}
 						}
 					})
-				}
+				})
 			})
 		})
+		hp.drawerBody = body.Bounds()
 	})
 }
 

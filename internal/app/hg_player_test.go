@@ -371,6 +371,9 @@ func TestHGPlayerDrawerSwitchCheckpointsAndClosesOutgoing(t *testing.T) {
 	waitUntil(t, a, tt, "ep 1 started", func() bool {
 		return a.hg.player != nil && a.hg.player.pl.vp != nil
 	})
+	a.hg.player.drawerTab = hgDrawerTabEpisodes
+	tt.Frame()
+	tt.Advance(sidebarSlideDuration) // let the 选集 page finish sliding in
 
 	mu.Lock()
 	vp1 := (*opened)[0].player
@@ -1304,6 +1307,7 @@ func TestHGPlayerDanmakuDrawerTabAndClickToSeek(t *testing.T) {
 		t.Fatalf("click 弹幕 tab: %v (texts=%q)", err, tt.Texts())
 	}
 	tt.Frame()
+	tt.Advance(sidebarSlideDuration) // let the 弹幕 page finish sliding in
 	waitUntil(t, a, tt, "danmaku loaded in drawer", func() bool {
 		return len(a.hg.player.danmaku) == 2
 	})
@@ -1724,6 +1728,11 @@ func TestHGPlayerUpcomingSeasonKeepsPlaybackAndEmptySeriesShowsNotice(t *testing
 		return a.hg.player != nil && a.hg.player.pl.vp != nil && len(a.hg.player.seasons) == 2
 	})
 	tt.Frame()
+	if err := tt.Click("选集"); err != nil {
+		t.Fatalf("选集 tab: %v", err)
+	}
+	tt.Frame()
+	tt.Advance(sidebarSlideDuration) // let the 选集 page finish sliding in
 	if err := tt.Click("系列剧"); err != nil {
 		t.Fatalf("系列剧 tab: %v", err)
 	}

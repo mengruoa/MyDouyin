@@ -104,6 +104,8 @@ type liveCell struct {
 	chatDraft   string
 	chatBox     ui.Handle
 	chatSending bool
+	chatBody    ui.Rect // the interaction panel's area, where a right swipe puts it away
+	chatSwipe   sidebarSwipe
 	wsCancel    context.CancelFunc
 	wsGen       int
 	wsOnline    bool
@@ -1890,7 +1892,7 @@ func (a *app) liveCellChat(c *ui.Context, l *liveApp, cell *liveCell, closeChat 
 			})
 		}
 	}
-	a.liveChatDrawer(c, liveChatDrawerSpec{
+	drawer := a.liveChatDrawer(c, liveChatDrawerSpec{
 		SubHeader:           tabs,
 		ReadOnlyAction:      signIn,
 		ReadOnlyActionLabel: "去登录",
@@ -1909,6 +1911,7 @@ func (a *app) liveCellChat(c *ui.Context, l *liveApp, cell *liveCell, closeChat 
 		Sending:             cell.chatSending,
 		ReadOnlyHint:        readOnly,
 	})
+	cell.chatBody = drawer.Bounds()
 }
 
 func (a *app) liveCellLogin(cell *liveCell) {

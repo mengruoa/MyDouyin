@@ -257,6 +257,7 @@ func TestBiliSingleWindowModePreservesInWindowNavigation(t *testing.T) {
 	a.bili.player.drawerOpen = true
 	a.bili.player.drawerTab = biliDrawerTabRelated
 	tt.Frame()
+	tt.Advance(sidebarSlideDuration)
 	if err := tt.Click("单窗口视频乙"); err != nil {
 		t.Fatalf("Click(related 单窗口视频乙): %v", err)
 	}
@@ -681,6 +682,7 @@ func TestBiliMultiWindowPGCEpisodesPartsAndRelatedInsideChildWindow(t *testing.T
 	wVid.player.drawerOpen = true
 	wVid.player.drawerTab = biliDrawerTabParts
 	vidT.Frame()
+	vidT.Advance(sidebarSlideDuration)
 	if err := vidT.Click("P2  下篇"); err != nil {
 		t.Fatalf("Click(P2  下篇) in wVid: %v", err)
 	}
@@ -698,6 +700,7 @@ func TestBiliMultiWindowPGCEpisodesPartsAndRelatedInsideChildWindow(t *testing.T
 	wPGC.player.drawerOpen = true
 	wPGC.player.drawerTab = biliDrawerTabParts
 	pgcT.Frame()
+	pgcT.Advance(sidebarSlideDuration)
 	if err := pgcT.Click("第2话  启程"); err != nil {
 		t.Fatalf("Click(第2话  启程) in wPGC: %v", err)
 	}
@@ -719,6 +722,7 @@ func TestBiliMultiWindowPGCEpisodesPartsAndRelatedInsideChildWindow(t *testing.T
 	oldVidStream := wVid.player.pl.vp.(*fakeHGVideoPlayer)
 	wVid.player.drawerTab = biliDrawerTabRelated
 	vidT.Frame()
+	vidT.Advance(sidebarSlideDuration)
 	if err := vidT.Click("相关推荐目标视频"); err != nil {
 		t.Fatalf("Click(相关推荐目标视频) in wVid: %v", err)
 	}

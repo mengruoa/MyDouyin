@@ -371,6 +371,7 @@ func (a *app) biliTopBar(c *ui.Context, b *biliApp) {
 					if a.biliImmersiveWatch() && !a.commentsBelow && b.player != nil {
 						ui.Text(c, tl(biliFirstNonEmpty(b.player.video.Title, b.player.video.BVID))).FontSize(14).FontWeight(600).
 							TextColor(pal.text).SingleLine().Shrink(1).MinWidth(0).MaxWidth(260)
+						a.biliTitleViews(c, b.player, false)
 					}
 				} else { // non-player sub-pages show their title in the top bar
 					ui.Text(c, tl(top.title)).FontSize(15).FontWeight(600).TextColor(pal.text).SingleLine().Shrink(1).MinWidth(0).MaxWidth(240)

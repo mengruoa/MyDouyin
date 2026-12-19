@@ -84,6 +84,8 @@ type biliLivePlayer struct {
 	drawerOpen     bool
 	drawerInit     bool
 	drawerFull     theaterDrawer
+	drawerBody     ui.Rect // the chat panel's area, where a right swipe puts it away
+	drawerSwipe    sidebarSwipe
 
 	following  bool
 	followBusy bool
@@ -850,6 +852,7 @@ func (a *app) biliLivePlayerView(c *ui.Context, b *biliApp, p *biliPage) {
 		lp.drawerInit = true
 	}
 	lp.drawerFull.follow(a.theater, &lp.drawerOpen)
+	lp.drawerBody = ui.Rect{}
 
 	if a.biliLiveShellFits(lp) {
 		ui.Row(c.Key("bili-live-shell-row")).Grow(1).AlignItems(ui.Stretch).Children(func() {
@@ -1385,4 +1388,5 @@ func (a *app) biliLiveDrawer(c *ui.Context, b *biliApp, lp *biliLivePlayer, show
 		motion = commentsBelowMotion
 	}
 	drawer.Transition(motion)
+	lp.drawerBody = drawer.Bounds()
 }

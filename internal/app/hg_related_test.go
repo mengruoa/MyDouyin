@@ -328,6 +328,7 @@ func TestHGPlayerDrawerInfoInlinesAdaptationsAndSwitchesDirectly(t *testing.T) {
 		t.Fatalf("click 简介 tab: %v; texts=%q", err, tt.Texts())
 	}
 	tt.Frame()
+	tt.Advance(sidebarSlideDuration) // let the 简介 page finish sliding in
 	waitUntil(t, a, tt, "player Info drawer detail + related loaded", func() bool {
 		hp := a.hg.player
 		return hp != nil && hp.series.RelatedNovel != nil && hp.relatedLoaded &&

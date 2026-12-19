@@ -2184,14 +2184,57 @@ func dmSliderTitle(c *ui.Context, title, value string, extra func()) {
 }
 
 // dmSlider is a slider of the danmaku popover (#349), drawn for its dark
-// look; it reports a change to *v.
+// look; it reports a change to *v. It follows a finger as well as a mouse:
+// ui.Slider reads pointer presses only, which a finger dragging on Windows
+// never makes (its moves come as touches and scrolls), so the popover draws
+// its own and follows the box's touches and the pressed pointer alike.
 func dmSlider(c *ui.Context, key, label string, v *float64, lo, hi, step float64) bool {
 	const knob, track = 12, 4
-	sl := ui.SliderBase(c.Key(key+"-slider"), v, lo, hi).FillWidth().Height(knob + 8).PaddingX(knob / 2).Step(step).
-		FocusRing(false).Label(tl(label))
-	f := float32((*v - lo) / (hi - lo))
+	box := ui.Box(c.Key(key + "-slider")).FillWidth().Height(knob + 8).PaddingX(knob / 2).
+		Cursor(ui.CursorPointer).Label(tl(label))
+	box.HandleInput(func(ev ui.InputEvent) bool {
+		switch ev.Kind {
+		case ui.InputPointerDown, ui.InputPointerMove, ui.InputPointerUp:
+			return ev.Button == 0
+		}
+		return false
+	})
+	var width float32
+	set := func(x float32) bool {
+		w := box.Bounds().W
+		if w <= 0 {
+			w = width
+		}
+		if w <= knob {
+			return false
+		}
+		f := max(0, min(1, (x-knob/2)/(w-knob)))
+		nv := lo + math.Round(((lo+(hi-lo)*float64(f))-lo)/step)*step
+		nv = max(lo, min(hi, math.Round(nv*100)/100))
+		if nv == *v {
+			return false
+		}
+		*v = nv
+		return true
+	}
+	changed := false
+	for _, finger := range box.Touches() {
+		switch finger.Phase {
+		case ui.TouchBegan, ui.TouchMoved, ui.TouchStationary:
+			if set(finger.X) {
+				changed = true
+			}
+		}
+	}
+	if box.Pressed() {
+		if x, _, _ := box.PointerPosition(); set(x) {
+			changed = true
+		}
+	}
 	accent := vid.accent
-	sl.Draw(func(p *ui.Painter, r ui.Rect) {
+	box.Draw(func(p *ui.Painter, r ui.Rect) {
+		width = r.W
+		f := float32((*v - lo) / (hi - lo))
 		left, right := r.X+knob/2, r.X+r.W-knob/2
 		y := r.Y + (r.H-track)/2
 		x := left + (right-left)*f
@@ -2199,11 +2242,7 @@ func dmSlider(c *ui.Context, key, label string, v *float64, lo, hi, step float64
 		p.Fill(ui.Rect{X: left - track/2, Y: y, W: x - left + track/2, H: track}, accent, track/2)
 		p.Fill(ui.Rect{X: x - knob/2, Y: r.Y + (r.H-knob)/2, W: knob, H: knob}, white, knob/2)
 	})
-	if !sl.Changed() {
-		return false
-	}
-	*v = math.Round(*v*100) / 100 // 0.75, not 0.7500000000000001
-	return true
+	return changed
 }
 
 func dmOptionRow[T comparable](c *ui.Context, key, title string, choices []dmChoice[T], cur T, onPick func(T)) {

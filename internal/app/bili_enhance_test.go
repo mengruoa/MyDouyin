@@ -486,6 +486,7 @@ func TestBiliSinglePartAndMultiPartBatchDASHDownload(t *testing.T) {
 	}
 
 	// Clicking "下载全部" in the 选集 drawer header skips already-downloaded P02 & P03 and downloads remaining P01!
+	tt.Advance(sidebarSlideDuration) // let the 选集 page finish sliding in
 	if err := tt.Click("下载全部"); err != nil {
 		t.Fatalf("click drawer 下载全部: %v", err)
 	}
