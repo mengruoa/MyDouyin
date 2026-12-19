@@ -292,42 +292,6 @@ func (a *app) albumDwellFor(s *slot, ph dy.Photo) time.Duration {
 	return photoDwell(ph)
 }
 
-// albumTimeline is s's position in 抖音's touch player, where every picture
-// is a five-second stretch of one playback line: where it is, and its length.
-func (a *app) albumTimeline(s *slot, now time.Time) (at, of time.Duration) {
-	n := len(s.photos())
-	if n == 0 {
-		return 0, 0
-	}
-	of = time.Duration(n) * touchAlbumDwell
-	_, i := s.photoAt()
-	shown := min(max(s.clock.elapsed(now), 0), touchAlbumDwell)
-	at = min(time.Duration(i)*touchAlbumDwell+shown, of)
-	return at, of
-}
-
-// seekAlbumTimeline shows the picture at at on s's five-seconds-a-picture
-// line, at that picture's place in its own five seconds.
-func (a *app) seekAlbumTimeline(s *slot, at time.Duration) {
-	n := len(s.photos())
-	if n == 0 {
-		return
-	}
-	of := time.Duration(n) * touchAlbumDwell
-	at = max(0, min(at, of-time.Millisecond))
-	i := int(at / touchAlbumDwell)
-	if i >= n {
-		i = n - 1
-	}
-	off := at - time.Duration(i)*touchAlbumDwell
-	now := a.clockNow()
-	s.clock.show(i, now)
-	s.clock.shown = off
-	if s.clock.running() {
-		s.clock.since = now
-	}
-}
-
 // showPhoto shows s's picture i, which a press chose: its dwell from the start.
 func (a *app) showPhoto(s *slot, i int) {
 	ps := s.photos()
@@ -341,6 +305,15 @@ func (a *app) showPhoto(s *slot, i int) {
 func (a *app) stepPhoto(s *slot, d int) {
 	_, i := s.photoAt()
 	a.showPhoto(s, i+d)
+}
+
+// rewindAlbum has s, a 图文 post put away on its last picture, start again
+// from its first: back on it, the last one's dwell would be over at once and
+// 连播 would go straight on again, as it did after a swipe away (#806, #992).
+func (s *slot) rewindAlbum(now time.Time) {
+	if n := len(s.photos()); n > 0 && s.clock.idx >= n-1 {
+		s.clock.show(0, now)
+	}
 }
 
 // tickAlbum moves s's slideshow on as now finds it and returns how long
@@ -362,7 +335,8 @@ func (a *app) tickAlbum(s *slot, now time.Time) time.Duration {
 	case i < n-1:
 		s.clock.show(i+1, now)
 	case a.autoNext && a.hasAutoNext(p) && p.list[p.idx] == s:
-		s.clock.stop(now) // once: the step comes after this frame
+		s.clock.stop(now)  // once: the step comes after this frame
+		s.rewindAlbum(now) // back on it, start from the first picture, not at a finished dwell
 		a.advanceAfterFrame(p, s)
 		return 0
 	case n > 1:
@@ -770,8 +744,15 @@ func (a *app) albumNav(c *ui.Context, s *slot, h, alpha float32, active bool) bo
 // pictures; for more, one line to press or drag to a picture. Either takes
 // a press to its picture.
 func (a *app) albumProgress(c *ui.Context, s *slot) {
+	a.albumProgressBars(c, s, false)
+}
+
+// albumProgressBars draws the slideshow's progress as discrete bars. every
+// gives every picture a bar however many there are, as 抖音's touch player
+// asks: three pictures make three bars, thirty make thirty.
+func (a *app) albumProgressBars(c *ui.Context, s *slot, every bool) {
 	n := len(s.photos())
-	if n < 2 {
+	if n == 0 || n < 2 && !every {
 		return
 	}
 	bar := ui.Box(c.Key("album-progress")).Height(18).Margin(0, 12).Cursor(ui.CursorPointer).Label(tl("图片进度"))
@@ -802,7 +783,7 @@ func (a *app) albumProgress(c *ui.Context, s *slot) {
 	_, _, hot := bar.PointerPosition()
 	clock := s.clock
 	ph, _ := s.photoAt()
-	dwell := photoDwell(ph)
+	dwell := a.albumDwellFor(s, ph)
 	playing := clock.running()
 	bar.Draw(func(p *ui.Painter, r ui.Rect) {
 		h := onOff(hot || a.dragging, float32(5), 3)
@@ -811,12 +792,21 @@ func (a *app) albumProgress(c *ui.Context, s *slot) {
 		if playing {
 			p.AnimationFrameRate(progressFPS)
 		}
-		if n > albumSegmentMax {
+		if n > albumSegmentMax && !every {
 			p.Fill(ui.Rect{X: r.X, Y: y, W: r.W, H: h}, ui.RGBA(255, 255, 255, 0.3), h/2)
 			p.Fill(ui.Rect{X: r.X, Y: y, W: r.W * (float32(clock.idx) + f) / float32(n), H: h}, white, h/2)
 			return
 		}
-		const gap = 4
+		gap := float32(4)
+		if every && n > albumSegmentMax {
+			gap = 1
+			if n <= 40 {
+				gap = 2
+			}
+			if n > 80 {
+				gap = 0
+			}
+		}
 		segW := (r.W - gap*float32(n-1)) / float32(n)
 		for i := range n {
 			x := r.X + float32(i)*(segW+gap)

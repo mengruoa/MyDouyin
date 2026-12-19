@@ -349,16 +349,21 @@ type shellData struct {
 
 	At, Of     time.Duration
 	Live       bool
-	Album      bool // 抖音's 图文: pictures on a five-seconds-each playback line
-	Paused     bool
-	DanmakuOn  bool
-	HasDanmaku bool
-	Later      bool
-	Muted      bool
-	Volume     float64
-	Speed      float64
-	FullScreen bool
-	Coins      int // B站's 投币 count, 0 for a mode without it
+	Album      bool // 抖音's 图文: pictures of five seconds each, with discrete bars
+	AlbumIndex int  // the picture shown, from 0
+	AlbumTotal int
+	// AlbumProgress draws the 图文 post's discrete bars, one per picture,
+	// in place of the video's continuous line.
+	AlbumProgress func(c *ui.Context)
+	Paused        bool
+	DanmakuOn     bool
+	HasDanmaku    bool
+	Later         bool
+	Muted         bool
+	Volume        float64
+	Speed         float64
+	FullScreen    bool
+	Coins         int // B站's 投币 count, 0 for a mode without it
 	// LiveViewers is the live room's audience line: Douyin's "N 人在看", B站's
 	// "看过 N" from watched_show. Empty for a video.
 	LiveViewers string
@@ -867,7 +872,11 @@ func (a *app) shellBar(c *ui.Context, d shellData, w, alpha float32, active bool
 		col.PassThrough()
 	}
 	col.Children(func() {
-		if !d.Live {
+		if d.Album {
+			if d.AlbumProgress != nil {
+				d.AlbumProgress(c)
+			}
+		} else if !d.Live {
 			a.shellProgress(c, d)
 		}
 		ui.Row(c).Height(44).PaddingX(10).Gap(6).AlignItems(ui.Center).Children(func() {
@@ -890,7 +899,11 @@ func (a *app) shellBar(c *ui.Context, d shellData, w, alpha float32, active bool
 				}
 			}
 			if !d.Live {
-				ui.Text(c, tl(clock(d.At)+" / "+clock(d.Of))).FontSize(12).FontWeight(500).
+				progress := clock(d.At) + " / " + clock(d.Of)
+				if d.Album {
+					progress = fmt.Sprintf("%d / %d", d.AlbumIndex+1, d.AlbumTotal)
+				}
+				ui.Text(c, tl(progress)).FontSize(12).FontWeight(500).
 					TextColor(ui.RGBA(255, 255, 255, 0.85)).Margin(0, 6, 0, 2).SingleLine().Shrink(0)
 			}
 			if d.HasDanmaku {

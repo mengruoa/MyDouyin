@@ -250,30 +250,32 @@ func (a *app) douyinShell(p *page, s *slot) shellData {
 }
 
 // douyinAlbumShell is the touch player's data for a 抖音 图文 post: the same
-// caption and rail as a video, with a playback line that treats every picture
-// as five seconds. Its bar has the play button, the time and the line at the
-// left, and only the volume and full-screen buttons at the right; danmaku,
+// caption and rail as a video, each picture lasting five seconds, and the
+// slideshow's discrete bars with the picture's number in place of a video's
+// clock. Its bar has the play button, the number and the bars at the left,
+// and only the volume and full-screen buttons at the right; danmaku,
 // definition, subtitles, chapters, speed and 稍后再看 are a video's.
 func (a *app) douyinAlbumShell(p *page, s *slot) shellData {
-	at, of := a.albumTimeline(s, a.clockNow())
+	_, index := s.photoAt()
 	return shellData{
-		Author:     s.v.Author,
-		Date:       ago(s.v.Created, time.Now()),
-		Desc:       s.v.Desc,
-		Avatar:     s.v.Avatar,
-		Likes:      s.v.Likes,
-		Comments:   s.v.Comments,
-		Shares:     s.v.Shares,
-		Saves:      s.v.Collects,
-		Liked:      s.v.Liked,
-		Saved:      s.v.Saved,
-		At:         at,
-		Of:         of,
-		Album:      true,
-		Paused:     a.paused,
-		Muted:      a.muted,
-		Volume:     a.volume,
-		FullScreen: a.fullScreen(),
+		Author:        s.v.Author,
+		Date:          ago(s.v.Created, time.Now()),
+		Desc:          s.v.Desc,
+		Avatar:        s.v.Avatar,
+		Likes:         s.v.Likes,
+		Comments:      s.v.Comments,
+		Shares:        s.v.Shares,
+		Saves:         s.v.Collects,
+		Liked:         s.v.Liked,
+		Saved:         s.v.Saved,
+		Album:         true,
+		AlbumIndex:    index,
+		AlbumTotal:    len(s.photos()),
+		AlbumProgress: func(c *ui.Context) { a.albumProgressBars(c, s, true) },
+		Paused:        a.paused,
+		Muted:         a.muted,
+		Volume:        a.volume,
+		FullScreen:    a.fullScreen(),
 
 		// The author's picture from the feed's own cache, and the caption as
 		// Douyin writes it: its #话题 a search away, its @某人 their page's.
@@ -284,12 +286,7 @@ func (a *app) douyinAlbumShell(p *page, s *slot) shellData {
 			return a.descTextAt(c, key, p, s, s.v.Desc, 13.5, lines, ui.RGBA(255, 255, 255, 0.88), white, hovered)
 		},
 
-		OnToggle: a.toggle,
-		OnSeek: func(at time.Duration, commit bool) {
-			if commit {
-				a.seekAlbumTimeline(s, at)
-			}
-		},
+		OnToggle:  a.toggle,
 		OnLike:    func() { a.like(s) },
 		OnComment: func() { a.toggleVideoSheet(s, sheetTabComments) },
 		OnShare: func() {
