@@ -56,4 +56,5 @@ var enTextTouch = map[string]string{
 	"长按倍速选择":              "Hold speed choice",
 	"需要先完成验证":             "Finish the verification first",
 	"顺序连播":                "Play the next",
+	"文本已复制":               "Text copied",
 }

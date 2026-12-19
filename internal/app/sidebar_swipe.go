@@ -229,22 +229,22 @@ func (a *app) sheetSwipeSettle(c *ui.Context, root ui.Element, sh *sheet) {
 
 // sidebarSwipeTouches gives the main window's fingers to the sidebar on
 // screen, for the finger drags whose touches the window saw this frame.
-func (a *app) sidebarSwipeTouches(fingers []ui.Touch) {
+func (a *app) sidebarSwipeTouches(fingers []ui.Touch, textSelected bool) {
 	switch {
 	case a.mode == modeBili && a.bili != nil:
 		if a.biliLivePlaying() {
-			a.biliLiveSwipeTouches(a.bili.live, fingers)
+			a.biliLiveSwipeTouches(a.bili.live, fingers, textSelected)
 		} else {
-			a.biliSwipeTouches(a.bili.player, fingers)
+			a.biliSwipeTouches(a.bili.player, fingers, textSelected)
 		}
 	case a.mode == modeHongguo && a.hg != nil && a.hg.player != nil:
-		a.hgSwipeTouches(a.hg.player, fingers)
+		a.hgSwipeTouches(a.hg.player, fingers, textSelected)
 	case a.isShortVideo() && a.sheet != nil:
-		a.sheetSwipeTouches(a.sheet, fingers)
+		a.sheetSwipeTouches(a.sheet, fingers, textSelected)
 	case a.isShortVideo() && a.liveChat != nil && !a.liveChat.hidden:
-		a.douyinLiveSwipeTouches(a.liveChat, fingers)
+		a.douyinLiveSwipeTouches(a.liveChat, fingers, textSelected)
 	case a.mode == modeLive && a.ml != nil && a.ml.chatOpen:
-		a.liveHubSwipeTouches(a.ml, fingers)
+		a.liveHubSwipeTouches(a.ml, fingers, textSelected)
 	}
 }
 
@@ -277,8 +277,13 @@ func (a *app) biliSwipePointer(bp *biliPlayer, ev ui.InputEvent) {
 	}
 }
 
-func (a *app) biliSwipeTouches(bp *biliPlayer, fingers []ui.Touch) {
+func (a *app) biliSwipeTouches(bp *biliPlayer, fingers []ui.Touch, textSelected bool) {
 	if bp == nil {
+		return
+	}
+	if textSelected {
+		// A finger dragging out a selection over text is not a tab swipe.
+		bp.drawerSwipe.touchID = 0
 		return
 	}
 	if !a.biliSwipeAllowed(bp) {
@@ -316,8 +321,12 @@ func (a *app) hgSwipePointer(hp *hgPlayer, ev ui.InputEvent) {
 	}
 }
 
-func (a *app) hgSwipeTouches(hp *hgPlayer, fingers []ui.Touch) {
+func (a *app) hgSwipeTouches(hp *hgPlayer, fingers []ui.Touch, textSelected bool) {
 	if hp == nil {
+		return
+	}
+	if textSelected {
+		hp.drawerSwipe.touchID = 0
 		return
 	}
 	if !a.hgSwipeAllowed(hp) {
@@ -355,8 +364,12 @@ func (a *app) sheetSwipePointer(sh *sheet, ev ui.InputEvent) {
 	}
 }
 
-func (a *app) sheetSwipeTouches(sh *sheet, fingers []ui.Touch) {
+func (a *app) sheetSwipeTouches(sh *sheet, fingers []ui.Touch, textSelected bool) {
 	if sh == nil {
+		return
+	}
+	if textSelected {
+		sh.swipe.touchID = 0
 		return
 	}
 	if !a.sheetSwipeAllowed(sh) {
@@ -430,8 +443,12 @@ func (a *app) douyinLiveSwipePointer(chat *liveRoomView, ev ui.InputEvent) {
 	}
 }
 
-func (a *app) douyinLiveSwipeTouches(chat *liveRoomView, fingers []ui.Touch) {
+func (a *app) douyinLiveSwipeTouches(chat *liveRoomView, fingers []ui.Touch, textSelected bool) {
 	if chat == nil {
+		return
+	}
+	if textSelected {
+		chat.swipe.touchID = 0
 		return
 	}
 	if !a.douyinLiveSwipeAllowed(chat) {
@@ -489,8 +506,12 @@ func (a *app) biliLiveSwipePointer(lp *biliLivePlayer, ev ui.InputEvent) {
 	}
 }
 
-func (a *app) biliLiveSwipeTouches(lp *biliLivePlayer, fingers []ui.Touch) {
+func (a *app) biliLiveSwipeTouches(lp *biliLivePlayer, fingers []ui.Touch, textSelected bool) {
 	if lp == nil {
+		return
+	}
+	if textSelected {
+		lp.drawerSwipe.touchID = 0
 		return
 	}
 	if !a.biliLiveSwipeAllowed(lp) {
@@ -558,7 +579,13 @@ func (a *app) liveHubSwipePointer(l *liveApp, ev ui.InputEvent) {
 	}
 }
 
-func (a *app) liveHubSwipeTouches(l *liveApp, fingers []ui.Touch) {
+func (a *app) liveHubSwipeTouches(l *liveApp, fingers []ui.Touch, textSelected bool) {
+	if textSelected {
+		if cell := a.liveHubChatCell(l); cell != nil {
+			cell.chatSwipe.touchID = 0
+		}
+		return
+	}
 	if !a.liveHubSwipeAllowed(l) {
 		if cell := a.liveHubChatCell(l); cell != nil {
 			cell.chatSwipe.touchID = 0

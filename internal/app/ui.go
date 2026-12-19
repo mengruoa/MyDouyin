@@ -608,7 +608,7 @@ func (a *app) view(c *ui.Context) {
 	// field asks for the touch keyboard (touch.go, softkeyboard.go).
 	fingers := root.Touches()
 	a.observeTouch(fingers)
-	a.sidebarSwipeTouches(fingers)
+	a.sidebarSwipeTouches(fingers, root.HasTextSelection())
 	shortVideoBlocked := modalOpen || textFocused
 	if toggle := a.playPause(modalOpen || textFocused, shortVideoBlocked); toggle != nil {
 		// 播放/暂停 works wherever the focus is, as in MySpotify: on the box
@@ -848,9 +848,11 @@ func (a *app) view(c *ui.Context) {
 		}
 		if a.split.on && !a.split.detached {
 			a.splitView(c, content)
+			a.touchCopyButton(c, root, func() { a.toast = "文本已复制" })
 			return
 		}
 		content()
+		a.touchCopyButton(c, root, func() { a.toast = "文本已复制" })
 	})
 	if a.split.search && !a.split.detached { // 副栏搜索 opened the side's picker
 		a.split.search = false

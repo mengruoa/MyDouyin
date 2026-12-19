@@ -1289,7 +1289,8 @@ func (bw *biliWindow) view(c *ui.Context) {
 
 	root := ui.Box(c.Key(fmt.Sprintf("bili-win-root-%d", bw.id))).Fill().Font(t.Font)
 	root.ObserveInput(func(ev ui.InputEvent) { a.biliSwipePointer(bw.player, ev) })
-	a.biliSwipeTouches(bw.player, root.Touches())
+	fingers := root.Touches()
+	a.biliSwipeTouches(bw.player, fingers, root.HasTextSelection())
 	bw.registerShortcuts(c, root, modalOpen || inputFocused)
 	if bw.closed {
 		return
@@ -1322,6 +1323,7 @@ func (bw *biliWindow) view(c *ui.Context) {
 		a.biliFavDialogFor(c, bw.player)
 		a.biliDescDialogFor(c, bw.player)
 		a.biliDownloadPickerDialogFor(c, b, bw.player)
+		a.touchCopyButton(c, root, func() { bw.toast = "文本已复制" })
 	})
 
 	a.picViewerDialogFor(c, &bw.picViewer, bw.win, func(msg string) { a.biliNotify(bp, msg) })

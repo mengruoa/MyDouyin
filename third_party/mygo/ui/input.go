@@ -31,7 +31,16 @@ func (rt *engine) event(ev platform.SurfaceEvent) (taken bool) {
 			rt.fromWindow(&ev)
 			rt.touchIn.event(rt, ev)
 		}
+		if touchSelectLinked() {
+			if rt.touchIn == nil {
+				rt.fromWindow(&ev)
+			}
+			rt.touchSelectEvent(&ev)
+		}
 		return false
+	}
+	if touchSelectLinked() && rt.touchSelectSwallows(ev) {
+		return true
 	}
 	switch ev.Kind {
 	case platform.SurfaceFrame:

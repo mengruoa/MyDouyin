@@ -481,6 +481,7 @@ func (lw *liveWindow) view(c *ui.Context) {
 				chat.Children(func() { a.liveCellChat(c, a.ml, cell, func() { lw.chatOpen = false }) })
 			}
 		})
+		a.touchCopyButton(c, root, func() { lw.toast = "文本已复制" })
 	})
 	if lw.indicator.fresh {
 		c.AddToast(ui.Toast{ID: "indicator", Title: fmt.Sprintf("%s %s", lw.indicator.label, lw.indicator.value)})

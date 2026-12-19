@@ -467,6 +467,7 @@ func (a *app) splitWindowView(c *ui.Context) {
 	w, _ := a.sideRoom(c)
 	root.Children(func() {
 		a.sidePane(c, sp, playing, w)
+		a.touchCopyButton(c, root, func() { a.split.toast = "文本已复制" })
 	})
 
 	if a.split.search {

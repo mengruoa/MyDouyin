@@ -427,6 +427,7 @@ type engine struct {
 	// of one Selectable container (textselection.go).
 	texts        []*state
 	selection    textSelection
+	touchSelect  touchSelectState
 	focusVisible bool
 	// keys are the keys pressed since the last frame, for its shortcuts;
 	// retried, keys no shortcut of the frame they came to took, which the
@@ -809,6 +810,9 @@ func (rt *engine) runFrame() {
 	rt.repaintRate, rt.repaintFull, rt.untracked = 0, false, false
 	rt.routeKeys()
 	rt.glideWheels(now)
+	if touchSelectLinked() {
+		rt.touchSelectStep(now)
+	}
 	if touch := touchFuncs.Load(); touch != nil {
 		touch.frame(rt, now)
 	} else {
