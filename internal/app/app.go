@@ -276,8 +276,11 @@ type stageHUD struct {
 }
 
 // want updates stage pointer activity and reports whether the HUD should be
-// visible and how long until it should auto-hide.
-func (h *stageHUD) want(now time.Time, px, py float32, over, pinned, clear bool) (show bool, hideIn time.Duration) {
+// visible and how long until it should auto-hide. engaged is a control the
+// finger or mouse is working — a shell menu, a dragged slider, an unfolded
+// caption — which keeps the HUD up and keeps restarting its idle countdown,
+// so leaving the control gives a full controlsHideAfter before it hides.
+func (h *stageHUD) want(now time.Time, px, py float32, over, pinned, clear, engaged bool) (show bool, hideIn time.Duration) {
 	if !h.opened {
 		h.opened = true
 		if !clear {
@@ -292,6 +295,10 @@ func (h *stageHUD) want(now time.Time, px, py float32, over, pinned, clear bool)
 		h.activeAt = time.Time{}
 	}
 	h.wasOver = over
+	if pinned && engaged {
+		h.activeAt = now
+		h.hold = now.Add(controlsHideAfter)
+	}
 	if !h.hold.IsZero() && now.Before(h.hold) {
 		return true, h.hold.Sub(now)
 	}
@@ -318,6 +325,16 @@ func (a *app) setClear(on bool) {
 		a.scaleOpen = false
 		a.stageHUD.activeAt = time.Time{}
 	}
+}
+
+// keepStageControls restarts the stage's idle countdown now: a control was
+// pressed or adjusted, so the player stays up for a full controlsHideAfter
+// even if the hand lifts or the pointer leaves the stage meanwhile.
+func (a *app) keepStageControls(now time.Time) {
+	a.stageHUD.activeAt = now
+	a.stageHUD.hold = now.Add(controlsHideAfter)
+	a.stageHUD.visible = true
+	a.shell.barHidden = false
 }
 
 // syncWindowButtons hides the window's minimize, maximize and close buttons

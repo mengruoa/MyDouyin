@@ -30,14 +30,17 @@ type shellState struct {
 	volume   bool
 	comments bool
 	descOpen bool
-	// descCut remembers the collapsed caption was truncated, and descClosing
-	// that 收起 was just pressed: the first frame back at two lines still
-	// carries the eight-line layout's Truncated()==false, so it uses the
-	// remembered answer instead of losing 展开 for a frame.
-	descCut     bool
-	descClosing bool
-	drag        bool
-	dragAt      float32
+	// descKey identifies the caption and stage width last measured, and
+	// descCut what its collapsed two-line layout was found to truncate.
+	// Truncated() describes the previous layout, so a frame right after
+	// 收起, or the first after unlocking or showing the caption again, still
+	// says false while the remembered answer is true; descNeedMeasure waits
+	// one frame for a new caption or width to be laid out before asking.
+	descKey         string
+	descCut         bool
+	descNeedMeasure bool
+	drag            bool
+	dragAt          float32
 	// slider is which of the sliders at the stage's left shows — the
 	// brightness, the sound — and sliderAt where a finger dragged it.
 	slider   shellSlider
@@ -132,9 +135,11 @@ func (a *app) shellSide(c *ui.Context, d shellData, h, alpha float32, active boo
 			ui.Box(c).Size(shellSideIcon+8, shellSideIcon+8)
 		} else {
 			if b := a.shellSideButton(c, "shell-brightness", shellSunIcon, "亮度", a.shell.slider == shellSliderBrightness); b {
+				a.keepStageControls(c.Now())
 				a.toggleSlider(shellSliderBrightness, a.brightnessLevel())
 			}
 			if b := a.shellSideButton(c, "shell-volume-side", iconVolume, "音量", a.shell.slider == shellSliderVolume); b {
+				a.keepStageControls(c.Now())
 				a.toggleSlider(shellSliderVolume, d.Volume)
 			}
 		}
@@ -148,6 +153,11 @@ func (a *app) shellSide(c *ui.Context, d shellData, h, alpha float32, active boo
 			if a.shell.locked { // what the fingers were doing is done
 				a.setTouchBoost(false)
 				a.touch = stageTouch{}
+				a.shell.sliderDragging = false
+			} else {
+				// Unlocking is an interaction with the player: bring the
+				// caption, rail and bar straight back for a full countdown.
+				a.keepStageControls(c.Now())
 			}
 		}
 	})
@@ -255,6 +265,7 @@ func (a *app) shellSliderPanel(c *ui.Context, slot shellSideSlot, key string, al
 		v := float64(max(0, min(1, 1-y/hgt)))
 		a.shell.sliderAt, a.shell.sliderDragging = float32(v), true
 		a.shell.sliderAt0 = c.Now()
+		a.keepStageControls(c.Now())
 		touchLogf("%s: %s y=%.0f → %.2f", key, from, y, v)
 		set(v)
 	}
@@ -266,12 +277,20 @@ func (a *app) shellSliderPanel(c *ui.Context, slot shellSideSlot, key string, al
 			sliderAt(f.Y, fmt.Sprintf("finger %d", f.ID))
 		}
 	}
+	now := c.Now()
 	if box.Pressed() {
 		_, y, _ := box.PointerPosition()
 		touchLogf("%s: 鼠标按着 y=%.0f", key, y)
 		sliderAt(y, "mouse")
-	} else if a.shell.sliderDragging && c.Now().Sub(a.shell.sliderAt0) > 160*time.Millisecond {
-		a.shell.sliderDragging = false
+	} else if a.shell.sliderDragging {
+		// The hand is away: keep the bar up through the short settle and
+		// then give it a fresh countdown from this moment.
+		if left := 160*time.Millisecond - now.Sub(a.shell.sliderAt0); left > 0 {
+			c.After(left)
+		} else {
+			a.shell.sliderDragging = false
+			a.keepStageControls(now)
+		}
 	}
 	box.Draw(func(p *ui.Painter, r ui.Rect) {
 		track := r.W / 2
@@ -649,6 +668,10 @@ func (a *app) shellCaption(c *ui.Context, d shellData, w, alpha float32, active 
 		}
 		desc := strings.TrimSpace(d.Desc)
 		if desc != "" {
+			descKey := desc + "\x00" + strconv.Itoa(int(w+0.5))
+			if a.shell.descKey != descKey {
+				a.shell.descKey, a.shell.descCut, a.shell.descNeedMeasure = descKey, false, true
+			}
 			lines := 2
 			if a.shell.descOpen {
 				lines = 8
@@ -662,11 +685,14 @@ func (a *app) shellCaption(c *ui.Context, d shellData, w, alpha float32, active 
 			}
 			cut := false
 			if !a.shell.descOpen {
-				if a.shell.descClosing {
-					cut, a.shell.descClosing = a.shell.descCut, false
+				if a.shell.descNeedMeasure {
+					a.shell.descNeedMeasure = false
+					c.After(0)
 				} else {
-					cut = t.Truncated()
-					a.shell.descCut = cut
+					if t.Truncated() {
+						a.shell.descCut = true
+					}
+					cut = a.shell.descCut
 				}
 			}
 			if cut || a.shell.descOpen {
@@ -682,7 +708,7 @@ func (a *app) shellCaption(c *ui.Context, d shellData, w, alpha float32, active 
 						})
 						if eb.Clicked() {
 							a.shell.descOpen = true
-							a.shell.descClosing = false
+							a.keepStageControls(c.Now())
 						}
 					} else if a.shell.descOpen {
 						eb := ui.ButtonBase(c.Key("shell-desc-less")).FocusRing(false).Label(tl("收起"))
@@ -691,7 +717,7 @@ func (a *app) shellCaption(c *ui.Context, d shellData, w, alpha float32, active 
 						})
 						if eb.Clicked() {
 							a.shell.descOpen = false
-							a.shell.descClosing = true
+							a.keepStageControls(c.Now())
 						}
 					}
 					// The circled ellipsis beside 展开/收起: the whole
@@ -717,7 +743,7 @@ func (a *app) shellCaption(c *ui.Context, d shellData, w, alpha float32, active 
 				})
 			}
 		} else {
-			a.shell.descCut, a.shell.descClosing = false, false
+			a.shell.descKey, a.shell.descCut, a.shell.descNeedMeasure = "", false, false
 		}
 		if len(d.Chapters) > 0 { // 章节 as Douyin marks them on the bar
 			pill := func(key, label string, icon *ui.SVG, on func()) ui.Element {
@@ -794,6 +820,7 @@ func (a *app) shellRail(c *ui.Context, d shellData, h, alpha float32, active boo
 	col.Children(func() {
 		size := icon + 16
 		ab := ui.ButtonBase(c.Key("shell-avatar")).Size(size, size).FocusRing(false).Radius(999).Border(2, white).
+			Shadow(0, 1, 3, 0, ui.RGBA(0, 0, 0, 0.24)).
 			Label(tl("作者"))
 		if d.DrawAvatar != nil {
 			ab.Children(func() { d.DrawAvatar(c, size) })
@@ -1115,6 +1142,7 @@ func (a *app) shellVolume(c *ui.Context, d shellData) {
 	if b.Clicked() { // a finger opens the slider: there is no hover to
 		open := !a.shell.volume
 		touchLogf("底栏音量面板 %v → %v", a.shell.volume, open)
+		a.keepStageControls(c.Now())
 		a.shell.closePanels()
 		a.shell.volume = open
 		if silent && d.OnMute != nil { // a press on the speaker brings the sound back

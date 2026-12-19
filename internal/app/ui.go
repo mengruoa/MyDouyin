@@ -2225,11 +2225,18 @@ func (a *app) stage(c *ui.Context, p *page) {
 		}
 		overBar := over && bounds.H > 0 && py >= bounds.H-68
 		overOverlay := over && !a.clear && a.stageHUD.overlayHovered
+		shelled := a.playerShell && a.shellFits(s)
 		pinned := (!a.clear && (a.keepOverlay || s.descOpen)) || a.paused || a.dragging || a.listen || a.pipOn ||
 			a.qualityOpen || a.speedOpen || a.volumeOpen || a.dmSettingsOpen || a.subtitleOpen || a.chaptersOpen || a.scaleOpen || a.moreOpen || a.shareOpen ||
 			a.collectFolders != nil && a.collectFolders.open || a.lv.catOpen ||
-			c.Focused(a.dmBox) || (a.liveChat != nil && (c.Focused(a.liveChat.input) || c.Focused(a.liveChat.shellInput))) || overBar || overOverlay || a.shell.anyPanel()
-		wantControls, hideIn := a.stageHUD.want(now, px, py, over, pinned, a.clear)
+			c.Focused(a.dmBox) || (a.liveChat != nil && (c.Focused(a.liveChat.input) || c.Focused(a.liveChat.shellInput))) || overBar || overOverlay || a.shell.anyPanel() ||
+			shelled && (a.shell.sliderDragging || !a.clear && a.shell.descOpen)
+		// Menus, the sound and brightness sliders while held, a dragged
+		// progress line and an unfolded caption keep the shell up and keep
+		// restarting its countdown. A slider merely open is not held: after
+		// its last adjustment it has a full countdown before it goes with the bar.
+		engaged := shelled && !a.shell.locked && (a.shell.anyPanel() || a.shell.sliderDragging || !a.clear && a.shell.descOpen)
+		wantControls, hideIn := a.stageHUD.want(now, px, py, over, pinned, a.clear, engaged)
 		if a.shell.barHidden { // a tap put it away, and only a tap brings it back
 			wantControls, hideIn = false, 0
 		}
@@ -2284,7 +2291,6 @@ func (a *app) stage(c *ui.Context, p *page) {
 		if !a.switchStream(s) {
 			a.playbackStatus(c, s)
 		}
-		shelled := a.playerShell && a.shellFits(s)
 		albumNavHovered := false
 		if s.v.IsAlbum() && !a.listen && !a.pipOn {
 			if !shelled {
@@ -4554,10 +4560,22 @@ func railAction(c *ui.Context, key string, ic *ui.SVG, icon float32, label, text
 	}
 	bg = b.AnimateColor("bg", bg, ui.Animation{Duration: 120 * time.Millisecond})
 	return b.Children(func() {
-		ui.Box(c).Size(icon+16, icon+16).Center().Radius(999).Background(bg).Children(func() { pressedIcon(c, b, ic, icon) })
+		ui.Box(c).Size(icon+16, icon+16).Center().Radius(999).Background(bg).Children(func() { railActionIcon(c, b, ic, icon, color) })
 		if text != "" {
 			ui.Text(c, tl(text)).FontSize(14).FontWeight(600).TextColor(ui.RGBA(255, 255, 255, 0.9)).TextShadow(0, 1, 3, ui.RGBA(0, 0, 0, 0.45)).SingleLine()
 		}
+	})
+}
+
+// railActionIcon draws a right-rail icon with a hairline of dark shadow
+// under its edges: just enough that white glyphs stay legible where the
+// picture behind them is white too, without putting a dark disc there.
+func railActionIcon(c *ui.Context, b ui.Element, ic *ui.SVG, size float32, color ui.Color) ui.Element {
+	return ui.Box(c).Size(size, size).Children(func() {
+		for _, off := range [][2]float32{{-0.8, 0}, {0.8, 0}, {0, -0.8}, {0, 0.8}, {-0.55, -0.55}, {0.55, -0.55}, {-0.55, 0.55}, {0.55, 0.55}} {
+			ui.Icon(c, ic).Absolute().Left(off[0]).Top(off[1]).Size(size, size).TextColor(ui.RGBA(0, 0, 0, 0.16)).PassThrough()
+		}
+		pressedIcon(c, b, ic, size).Absolute().Left(0).Top(0).ZIndex(1).TextColor(color)
 	})
 }
 
