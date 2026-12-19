@@ -24,7 +24,7 @@ func TestTouchShellReplacesTheDouyinBar(t *testing.T) {
 	if tt.HasText("连播") {
 		t.Fatalf("the shell's bar has no 连播: %q", tt.Texts())
 	}
-	if !tt.HasText("@"+p.list[0].v.Author) {
+	if !tt.HasText("@" + p.list[0].v.Author) {
 		t.Fatalf("the shell's caption shows @作者: %q", tt.Texts())
 	}
 	// The shell's own parts, which the mode's caption does not have.
@@ -228,6 +228,7 @@ func TestTouchShellBiliCommentsTakeTaps(t *testing.T) {
 		t.Fatalf("the rail's 评论 takes a tap: %v", err)
 	}
 	tt.Frame()
+	tt.Advance(videoSheetMotion.Duration) // let the comments finish sliding in
 	if !a.shell.comments {
 		t.Fatal("a tap on 评论 brings the comments out at the right")
 	}

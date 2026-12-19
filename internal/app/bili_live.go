@@ -874,7 +874,8 @@ func (a *app) biliLivePlayerView(c *ui.Context, b *biliApp, p *biliPage) {
 		row.Children(func() {
 			a.biliLiveStage(c, b, lp, false)
 			if lp.drawerOpen {
-				a.theaterSide(c, "bili-live-theater-drawer", 332, func() { a.biliLiveDrawer(c, b, lp, true) })
+				panel := a.theaterSide(c, "bili-live-theater-drawer", 332, func() { a.biliLiveDrawer(c, b, lp, true) })
+				panel.Transition(videoSheetMotion)
 			}
 		})
 		return
@@ -883,7 +884,7 @@ func (a *app) biliLivePlayerView(c *ui.Context, b *biliApp, p *biliPage) {
 	inset := pageMargin(winW - a.pageLeft())
 	// Main Column: Anchor Header Card directly above 16:9 Live Video Stage
 	liveMain := func() {
-		ui.Column(c.Key("bili-live-main")).Grow(1).MinWidth(0).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
+		ui.Column(c.Key("bili-live-main")).Grow(1).MinWidth(0).MinHeight(0).AlignItems(ui.Stretch).Transition(sheetWidthMotion).Children(func() {
 			a.biliLiveHeaderBar(c, b, lp)
 			a.biliLiveStage(c, b, lp, true)
 		})
@@ -1019,6 +1020,11 @@ func (a *app) biliLiveStage(c *ui.Context, b *biliApp, lp *biliLivePlayer, attac
 		radius = 0
 	}
 	box := ui.Box(c.Key("bili-live-stage")).Grow(1).MinHeight(240).Clip().Background(ui.RGB(0, 0, 0))
+	if a.theater || a.biliLiveShellFits(lp) {
+		// Beside the chat the live stage narrows with it; the normal layout
+		// animates bili-live-main instead.
+		box.Transition(sheetWidthMotion)
+	}
 	if attachHeader && !a.theater {
 		box.Radius(0, 0, 8, 8)
 	} else {
@@ -1360,7 +1366,7 @@ func (a *app) biliLiveDrawer(c *ui.Context, b *biliApp, lp *biliLivePlayer, show
 			})
 		}
 	}
-	a.liveChatDrawer(c, liveChatDrawerSpec{
+	drawer := a.liveChatDrawer(c, liveChatDrawerSpec{
 		Key:       "bili-live-drawer",
 		Width:     332,
 		Header:    customHeader,
@@ -1374,4 +1380,9 @@ func (a *app) biliLiveDrawer(c *ui.Context, b *biliApp, lp *biliLivePlayer, show
 		Input:     &lp.chatBox,
 		Sending:   lp.chatSending,
 	})
+	motion := videoSheetMotion
+	if a.commentsBelow && !a.biliLiveShellFits(lp) {
+		motion = commentsBelowMotion
+	}
+	drawer.Transition(motion)
 }

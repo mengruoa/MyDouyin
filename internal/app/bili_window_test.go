@@ -71,7 +71,8 @@ func TestBiliWindowCommentPicture(t *testing.T) {
 	bw.theater = true
 	child := newBiliWinTester(bw, 1180, 720)
 	child.Frame()
-	child.Key(0, ui.KeyX) // theater starts with the drawer closed
+	child.Key(0, ui.KeyX)                    // theater starts with the drawer closed
+	child.Advance(videoSheetMotion.Duration) // let the drawer finish sliding in
 	waitMultiWin(t, a, []*ui.Tester{main, child}, "playing with comment pictures", func() bool {
 		_, ok := child.Find("查看评论图片")
 		return ok && bw.player.pl.vp != nil

@@ -75,7 +75,7 @@ func liveChatRGB(rgb uint32, fallback ui.Color) ui.Color {
 	return ui.RGB(uint8(c>>16), uint8(c>>8), uint8(c))
 }
 
-func (a *app) liveChatDrawer(c *ui.Context, spec liveChatDrawerSpec) {
+func (a *app) liveChatDrawer(c *ui.Context, spec liveChatDrawerSpec) ui.Element {
 	key := spec.Key
 	if key == "" {
 		key = "live-chat-drawer"
@@ -84,7 +84,8 @@ func (a *app) liveChatDrawer(c *ui.Context, spec liveChatDrawerSpec) {
 	if width <= 0 {
 		width = 332
 	}
-	a.panelWidth(ui.Column(c.Key(key)), width).Radius(8).Clip().Background(pal.raised).Border(1, pal.cardBorder).Children(func() {
+	drawer := a.panelWidth(ui.Column(c.Key(key)), width).Radius(8).Clip().Background(pal.raised).Border(1, pal.cardBorder)
+	drawer.Children(func() {
 		if spec.Header != nil {
 			spec.Header()
 		} else {
@@ -160,7 +161,7 @@ func (a *app) liveChatDrawer(c *ui.Context, spec liveChatDrawerSpec) {
 				placeholder = "发一条直播弹幕…"
 			}
 			ui.Box(c).Height(1).Background(pal.hairline)
-			ui.Row(c.Key(key + "-composer")).Padding(10, 12).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Row(c.Key(key+"-composer")).Padding(10, 12).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Row(c).Grow(1).MinWidth(0).Height(34).Radius(6).Clip().Background(pal.searchTint).Border(1, pal.searchBorder).AlignItems(ui.Center).Children(func() {
 					in := ui.TextInputBase(c.Key(key+"-input"), spec.Draft).Grow(1).MinWidth(0).
 						Padding(0, 8, 0, 10).Placeholder(tl(placeholder)).FontSize(12.5).Label(tl("直播弹幕输入框"))
@@ -199,6 +200,7 @@ func (a *app) liveChatDrawer(c *ui.Context, spec liveChatDrawerSpec) {
 			})
 		}
 	})
+	return drawer
 }
 
 func liveChatRow(c *ui.Context, m liveChatItem) {

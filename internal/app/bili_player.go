@@ -2041,7 +2041,15 @@ func (a *app) biliRenderPlayer(c *ui.Context, b *biliApp, bp *biliPlayer) {
 		row.Children(func() {
 			a.biliStage(c, b, bp, false)
 			if bp.drawerOpen {
-				a.biliTheaterSide(c, bw, "bili-theater-drawer", a.biliDrawerSideW(winW), func() { a.biliDrawer(c, b, bp, a.biliDrawerSideW(winW), false) })
+				panel := a.biliTheaterSide(c, bw, "bili-theater-drawer", a.biliDrawerSideW(winW), func() { a.biliDrawer(c, b, bp, a.biliDrawerSideW(winW), false) })
+				// The wrapper is what appears beside the video: it slides in
+				// from the right as Douyin's theater panel does. The drawer
+				// inside is born with it and follows.
+				if a.biliDrawerDrag.on {
+					panel.Transition(ui.ElementTransition{Duration: -1})
+				} else {
+					panel.Transition(videoSheetMotion)
+				}
 			}
 		})
 		return
@@ -2051,7 +2059,11 @@ func (a *app) biliRenderPlayer(c *ui.Context, b *biliApp, bp *biliPlayer) {
 		topPad := onOff(a.biliImmersiveStage(bw), float32(0), 4)
 		ui.Row(c.Key("bili-player-row")).Grow(1).MinHeight(0).Padding(topPad, 14, 12, 14).Gap(14).AlignItems(ui.Stretch).Children(func() {
 			// Full-height stage with rounded corners; danmaku composer lives in the auto-hiding bottom bar (#547).
-			ui.Column(c.Key("bili-watch-main")).Grow(1).MinWidth(0).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
+			main := ui.Column(c.Key("bili-watch-main")).Grow(1).MinWidth(0).MinHeight(0).AlignItems(ui.Stretch)
+			if !a.biliDrawerDrag.on {
+				main.Transition(sheetWidthMotion)
+			}
+			main.Children(func() {
 				a.biliStage(c, b, bp, false)
 			})
 			// Right sidebar: 详情 / 选集 / 评论 / 推荐 / 弹幕 on one tab line (#295).
@@ -2065,7 +2077,11 @@ func (a *app) biliRenderPlayer(c *ui.Context, b *biliApp, bp *biliPlayer) {
 	inset := a.biliWatchInset(winW, bw)
 	// Main Watch Column: Title+Stats -> 16:9 Stage -> Danmaku Bar -> Action Bar + Synopsis
 	watchMain := func() {
-		ui.Column(c.Key("bili-watch-main")).Grow(1).MinWidth(0).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
+		main := ui.Column(c.Key("bili-watch-main")).Grow(1).MinWidth(0).MinHeight(0).AlignItems(ui.Stretch)
+		if !a.biliDrawerDrag.on {
+			main.Transition(sheetWidthMotion)
+		}
+		main.Children(func() {
 			a.biliWatchHeader(c, bp)
 			a.biliStage(c, b, bp, true)
 			a.biliDanmakuSendBar(c, bp)
@@ -2399,6 +2415,13 @@ func (a *app) biliStage(c *ui.Context, b *biliApp, bp *biliPlayer, attachFooter 
 
 	radius := onOff(theater, float32(0), 8)
 	box := ui.Box(c.Key("bili-stage")).Grow(1).MinHeight(240).Clip().Background(ui.RGB(0, 0, 0))
+	if (theater || a.biliShellFits(bp)) && !a.biliDrawerDrag.on {
+		// Beside a drawer, the stage itself narrows in step with the panel,
+		// so the picture inside is laid out at every width on the way. The
+		// classic and immersive layouts animate their whole main column
+		// instead (bili-watch-main).
+		box.Transition(sheetWidthMotion)
+	}
 	if attachFooter && !theater {
 		box.Radius(8, 8, 0, 0)
 	} else {
@@ -3911,6 +3934,11 @@ func (a *app) biliDrawer(c *ui.Context, b *biliApp, bp *biliPlayer, sideW float3
 	motion := videoSheetMotion
 	if a.commentsBelow && !a.biliShellFits(bp) {
 		motion = commentsBelowMotion
+	}
+	if a.biliDrawerDrag.on {
+		// While the edge is dragged the panel follows the pointer at once;
+		// sliding it would leave it behind the pointer.
+		motion = ui.ElementTransition{Duration: -1}
 	}
 	drawer.Transition(motion)
 }

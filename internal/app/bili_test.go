@@ -1900,7 +1900,7 @@ func TestBiliTheaterClearsWindowButtons(t *testing.T) {
 	tt.SetTitleBar(bar)
 	bp.drawerOpen = true
 	tt.Frame()
-	tt.Frame()
+	tt.Advance(videoSheetMotion.Duration)
 	closeBtn, ok := tt.Access("收起侧栏")
 	if !ok {
 		t.Fatalf("side panel not shown: %q", tt.Texts())

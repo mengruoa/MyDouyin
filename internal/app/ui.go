@@ -2121,7 +2121,7 @@ func (a *app) stage(c *ui.Context, p *page) {
 	radius := onOff(a.theater, float32(0), 12)
 	box := ui.Box(c.Key("stage")).Grow(1).Radius(radius).Clip().Background(ui.RGB(0, 0, 0))
 	if a.isShortVideo() {
-		box.Transition(ui.ElementTransition{Width: true, Duration: videoSheetMotion.Duration, Ease: smoothstep})
+		box.Transition(sheetWidthMotion)
 	}
 	if p.idx < len(p.list) && !a.listen && !a.pipOn && (nativeVideoReady(p.list[p.idx].vp) || nativeVideoReady(a.clipPlayer(p.list[p.idx]))) {
 		box.Background(ui.Color{})
@@ -4883,6 +4883,14 @@ var videoSheetMotion = ui.ElementTransition{
 	Position: true,
 	Enter:    &ui.Motion{X: 16, XPercent: 100},
 	Exit:     &ui.Motion{X: 16, XPercent: 100},
+}
+
+// sheetWidthMotion gives the video's room back, or takes it away, as a side
+// panel opens or closes: the stage follows the panel in step, as Douyin's does.
+var sheetWidthMotion = ui.ElementTransition{
+	Width:    true,
+	Duration: videoSheetMotion.Duration,
+	Ease:     smoothstep,
 }
 
 // commentsBelowMotion brings the comments up from under the video, as

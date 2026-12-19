@@ -226,7 +226,7 @@ func TestBiliDanmakuOverBarsTopEdge(t *testing.T) {
 	a.dmOverBars = true
 	bp.dm = dmField{}
 	tt.Frame()
-	tt.Frame()
+	tt.Advance(videoSheetMotion.Duration)
 	stageRight := int(1600 - 14 - a.biliDrawerSideW(1600) - 14)
 	if minLitY := firstBrightYInBand(tt.Image(), 20, stageRight-20, 0, int(topBarHeight)); minLitY < 0 || minLitY >= 30 {
 		t.Fatalf("with drawer open and dmOverBars=true, expected stage danmaku near y=0 (<30), got first bright y=%d", minLitY)

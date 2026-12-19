@@ -133,17 +133,23 @@ func TestBiliWatchImmersiveToggleAndDockHide(t *testing.T) {
 		t.Fatalf("收起侧栏 failed: %v", err)
 	}
 	tt.Frame()
-	tt.Frame()
+	tt.Advance(videoSheetMotion.Duration)
 	if a.bili.player.drawerOpen {
 		t.Fatalf("expected sidebar closed")
 	}
 	if !tt.HasText("沉浸布局测试片") {
 		t.Fatalf("expected top bar fallback title when immersive sidebar is closed")
 	}
+	// Moving over the stage brings the auto-hidden bar back.
+	tt.Move(400, 400)
+	tt.Frame()
+	tt.Advance(250 * time.Millisecond)
+	tt.Frame()
 	if err := tt.Click("展开侧栏"); err != nil {
 		t.Fatalf("展开侧栏 from danmaku bar failed: %v", err)
 	}
 	tt.Frame()
+	tt.Advance(videoSheetMotion.Duration)
 	if !a.bili.player.drawerOpen {
 		t.Fatalf("expected sidebar reopened")
 	}
@@ -981,6 +987,7 @@ func TestBiliImmersiveCollapsedDrawerReopenAndNarrowFit(t *testing.T) {
 		t.Fatalf("reopen sidebar via 展开侧栏: %v", err)
 	}
 	tt.Frame()
+	tt.Advance(videoSheetMotion.Duration)
 	if !bp.drawerOpen {
 		t.Fatal("展开侧栏 did not reopen immersive sidebar")
 	}
@@ -1038,7 +1045,7 @@ func TestBiliImmersiveCollapsedDrawerReopenAndNarrowFit(t *testing.T) {
 	// Narrow (960x620, drawer closed -> ~932px stage): full stage reclaims room for both 弹幕输入框 and 展开侧栏.
 	bp.drawerOpen = false
 	tt.Frame()
-	tt.Frame()
+	tt.Advance(videoSheetMotion.Duration)
 	assertInsideStage(960-14, "播放", "弹幕输入框", "发送弹幕", "清晰度：720P", "音量", "网页全屏", "全屏", "展开侧栏")
 
 	// Ultra-narrow non-theater (460x620, leaving auto-theater by hand): 弹幕输入框 hides cleanly

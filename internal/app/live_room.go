@@ -256,7 +256,11 @@ func (a *app) liveLotteryBadge(c *ui.Context, lottery dy.LiveLottery) {
 }
 
 func (a *app) liveMessagePanel(c *ui.Context, chat *liveRoomView) {
-	a.panelWidth(ui.Column(c.Key("live-messages:"+chat.room.WebRID)), 316).Radius(12).Clip().Background(pal.raised).Children(func() {
+	panel := a.panelWidth(ui.Column(c.Key("live-messages:"+chat.room.WebRID)), 316).Radius(12).Clip().Background(pal.raised)
+	// Opening or closing the interaction panel slides it in or out beside
+	// the live picture, as the short-video comments do.
+	panel.Transition(onOff(a.commentsBelow, commentsBelowMotion, videoSheetMotion))
+	panel.Children(func() {
 		ui.Row(c).Padding(12, 14).Gap(6).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, tl("直播互动")).FontSize(14).FontWeight(700).Grow(1)
 			if !chat.signedIn {

@@ -55,6 +55,8 @@ func TestHGShareDetailAndPlayer(t *testing.T) {
 	a.hg.player.drawerOpen = false
 	tt.Move(360, 420)
 	tt.Frame()
+	tt.Advance(videoSheetMotion.Duration) // let the stage finish widening with the drawer closed
+	tt.Frame()
 	click("分享")
 	waitUntil(t, a, tt, "Douyin chats", func() bool { return tt.HasText("阿梨") && tt.HasText("追剧小组") })
 	click("搜索朋友")

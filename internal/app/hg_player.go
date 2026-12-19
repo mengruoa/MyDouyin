@@ -2306,7 +2306,10 @@ func (a *app) hgPlayerView(c *ui.Context, h *hgApp, p *hgPage) {
 		a.hgStage(c, h, hp)
 		if hp.drawerOpen {
 			if a.theater {
-				a.theaterSide(c, "hg-theater-drawer", hgDrawerWidth, func() { a.hgEpisodeDrawer(c, h, hp) })
+				panel := a.theaterSide(c, "hg-theater-drawer", hgDrawerWidth, func() { a.hgEpisodeDrawer(c, h, hp) })
+				// 网页全屏里滑入的是抽屉外面的侧栏盒；抽屉和它同帧出生，
+				// 自己跟随，不另外起动画。
+				panel.Transition(videoSheetMotion)
 			} else {
 				a.hgEpisodeDrawer(c, h, hp)
 			}
@@ -2317,6 +2320,9 @@ func (a *app) hgPlayerView(c *ui.Context, h *hgApp, p *hgPage) {
 func (a *app) hgStage(c *ui.Context, h *hgApp, hp *hgPlayer) {
 	radius := onOff(a.theater, float32(0), 12)
 	box := ui.Box(c.Key("hg-stage")).Grow(1).Radius(radius).Clip().Background(ui.RGB(0, 0, 0))
+	// The stage narrows or widens in step with the drawer, laying the video
+	// out at each width on the way, as Douyin's stage does.
+	box.Transition(sheetWidthMotion)
 	if nativePlayer(hp.displayVP()) && !a.pipOn {
 		box.Background(ui.Color{})
 	}

@@ -230,7 +230,7 @@ func TestBiliChaptersShortcutDismissalMutualExclusionAndParts(t *testing.T) {
 	// Opening another toolbar menu closes bili chapters, and reopening chapters closes it.
 	bp.drawerOpen = false
 	tt.Frame()
-	tt.Frame()
+	tt.Advance(videoSheetMotion.Duration)
 	tt.Key(0, ui.KeyO)
 	tt.Frame()
 	if err := tt.Click("倍速：倍速"); err != nil {

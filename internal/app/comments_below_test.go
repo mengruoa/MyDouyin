@@ -262,6 +262,8 @@ func TestBiliDrawerKeyAndWidth(t *testing.T) {
 		tt.Key(0, ui.KeyX)
 		tt.Frame()
 	}
+	tt.Advance(videoSheetMotion.Duration)
+	tt.Frame()
 	edgeX := func() float32 {
 		t.Helper()
 		edge, ok := tt.Access("侧栏宽度分隔条")
@@ -292,6 +294,7 @@ func TestBiliDrawerKeyAndWidth(t *testing.T) {
 	tt.ClickAt(x, 400)
 	tt.ClickAt(x, 400)
 	tt.Frame()
+	tt.Advance(videoSheetMotion.Duration)
 	if a.biliDrawerW != 0 || edgeX() != x0 {
 		t.Fatalf("double click: kept %v, the edge at %v, want %v", a.biliDrawerW, edgeX(), x0)
 	}
