@@ -285,6 +285,12 @@ func (a *app) douyinAlbumShell(p *page, s *slot) shellData {
 		Caption: func(c *ui.Context, key string, lines int, hovered *bool) ui.Element {
 			return a.descTextAt(c, key, p, s, s.v.Desc, 13.5, lines, ui.RGBA(255, 255, 255, 0.88), white, hovered)
 		},
+		// A 图文 post's caption can outgrow even the unfolded lines: the
+		// circled ellipsis beside 展开/收起 opens all of it in a centred
+		// window. Ordinary videos keep their own caption without it.
+		OnDescFull: func() {
+			a.albumDescOpen, a.albumDescSlot = true, s
+		},
 
 		OnToggle:  a.toggle,
 		OnLike:    func() { a.like(s) },

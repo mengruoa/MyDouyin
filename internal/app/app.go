@@ -617,6 +617,10 @@ type app struct {
 	brightness float64
 	// shellWorks is MyBili's TA的作品 beside the shell's stage (shell_bili.go).
 	shellWorks biliShellWorks
+	// albumDescOpen is 抖音图文's full-description window, showing
+	// albumDescSlot's caption; only 图文 posts in the touch player open it.
+	albumDescOpen bool
+	albumDescSlot *slot
 
 	softKeyboard softKeyboard // the system's on-screen keyboard for the focused text field (softkeyboard.go).
 

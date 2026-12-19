@@ -1,6 +1,7 @@
 package app
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -189,5 +190,101 @@ func TestTouchShellAlbumAutoNextReturnRestartsFirstPicture(t *testing.T) {
 				t.Fatalf("连播 did not advance again once the restarted 图文 post finished: list at %d", p.idx)
 			}
 		})
+	}
+}
+
+// A 图文 post whose long caption still does not fit in eight unfolded lines
+// has B站's circled ellipsis beside 展开/收起. It opens the whole caption,
+// every last character of it, in a window centred over the player.
+func TestTouchShellAlbumLongCaptionOpensCentredFullWindow(t *testing.T) {
+	longDesc := strings.Repeat("这是一段很长的图文正文，用来验证展开八行之后仍然显示不全时，可以在中间的窗口里阅读完整内容。\n", 20) +
+		"全文结尾标记 #长文测试 @尾部作者"
+	v := albumVideo("p", 3, "")
+	v.Desc = longDesc
+	a, tt, _ := newAlbumApp(t, v)
+	a.playerShell = true
+	tt.SetSize(1200, 900)
+	for range 3 {
+		tt.Frame()
+	}
+	if !tt.HasText("展开") {
+		t.Fatalf("a long 图文 caption did not offer 展开: %q", tt.Texts())
+	}
+	if err := tt.Click("展开"); err != nil {
+		t.Fatalf("click 展开: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+	if !a.shell.descOpen {
+		t.Fatal("the 图文 caption did not unfold")
+	}
+	more, ok := tt.Access("完整简介")
+	if !ok || more.Bounds.W <= 0 {
+		t.Fatalf("the circled 完整简介 ellipsis is missing beside the unfolded caption: %q", tt.Texts())
+	}
+	if n := strings.Count(strings.Join(tt.Texts(), "\n"), "全文结尾标记"); n != 1 {
+		t.Fatalf("before opening the window the tail is drawn %d times, want once: %q", n, tt.Texts())
+	}
+	if err := tt.Click("完整简介"); err != nil {
+		t.Fatalf("click 完整简介: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+	if !a.albumDescDialogOpen() {
+		t.Fatal("clicking the ellipsis did not open the full caption window")
+	}
+	var dlg ui.Rect
+	for _, in := range tt.AccessAll() {
+		if in.Role == ui.RoleDialog && in.Name == tl("完整简介") {
+			dlg = in.Bounds
+		}
+	}
+	if dlg.W <= 0 || dlg.H <= 0 {
+		t.Fatalf("no centred full-caption dialog: %+v, %q", dlg, tt.Texts())
+	}
+	if cx, cy := dlg.X+dlg.W/2, dlg.Y+dlg.H/2; cx < 598 || cx > 602 || cy < 448 || cy > 452 {
+		t.Fatalf("the full-caption window is not centred in 1200×900: %+v (centre %.1f,%.1f)", dlg, cx, cy)
+	}
+	if n := strings.Count(strings.Join(tt.Texts(), "\n"), "全文结尾标记"); n < 2 {
+		t.Fatalf("the full-caption window does not hold the whole text (tail drawn %d times): %q", n, tt.Texts())
+	}
+	if err := tt.Click("关闭完整简介"); err != nil {
+		t.Fatalf("click 关闭完整简介: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+	if a.albumDescDialogOpen() {
+		t.Fatal("closing the full-caption window left it open")
+	}
+	if n := strings.Count(strings.Join(tt.Texts(), "\n"), "全文结尾标记"); n != 1 {
+		t.Fatalf("after closing the window the tail is drawn %d times, want once", n)
+	}
+}
+
+// Ordinary videos do not get the 图文 caption's ellipsis or full window:
+// they keep their own caption exactly as before.
+func TestTouchShellOrdinaryVideoHasNoFullDescriptionEllipsis(t *testing.T) {
+	a, p, tt, _, _ := touchTester(t, 1)
+	p.list[0].v.Desc = strings.Repeat("这是一段很长的普通视频简介，即使展开八行也未必显示得下所有文字。\n", 20) + "普通视频结尾"
+	a.playerShell = true
+	for range 3 {
+		tt.Frame()
+	}
+	if !tt.HasText("展开") {
+		t.Fatalf("the ordinary video's long caption did not offer 展开: %q", tt.Texts())
+	}
+	if err := tt.Click("展开"); err != nil {
+		t.Fatalf("click 展开: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+	if !a.shell.descOpen {
+		t.Fatal("the ordinary video's caption did not unfold")
+	}
+	if _, ok := tt.Access("完整简介"); ok || tt.HasText("完整简介") {
+		t.Fatalf("an ordinary video got the 图文 full-description ellipsis: %q", tt.Texts())
+	}
+	if a.albumDescDialogOpen() {
+		t.Fatal("an ordinary video opened the 图文 full-description window")
 	}
 }
