@@ -2,6 +2,9 @@ package app
 
 // enTextLive: MyLive aggregated live streaming UI and controls.
 var enTextLive = map[string]string{
+	"复位":       "Reset",
+	"点赞（暂未开放）": "Like (coming soon)",
+	"看过 --":    "Watched --",
 	// MyLive (聚合直播)
 	"聚合直播": "MyLive",
 	"聚合直播 · 虎牙 · 斗鱼 · B站 · 抖音":                                          "Live Hub · Huya · Douyu · Bilibili · Douyin",

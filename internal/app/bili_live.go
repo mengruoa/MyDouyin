@@ -72,6 +72,9 @@ type biliLivePlayer struct {
 	loadGen int
 	errMsg  string
 	paused  bool
+	// watchedShow is B站's "看过" line (watched_show.text_large), from the H5
+	// room info PiliPlus reads and from WATCHED_CHANGE over the live socket.
+	watchedShow string
 
 	hud            hgStageHUD
 	qualityOpen    bool
@@ -86,19 +89,20 @@ type biliLivePlayer struct {
 	followBusy bool
 
 	// Real-time WebSocket danmaku & live chat
-	startedAt   time.Time
-	wsStop      func()
-	wsGen       int
-	wsOnline    bool
-	msgSeq      int64
-	messages    []liveChatItem
-	bullets     []dmBullet     // live bullets with monotonic Seq, Color, and Mode fed to GPU danmakuLayer
-	screenDMs   []bili.Danmaku // retained alongside bullets for legacy callers/tests
-	dm          dmField
-	chatList    ui.ListState
-	chatDraft   string
-	chatBox     ui.Handle
-	chatSending bool
+	startedAt    time.Time
+	wsStop       func()
+	wsGen        int
+	wsOnline     bool
+	msgSeq       int64
+	messages     []liveChatItem
+	bullets      []dmBullet     // live bullets with monotonic Seq, Color, and Mode fed to GPU danmakuLayer
+	screenDMs    []bili.Danmaku // retained alongside bullets for legacy callers/tests
+	dm           dmField
+	chatList     ui.ListState
+	chatDraft    string
+	chatBox      ui.Handle
+	shellChatBox ui.Handle // the touch shell bar's own field, so both may show at once
+	chatSending  bool
 }
 
 func (lp *biliLivePlayer) releaseStream() {
@@ -247,6 +251,7 @@ func (a *app) biliOpenLive(room bili.LiveRoom) {
 		b.stack = append(b.stack, p)
 	}
 	b.live = lp
+	a.shell.comments = false
 
 	a.biliLoadLiveInfo(lp, p)
 	a.biliLoadLiveStream(lp)
@@ -281,6 +286,12 @@ func (a *app) biliLoadLiveInfo(lp *biliLivePlayer, p *biliPage) {
 		if signedIn && uid > 0 {
 			following, _ = svc.AuthorRelation(ctx, uid)
 		}
+		watched := ""
+		if wp, ok := svc.(interface {
+			LiveWatchedShow(context.Context, int64) (string, error)
+		}); ok {
+			watched, _ = wp.LiveWatchedShow(ctx, roomID)
+		}
 		cancel()
 		a.post(func() {
 			if a.bili != b || b.live != lp {
@@ -312,6 +323,9 @@ func (a *app) biliLoadLiveInfo(lp *biliLivePlayer, p *biliPage) {
 				if lp.room.Face == "" {
 					lp.room.Face = prof.Avatar
 				}
+			}
+			if watched != "" {
+				lp.watchedShow = watched
 			}
 			lp.following = following
 		})
@@ -551,6 +565,12 @@ func (a *app) biliHandleLiveEvent(lp *biliLivePlayer, ev bili.LiveEvent) {
 		}
 		return
 	}
+	if ev.Kind == bili.LiveEventWatched {
+		if text := strings.TrimSpace(ev.Text); text != "" {
+			lp.watchedShow = text
+		}
+		return
+	}
 	lp.msgSeq++
 	at := time.Since(lp.startedAt)
 	chatKind := liveChatMessage
@@ -657,6 +677,9 @@ func (a *app) biliLiveSetQuality(lp *biliLivePlayer, opt bili.LiveQuality) {
 // biliLiveFly is the bullet comments flying over the room's picture, w×h,
 // for a frame late as danmakuLayer gives it.
 func (a *app) biliLiveFly(lp *biliLivePlayer, w, h float32, late time.Duration, pt dmPointer) ([]dmFlying, time.Duration) {
+	if a.dmOff {
+		return nil, 0
+	}
 	t := time.Since(lp.startedAt) - late
 	if len(lp.bullets) == 0 && len(lp.screenDMs) > 0 {
 		return flyDanmakuBulletsBy(a, &lp.dm, lp.screenDMs, biliLiveBullet, t, w, h, a.dmVideoFlight(), pt)
@@ -828,6 +851,19 @@ func (a *app) biliLivePlayerView(c *ui.Context, b *biliApp, p *biliPage) {
 	}
 	lp.drawerFull.follow(a.theater, &lp.drawerOpen)
 
+	if a.biliLiveShellFits(lp) {
+		ui.Row(c.Key("bili-live-shell-row")).Grow(1).AlignItems(ui.Stretch).Children(func() {
+			a.biliLiveStage(c, b, lp, false)
+			switch {
+			case a.shell.comments && lp.drawerOpen:
+				a.biliLiveDrawer(c, b, lp, true)
+			case !lp.drawerOpen:
+				a.shell.comments = false
+			}
+		})
+		return
+	}
+
 	below := a.commentsBelow && lp.drawerOpen // 互动面板位置 下方: the chat under the video (#325)
 	if a.theater && below {
 		a.theaterBelow(c, "bili-live-theater-below", func() { a.biliLiveStage(c, b, lp, false) }, func() { a.biliLiveDrawer(c, b, lp, true) })
@@ -991,6 +1027,7 @@ func (a *app) biliLiveStage(c *ui.Context, b *biliApp, lp *biliLivePlayer, attac
 	if nativePlayer(lp.pl.vp) && !a.pipOn {
 		box.Background(ui.Color{})
 	}
+	shelled := a.biliLiveShellFits(lp)
 	box.Children(func() {
 		picture := ui.Box(c.Key("bili-live-pic")).Absolute().Top(0).Left(0).Right(0).Bottom(0)
 		if !a.pipOn {
@@ -1002,7 +1039,8 @@ func (a *app) biliLiveStage(c *ui.Context, b *biliApp, lp *biliLivePlayer, attac
 		now := c.Now()
 		px, py, over := box.PointerPosition()
 		overBar := over && bounds.H > 0 && py >= bounds.H-64
-		pinned := lp.paused || lp.errMsg != "" || lp.qualityOpen || lp.volumeOpen || lp.subtitleOpen || lp.dmSettingsOpen || overBar
+		pinned := lp.paused || lp.errMsg != "" || lp.qualityOpen || lp.volumeOpen || lp.subtitleOpen || lp.dmSettingsOpen || overBar ||
+			a.shell.anyPanel() || c.Focused(lp.chatBox) || c.Focused(lp.shellChatBox) || lp.chatSending
 		wantControls, hideIn := lp.hud.want(now, px, py, over, pinned)
 		a.clearStage = true
 		lp.hud.visible = wantControls // what a tap toggles (touch.go)
@@ -1069,7 +1107,7 @@ func (a *app) biliLiveStage(c *ui.Context, b *biliApp, lp *biliLivePlayer, attac
 		}
 
 		// Top HUD (only in theater / fullscreen; normal mode shows Anchor Header Bar above video)
-		if !a.clear && (a.theater || a.fullScreen()) && (alpha > 0.01 || wantControls) {
+		if !shelled && !a.clear && (a.theater || a.fullScreen()) && (alpha > 0.01 || wantControls) {
 			padL, padR := a.windowButtonsInset(c, 16)
 			topHUD := ui.Row(c.Key("bili-live-top")).Absolute().Top(0).Left(0).Right(0).Padding(14, padR, 28, padL).Gap(10).
 				AlignItems(ui.Center).Opacity(alpha).Gradient(ui.RGBA(0, 0, 0, 0.56), ui.RGBA(0, 0, 0, 0), 180)
@@ -1091,7 +1129,7 @@ func (a *app) biliLiveStage(c *ui.Context, b *biliApp, lp *biliLivePlayer, attac
 		}
 
 		// Bottom live control bar
-		if alpha > 0.01 || wantControls {
+		if !shelled && (alpha > 0.01 || wantControls) {
 			bar := ui.Row(c.Key("bili-live-controls")).Absolute().Left(0).Right(0).Bottom(0).Height(48).PaddingX(12).Gap(6).
 				AlignItems(ui.Center).Opacity(alpha).Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.68), 180)
 			if !wantControls {
@@ -1179,6 +1217,11 @@ func (a *app) biliLiveStage(c *ui.Context, b *biliApp, lp *biliLivePlayer, attac
 			subAt = lp.pl.live.Position()
 		}
 		a.syncAndDrawAISubtitle(c, "blive", lp.aiSubSource(), subAt, lp.paused, false, subBottom, bounds.H)
+		if shelled {
+			if a.shellStage(c, a.biliLiveShell(lp), bounds.W, bounds.H, alpha, wantControls) {
+				lp.hud.overlayHovered = true
+			}
+		}
 	})
 }
 

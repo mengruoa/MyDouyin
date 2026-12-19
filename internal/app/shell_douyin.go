@@ -25,7 +25,7 @@ func (a *app) douyinShell(p *page, s *slot) shellData {
 		Live:       s.v.Live != nil,
 		Paused:     a.paused,
 		DanmakuOn:  !a.dmOff,
-		HasDanmaku: s.v.Live == nil,
+		HasDanmaku: true,
 		Later:      a.later[s.v.ID],
 		Muted:      a.muted,
 		Volume:     a.volume,
@@ -96,6 +96,81 @@ func (a *app) douyinShell(p *page, s *slot) shellData {
 		OnSpeed:       func(v float64) { a.setSpeed(a.mode, v) },
 	}
 	if s.v.Live != nil {
+		// 抖音直播 in the touch shell: the anchor and the room's introduction
+		// above the bar; 复位 reopens the stream; the audience count stays on
+		// the bar; the danmaku field writes into the live chat; 点赞 keeps its
+		// place on the rail though live likes are not implemented yet.
+		d.Date = "直播中"
+		d.LikeReserved = true
+		d.OnLike = nil
+		if v := strings.TrimSpace(s.v.Live.Viewers); v != "" {
+			d.LiveViewers = v + " 人在看"
+		} else {
+			d.LiveViewers = "直播中"
+		}
+		d.OnReload = func() {
+			a.post(func() {
+				s.liveFreshAt, s.liveFrom = time.Time{}, 0
+				a.release(s)
+				a.prepare(s)
+			})
+		}
+		d.OnAvatar = func() { a.openAuthorHandle(p, s.v.Author, s.v.AuthorID, s.v.AuthorHandle) }
+		if chat := a.liveChat; chat != nil {
+			d.DanmakuText, d.DanmakuBox = &chat.draft, &chat.shellInput
+			d.OnDanmakuSend = func() { a.sendLiveComment(chat) }
+			d.OnComment = func() {
+				chat.hidden = !chat.hidden
+				if !chat.hidden {
+					a.clear = false
+				}
+			}
+		} else {
+			d.DanmakuText, d.DanmakuBox = nil, nil
+			d.OnDanmakuSend = nil
+			d.OnComment = nil
+		}
+		// 分辨率: 智能 or the live definitions Douyin gave, the one in use marked.
+		cur := a.liveQuality
+		if cur == "" {
+			cur = "智能"
+		}
+		shown := cur
+		if cur != "智能" && len(s.v.Qualities) > 0 {
+			found := false
+			for _, q := range s.v.Qualities {
+				if q.Name == cur {
+					found = true
+					break
+				}
+			}
+			if !found {
+				shown = "智能"
+			}
+		}
+		names := []string{"智能"}
+		for _, q := range s.v.Qualities {
+			if q.Name != "" && q.Name != "智能" {
+				names = append(names, q.Name)
+			}
+		}
+		for _, n := range names {
+			d.Qualities = append(d.Qualities, shellChoice{Label: n, On: n == shown})
+		}
+		d.OnQuality = func(i int) {
+			if i < 0 || i >= len(names) {
+				return
+			}
+			n := names[i]
+			if n != shown || n != cur {
+				a.setLiveQuality(n)
+				a.toast = "清晰度：" + n
+			}
+		}
+		// 字幕: 关闭 or AI 字幕.
+		aiOn := a.aiSub.on
+		d.Subtitles = []shellChoice{{Label: "关闭字幕", On: !aiOn}, {Label: "AI 字幕", On: aiOn}}
+		d.OnSubtitle = func(i int) { a.setAISubEnabled(i == 1) }
 		return d
 	}
 	d.At = s.at()

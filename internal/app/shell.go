@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -305,7 +306,7 @@ func (s shellState) anyPanel() bool {
 // the buttons for, not a live room, a 图文 post, a local file, or the sound
 // alone.
 func (a *app) shellFits(s *slot) bool {
-	return s != nil && s.v.Live == nil && !s.v.IsAlbum() && !isLocalVideo(s.v) && !a.listen && !a.pipOn
+	return s != nil && !s.v.IsAlbum() && !isLocalVideo(s.v) && !a.listen && !a.pipOn
 }
 
 // shellChoice is a row of a shell popover: what it is called, and whether it
@@ -351,6 +352,12 @@ type shellData struct {
 	Speed      float64
 	FullScreen bool
 	Coins      int // B站's 投币 count, 0 for a mode without it
+	// LiveViewers is the live room's audience line: Douyin's "N 人在看", B站's
+	// "看过 N" from watched_show. Empty for a video.
+	LiveViewers string
+	// LikeReserved keeps the like button's place on a live rail though live
+	// likes are not implemented yet.
+	LikeReserved bool
 
 	Qualities []shellChoice
 	Subtitles []shellChoice
@@ -412,6 +419,8 @@ type shellData struct {
 	OnCoin        func()
 	OnEpisodes    func() // 合集's own panel, where the mode has one (Douyin's)
 	OnCopyLink    func()
+	// OnReload is a live room's 复位: reopen its stream.
+	OnReload func()
 	// CaptionTop draws a mode's own control above the caption, centered
 	// (红果 刷剧's 观看完整短剧).
 	CaptionTop        func(c *ui.Context) ui.Element
@@ -571,7 +580,11 @@ func (a *app) shellCaption(c *ui.Context, d shellData, w, alpha float32, active 
 	if alpha <= 0.01 && !active {
 		return false
 	}
-	col := ui.Column(c.Key("shell-caption")).Absolute().Left(0).Right(96).Bottom(0).Padding(40, 0, 44+18+8, 16).Gap(5).
+	padBottom := float32(44 + 18 + 8)
+	if d.Live {
+		padBottom = 44 + 10 // a live bar has no progress line above it
+	}
+	col := ui.Column(c.Key("shell-caption")).Absolute().Left(0).Right(96).Bottom(0).Padding(40, 0, padBottom, 16).Gap(5).
 		Opacity(alpha).Translate(0, (1-alpha)*8)
 	if !active {
 		col.PassThrough()
@@ -769,10 +782,29 @@ func (a *app) shellRail(c *ui.Context, d shellData, h, alpha float32, active boo
 				on()
 			}
 		}
-		act("shell-like", iconHeartFill, onOff(d.Liked, "取消点赞", "点赞"), count(d.Likes), onOff(d.Liked, vid.accent, white), d.OnLike)
-		act("shell-comment", iconComment, "评论", count(d.Comments), white, d.OnComment)
-		act("shell-share", iconShare, "分享", count(d.Shares), white, d.OnShare)
-		act("shell-save", iconStar, onOff(d.Saved, "取消收藏", "收藏"), count(d.Saves), onOff(d.Saved, starColor, white), d.OnSave)
+		commentText, shareText := count(d.Comments), count(d.Shares)
+		commentLabel := "评论"
+		shareLabel := "分享"
+		if d.Live {
+			// A room has no counts the client reads: the three actions show
+			// their words under the icons instead.
+			commentLabel, shareLabel, commentText, shareText = "互动", "转发", "互动", "转发"
+		}
+		if d.LikeReserved {
+			// 直播点赞 is not implemented yet: keep its place on the rail.
+			lb := railAction(c, "shell-like", iconHeart, icon, "点赞（暂未开放）", "点赞", ui.RGBA(255, 255, 255, 0.72))
+			lb.Disabled(true)
+			if lb.Hovered() {
+				hovered = true
+			}
+		} else {
+			act("shell-like", iconHeartFill, onOff(d.Liked, "取消点赞", "点赞"), count(d.Likes), onOff(d.Liked, vid.accent, white), d.OnLike)
+		}
+		act("shell-comment", iconComment, commentLabel, commentText, white, d.OnComment)
+		act("shell-share", iconShare, shareLabel, shareText, white, d.OnShare)
+		if !d.Live {
+			act("shell-save", iconStar, onOff(d.Saved, "取消收藏", "收藏"), count(d.Saves), onOff(d.Saved, starColor, white), d.OnSave)
+		}
 		b := railAction(c, "shell-more", iconMore, icon, "更多", "", onOff(a.shell.more, vid.accent, white))
 		if b.Hovered() {
 			hovered = true
@@ -783,17 +815,19 @@ func (a *app) shellRail(c *ui.Context, d shellData, h, alpha float32, active boo
 			a.shell.more = open
 		}
 		barMenu(c, "shell-more-menu", b, &a.shell.more, 190, func() {
-			// 播放设置: what the video does when it ends, as Settings → 播放
-			// 默认 sets it (shortcuts.go).
-			ui.Text(c, tl("播放设置")).FontSize(11).FontWeight(600).TextColor(vid.faint).
-				PaddingX(8).Margin(2, 0, 3, 0).SingleLine()
-			for _, m := range playEndModes {
-				if choice(c, playEndLabel(m), a.playEndMode() == m).Clicked() {
-					a.setPlayEnd(m)
-					a.shell.more = false
+			if !d.Live {
+				// 播放设置: what the video does when it ends, as Settings → 播放
+				// 默认 sets it (shortcuts.go).
+				ui.Text(c, tl("播放设置")).FontSize(11).FontWeight(600).TextColor(vid.faint).
+					PaddingX(8).Margin(2, 0, 3, 0).SingleLine()
+				for _, m := range playEndModes {
+					if choice(c, playEndLabel(m), a.playEndMode() == m).Clicked() {
+						a.setPlayEnd(m)
+						a.shell.more = false
+					}
 				}
+				ui.Box(c).Height(1).Margin(2, 3).Background(ui.RGBA(255, 255, 255, 0.12))
 			}
-			ui.Box(c).Height(1).Margin(2, 3).Background(ui.RGBA(255, 255, 255, 0.12))
 			if d.OnCoin != nil {
 				label := "投币"
 				if d.Coins > 0 {
@@ -837,11 +871,22 @@ func (a *app) shellBar(c *ui.Context, d shellData, w, alpha float32, active bool
 			if iconButton(c.Key("shell-toggle"), ic, 16, white, label).Clicked() && d.OnToggle != nil {
 				d.OnToggle()
 			}
+			if d.Live {
+				if d.OnReload != nil {
+					if chip(c.Key("shell-live-reload"), "复位", false).Clicked() {
+						d.OnReload()
+					}
+				}
+				if strings.TrimSpace(d.LiveViewers) != "" {
+					ui.Text(c, tl(d.LiveViewers)).FontSize(12).FontWeight(500).
+						TextColor(ui.RGBA(255, 255, 255, 0.85)).Margin(0, 4, 0, 2).SingleLine().Shrink(0)
+				}
+			}
 			if !d.Live {
 				ui.Text(c, tl(clock(d.At)+" / "+clock(d.Of))).FontSize(12).FontWeight(500).
 					TextColor(ui.RGBA(255, 255, 255, 0.85)).Margin(0, 6, 0, 2).SingleLine().Shrink(0)
 			}
-			if d.HasDanmaku && !d.Live {
+			if d.HasDanmaku {
 				if chip(c.Key("shell-dm"), "弹幕", d.DanmakuOn).Clicked() && d.OnDanmaku != nil {
 					d.OnDanmaku()
 				}
@@ -1038,11 +1083,7 @@ func (a *app) shellVolume(c *ui.Context, d shellData) {
 				if d.Muted {
 					v = 0
 				}
-				if ui.Slider(c.Key("shell-volume-slider"), &v, 0, 1).Step(0.05).Width(140).
-					Label(tl("音量")).Changed() && d.OnVolume != nil {
-					touchLogf("底栏音量滑块: %.2f", v)
-					d.OnVolume(v)
-				}
+				a.shellVolumeSlider(c, d, v)
 				ui.Text(c, fmt.Sprintf("%d%%", int(v*100+0.5))).FontSize(11.5).TextColor(vid.muted).Width(34)
 			})
 			mb := ui.ButtonBase(c.Key("shell-mute")).Height(26).PaddingX(8).Radius(6).Center().FocusRing(false).
@@ -1057,6 +1098,50 @@ func (a *app) shellVolume(c *ui.Context, d shellData) {
 				d.OnMute()
 			}
 		})
+	})
+}
+
+// shellVolumeSlider is the bar's volume slider, dragged by a finger as well
+// as a mouse: ui.Slider reads pointer presses only, which a finger dragging
+// on Windows never makes (its moves come as touches and scrolls), so the
+// shell draws its own and follows box.Touches().
+func (a *app) shellVolumeSlider(c *ui.Context, d shellData, v float64) {
+	const trackW, h, knob = float32(140), float32(24), float32(6)
+	box := ui.Box(c.Key("shell-volume-slider")).Width(trackW).Height(h).Cursor(ui.CursorPointer).Label(tl("音量"))
+	box.HandleInput(func(ev ui.InputEvent) bool {
+		switch ev.Kind {
+		case ui.InputPointerDown, ui.InputPointerMove, ui.InputPointerUp:
+			return ev.Button == 0
+		}
+		return false
+	})
+	set := func(x float32, from string) {
+		f := max(0, min(1, (x-knob)/(trackW-2*knob)))
+		nv := math.Round(float64(f)*100) / 100
+		if !d.Muted && math.Abs(nv-v) < 0.001 {
+			return
+		}
+		touchLogf("底栏音量滑块 %s: x=%.0f → %.2f", from, x, nv)
+		if d.OnVolume != nil {
+			d.OnVolume(nv)
+		}
+	}
+	for _, f := range box.Touches() {
+		switch f.Phase {
+		case ui.TouchBegan, ui.TouchMoved, ui.TouchStationary:
+			set(f.X, fmt.Sprintf("finger %d", f.ID))
+		}
+	}
+	if box.Pressed() {
+		x, _, _ := box.PointerPosition()
+		set(x, "mouse")
+	}
+	box.Draw(func(p *ui.Painter, r ui.Rect) {
+		y := r.Y + r.H/2
+		x0, w := r.X+knob, r.W-2*knob
+		p.Fill(ui.Rect{X: x0, Y: y - 2, W: w, H: 4}, ui.RGBA(255, 255, 255, 0.24), 2)
+		p.Fill(ui.Rect{X: x0, Y: y - 2, W: w * float32(v), H: 4}, vid.accent, 2)
+		p.Fill(ui.Rect{X: x0 + w*float32(v) - knob, Y: y - knob, W: knob * 2, H: knob * 2}, white, knob)
 	})
 }
 

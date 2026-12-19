@@ -760,7 +760,7 @@ func (a *app) view(c *ui.Context) {
 					w, _ := a.roomSize(c)
 					side, resizing := a.commentsSideW(w, w-16), false
 					panel := a.theaterSide(c, "theater-comments", side, func() { resizing = a.commentPanel(c, a.sheet, side) })
-					if a.mode == modeDouyin && !resizing {
+					if a.isShortVideo() && !resizing {
 						panel.Transition(videoSheetMotion)
 					}
 				}
@@ -2120,7 +2120,7 @@ func (a *app) stage(c *ui.Context, p *page) {
 	}
 	radius := onOff(a.theater, float32(0), 12)
 	box := ui.Box(c.Key("stage")).Grow(1).Radius(radius).Clip().Background(ui.RGB(0, 0, 0))
-	if a.mode == modeDouyin {
+	if a.isShortVideo() {
 		box.Transition(ui.ElementTransition{Width: true, Duration: videoSheetMotion.Duration, Ease: smoothstep})
 	}
 	if p.idx < len(p.list) && !a.listen && !a.pipOn && (nativeVideoReady(p.list[p.idx].vp) || nativeVideoReady(a.clipPlayer(p.list[p.idx]))) {
@@ -2217,7 +2217,7 @@ func (a *app) stage(c *ui.Context, p *page) {
 		pinned := (!a.clear && (a.keepOverlay || s.descOpen)) || a.paused || a.dragging || a.listen || a.pipOn ||
 			a.qualityOpen || a.speedOpen || a.volumeOpen || a.dmSettingsOpen || a.subtitleOpen || a.chaptersOpen || a.scaleOpen || a.moreOpen || a.shareOpen ||
 			a.collectFolders != nil && a.collectFolders.open || a.lv.catOpen ||
-			c.Focused(a.dmBox) || overBar || overOverlay || a.shell.anyPanel()
+			c.Focused(a.dmBox) || (a.liveChat != nil && (c.Focused(a.liveChat.input) || c.Focused(a.liveChat.shellInput))) || overBar || overOverlay || a.shell.anyPanel()
 		wantControls, hideIn := a.stageHUD.want(now, px, py, over, pinned, a.clear)
 		if a.shell.barHidden { // a tap put it away, and only a tap brings it back
 			wantControls, hideIn = false, 0
@@ -4934,7 +4934,7 @@ func (a *app) commentPanel(c *ui.Context, sh *sheet, panelW float32) (resizing b
 			resizing = a.commentsResizer(c, panelW)
 		}
 	})
-	if a.mode == modeDouyin && (!a.theater || a.commentsBelow) && !resizing {
+	if a.isShortVideo() && (!a.theater || a.commentsBelow) && !resizing {
 		panel.Transition(onOff(a.commentsBelow, commentsBelowMotion, videoSheetMotion))
 	}
 	return resizing

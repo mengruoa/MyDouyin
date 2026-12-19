@@ -260,6 +260,31 @@ func (c *Client) LiveRoomInfo(ctx context.Context, roomID int64) (LiveRoom, erro
 	}, nil
 }
 
+// LiveWatchedShow reads the "看过" line of a live room from the H5 room info
+// endpoint PiliPlus uses: GET /xlive/web-room/v1/index/getH5InfoByRoom, whose
+// data.watched_show.text_large is the count as B站 writes it.
+func (c *Client) LiveWatchedShow(ctx context.Context, roomID int64) (string, error) {
+	if roomID <= 0 {
+		return "", errors.New("bili: invalid live room id")
+	}
+	ref := fmt.Sprintf("https://live.bilibili.com/%d", roomID)
+	data, _, err := c.getAPIAt(ctx, c.liveBaseURL, "/xlive/web-room/v1/index/getH5InfoByRoom", map[string]string{
+		"room_id": strconv.FormatInt(roomID, 10),
+	}, false, ref)
+	if err != nil {
+		return "", err
+	}
+	var payload struct {
+		WatchedShow struct {
+			TextLarge string `json:"text_large"`
+		} `json:"watched_show"`
+	}
+	if err := json.Unmarshal(data, &payload); err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(payload.WatchedShow.TextLarge), nil
+}
+
 // LiveRoomStatusesBatch queries up to 30 live room IDs per request via
 // /xlive/web-room/v1/index/getRoomBaseInfo?req_biz=web_room_componet&room_ids=...
 // and returns a map keyed by both real room_id and short_id.

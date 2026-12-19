@@ -236,6 +236,7 @@ var enTextCore = map[string]string{
 	"IP属地：%s":   "IP location: %s",
 	"互相关注":      "Mutual follow",
 	"获赞":        "Likes",
+	"话题":        "Topics",
 	"查看%s":      "View %s",
 	"刷新推荐":      "Refresh For You",
 	"综合排序":      "Recommended order",

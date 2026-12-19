@@ -2342,7 +2342,37 @@ func (a *app) biliDescDialogFor(c *ui.Context, bp *biliPlayer) {
 			}
 		})
 		ui.Scroll(c.Key("bili-desc-full-body")).Grow(1).MinHeight(0).FillWidth().Children(func() {
-			a.descRuns(c, desc, 0)
+			ui.Column(c).FillWidth().Gap(14).Children(func() {
+				a.descRuns(c, desc, 0)
+				// 话题: the video's tags as cards under the whole description,
+				// each a search for itself when pressed.
+				var topics []string
+				for _, tag := range bp.detail.Tags {
+					if tag = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(tag), "#")); tag != "" {
+						topics = append(topics, tag)
+					}
+				}
+				if len(topics) > 0 {
+					ui.Column(c.Key("bili-desc-full-topics")).FillWidth().Gap(8).Children(func() {
+						ui.Text(c, tl("话题")).FontSize(12.5).FontWeight(600).TextColor(pal.muted)
+						ui.Row(c.Key("bili-desc-full-topic-cards")).FillWidth().Wrap().Gap(8).Children(func() {
+							for _, tag := range topics {
+								label := "#" + tag
+								card := ui.ButtonBase(c.Key("bili-desc-topic:" + tag)).Height(32).PaddingX(12).Radius(8).Center().
+									FocusRing(false).Label(tl(label))
+								card.Background(onOff(card.Hovered(), pal.pillHoverBg, pal.pillBg)).Border(1, pal.pillBorder)
+								card.Children(func() {
+									ui.Text(c, tl(label)).FontSize(12.5).TextColor(onOff(card.Hovered(), pal.accent, pal.text)).SingleLine().MaxWidth(240)
+								})
+								if card.Clicked() {
+									bp.descDialogOpen = false
+									a.biliSearchWord(tag)
+								}
+							}
+						})
+					})
+				}
+			})
 		})
 		if ui.Button(c.Key("bili-desc-full-close"), tl("关闭")).Clicked() {
 			bp.descDialogOpen = false
@@ -3364,8 +3394,19 @@ func (a *app) biliWorksDrawerBody(c *ui.Context, b *biliApp, bp *biliPlayer) {
 						})
 					}
 				})
-				if prof.Fans > 0 {
-					ui.Text(c, tl("粉丝 "+biliCount(prof.Fans))).FontSize(11.5).TextColor(pal.faint).SingleLine()
+				if prof.Fans > 0 || prof.Likes > 0 {
+					// 和抖音的作者栏一样：粉丝数和获赞数放在同一行。
+					stats := ""
+					if prof.Fans > 0 {
+						stats = biliCount(prof.Fans) + " 粉丝"
+					}
+					if prof.Likes > 0 {
+						if stats != "" {
+							stats += " · "
+						}
+						stats += biliCount(prof.Likes) + " 获赞"
+					}
+					ui.Text(c, tl(stats)).FontSize(11.5).TextColor(pal.faint).SingleLine()
 				}
 				if prof.Place != "" {
 					ui.Text(c, tl(fmt.Sprintf("IP属地：%s", prof.Place))).FontSize(11.5).TextColor(pal.faint).SingleLine()
@@ -3866,6 +3907,12 @@ func (a *app) biliDrawer(c *ui.Context, b *biliApp, bp *biliPlayer, sideW float3
 			}
 		})
 	})
+	// 评论/侧栏打开、收起时从右侧滑入滑出，和抖音的评论面板一样。
+	motion := videoSheetMotion
+	if a.commentsBelow && !a.biliShellFits(bp) {
+		motion = commentsBelowMotion
+	}
+	drawer.Transition(motion)
 }
 
 // biliEpisodeRow is one row of 选集, read as 相关推荐's are: the cover with

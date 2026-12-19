@@ -2381,7 +2381,10 @@ func (a *app) hgStage(c *ui.Context, h *hgApp, hp *hgPlayer) {
 			(len(hp.episodes) == 0 && (hp.series.IsUpcoming() || hp.listLoaded)) ||
 			hp.errInfo.Kind != hg.ErrKindNone || hp.listErr.Kind != hg.ErrKindNone ||
 			hp.qualityOpen || hp.speedOpen || hp.volumeOpen || hp.subtitleOpen || hp.dmSettingsOpen || overBar || overOverlay ||
-			a.shell.anyPanel() || hp.shellEpisodes
+			a.shell.anyPanel() || hp.shellEpisodes ||
+			// Typing a danmaku keeps the bar up: the field loses focus when
+			// the bar goes, so it must not go while the field has focus.
+			c.Focused(hp.dmBox) || hp.dmSending
 		epKey := hp.epKey(hp.epIdx)
 		wantControls, hideIn := hp.hud.want(now, px, py, over, pinned)
 		a.clearStage = true
@@ -3222,6 +3225,12 @@ func (a *app) hgEpisodeDrawer(c *ui.Context, h *hgApp, hp *hgPlayer) {
 	fav := hgIsFavorited(h, hp.series.ID)
 
 	col := a.panelWidth(ui.Column(c.Key("hg-drawer")), hgDrawerWidth)
+	// 简介/评论/选集抽屉打开、收起时从右侧滑入滑出，和抖音的评论面板一样。
+	hgMotion := videoSheetMotion
+	if a.commentsBelow && !a.hgShellFits(hp) {
+		hgMotion = commentsBelowMotion
+	}
+	col.Transition(hgMotion)
 	col.Radius(12).Clip().Background(pal.raised).Border(1, pal.cardBorder).Children(func() {
 		// The drawer's laid-out width: under the video it is the window's
 		// width, not the side panel's, so the eight columns take what there is.

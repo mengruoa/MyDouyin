@@ -244,6 +244,14 @@ func parseLiveCommand(body []byte) (LiveEvent, bool) {
 		return LiveEvent{Kind: LiveEventStatus, Text: "主播已下播"}, true
 	case "LIVE":
 		return LiveEvent{Kind: LiveEventStatus, Text: "直播已开始"}, true
+	case "WATCHED_CHANGE":
+		var d struct {
+			TextLarge string `json:"text_large"`
+		}
+		if json.Unmarshal(head.Data, &d) != nil || strings.TrimSpace(d.TextLarge) == "" {
+			return LiveEvent{}, false
+		}
+		return LiveEvent{Kind: LiveEventWatched, Text: strings.TrimSpace(d.TextLarge)}, true
 	}
 	return LiveEvent{}, false
 }

@@ -698,6 +698,7 @@ const (
 	LiveEventInteract
 	LiveEventPopularity
 	LiveEventStatus
+	LiveEventWatched
 )
 
 // LiveEvent is one decoded real-time event from the live danmaku WebSocket.

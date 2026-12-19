@@ -751,21 +751,12 @@ func (c *Client) SpaceProfile(ctx context.Context, mid int64) (SpaceProfile, err
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			// The card API has no IP属地: PiliPlus takes it from the signed
-			// space info. Guests get no location, so we never ask for them.
-			data, _, err := c.getAPI(ctx, "/x/space/wbi/acc/info", map[string]string{
-				"mid": strconv.FormatInt(mid, 10),
-			}, true, ref)
-			if err != nil {
-				return
-			}
-			var info struct {
-				Data struct {
-					IPLocation string `json:"ip_location"`
-				} `json:"data"`
-			}
-			if json.Unmarshal(data, &info) == nil {
-				place = strings.TrimPrefix(strings.TrimSpace(info.Data.IPLocation), "IP属地：")
+			// The card API has no IP属地. The Web acc/info endpoint no longer
+			// returns ip_location; like PiliPlus we read the App space card's
+			// space_tag (location), which needs a valid App access_key.
+			// Guests get no location, so we never ask for them.
+			if p, err := c.appSpacePlace(ctx, mid); err == nil {
+				place = p
 			}
 		}()
 	}

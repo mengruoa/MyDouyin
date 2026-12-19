@@ -31,12 +31,13 @@ type liveRoomView struct {
 	seenOrder []uint64
 	lottery   dy.LiveLottery
 
-	draft     string
-	input     ui.Handle
-	sending   bool
-	sendError string
-	send      func(string) (dy.LiveMessage, error)
-	gifts     liveGiftPanel
+	draft      string
+	input      ui.Handle
+	shellInput ui.Handle // the touch shell bar's own field, so both may show at once
+	sending    bool
+	sendError  string
+	send       func(string) (dy.LiveMessage, error)
+	gifts      liveGiftPanel
 }
 
 // refreshFollowLive reads one snapshot for the visible Follow page.
@@ -81,7 +82,7 @@ func (a *app) syncLiveRoom(p *page) {
 	}
 	p.list[p.idx].clearDanmaku()
 	ctx, cancel := context.WithCancel(context.Background())
-	chat := &liveRoomView{room: room, cancel: cancel, started: time.Now(), signedIn: a.signedIn, status: "正在连接直播消息…"}
+	chat := &liveRoomView{room: room, cancel: cancel, started: time.Now(), signedIn: a.signedIn, status: "正在连接直播消息…", hidden: a.playerShell}
 	a.liveChat = chat
 	if chat.signedIn {
 		chat.send = func(text string) (dy.LiveMessage, error) {
