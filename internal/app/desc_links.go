@@ -70,6 +70,17 @@ func (a *app) descText(c *ui.Context, p *page, s *slot, text string, size float3
 // descTextAt renders text with #话题 and @某人 links clamped to lines (0 for
 // unrestricted) and returns the paragraph element so callers can check Truncated().
 func (a *app) descTextAt(c *ui.Context, key string, p *page, s *slot, text string, size float32, lines int, color, hover ui.Color, hovered *bool) ui.Element {
+	return a.descTextStyled(c, key, p, s, text, size, lines, color, hover, hovered, false)
+}
+
+// descTextWindowAt renders a description in a dialog on a panel rather than
+// over a picture: no text shadow, and its links in the panel's own accent
+// ink, which stays legible on both the light and the dark palette.
+func (a *app) descTextWindowAt(c *ui.Context, key string, p *page, s *slot, text string, size float32, color, link ui.Color, hovered *bool) ui.Element {
+	return a.descTextStyled(c, key, p, s, text, size, 0, color, link, hovered, true)
+}
+
+func (a *app) descTextStyled(c *ui.Context, key string, p *page, s *slot, text string, size float32, lines int, color, hover ui.Color, hovered *bool, window bool) ui.Element {
 	var mentions []dy.Mention
 	if s != nil {
 		mentions = s.v.Mentions
@@ -80,7 +91,7 @@ func (a *app) descTextAt(c *ui.Context, key string, p *page, s *slot, text strin
 		if lines > 0 {
 			e = e.MaxLines(lines)
 		}
-		if s != nil {
+		if s != nil && !window {
 			e.TextShadow(0, 1, 2, ui.RGBA(0, 0, 0, 0.4))
 		}
 		return e
@@ -108,7 +119,13 @@ func (a *app) descTextAt(c *ui.Context, key string, p *page, s *slot, text strin
 			b := ui.Link(c.Key("desc-link:"+strconv.Itoa(link.start)), tl(label), "").FontSize(size).
 				DecorationColor(ui.RGBA(0, 0, 0, 0))
 			over := b.Hovered()
-			if s != nil {
+			if window {
+				ink := hover
+				if over {
+					ink = color
+				}
+				b.TextColor(ink)
+			} else if s != nil {
 				b.TextColor(descLinkInk(label[0], color, over)).TextShadow(0, 1, 2, ui.RGBA(0, 0, 0, 0.4))
 			} else {
 				b.TextColor(onOff(over, hover, color))

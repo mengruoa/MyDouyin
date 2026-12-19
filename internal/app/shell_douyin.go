@@ -291,6 +291,7 @@ func (a *app) douyinAlbumShell(p *page, s *slot) shellData {
 		OnDescFull: func() {
 			a.albumDescOpen, a.albumDescSlot = true, s
 		},
+		DescFullLabel: "完整内容",
 
 		OnToggle:  a.toggle,
 		OnLike:    func() { a.like(s) },

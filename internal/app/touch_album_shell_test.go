@@ -218,15 +218,15 @@ func TestTouchShellAlbumLongCaptionOpensCentredFullWindow(t *testing.T) {
 	if !a.shell.descOpen {
 		t.Fatal("the 图文 caption did not unfold")
 	}
-	more, ok := tt.Access("完整简介")
+	more, ok := tt.Access("完整内容")
 	if !ok || more.Bounds.W <= 0 {
-		t.Fatalf("the circled 完整简介 ellipsis is missing beside the unfolded caption: %q", tt.Texts())
+		t.Fatalf("the circled 完整内容 ellipsis is missing beside the unfolded caption: %q", tt.Texts())
 	}
 	if n := strings.Count(strings.Join(tt.Texts(), "\n"), "全文结尾标记"); n != 1 {
 		t.Fatalf("before opening the window the tail is drawn %d times, want once: %q", n, tt.Texts())
 	}
-	if err := tt.Click("完整简介"); err != nil {
-		t.Fatalf("click 完整简介: %v", err)
+	if err := tt.Click("完整内容"); err != nil {
+		t.Fatalf("click 完整内容: %v", err)
 	}
 	tt.Frame()
 	tt.Frame()
@@ -235,7 +235,7 @@ func TestTouchShellAlbumLongCaptionOpensCentredFullWindow(t *testing.T) {
 	}
 	var dlg ui.Rect
 	for _, in := range tt.AccessAll() {
-		if in.Role == ui.RoleDialog && in.Name == tl("完整简介") {
+		if in.Role == ui.RoleDialog && in.Name == tl("完整内容") {
 			dlg = in.Bounds
 		}
 	}
@@ -248,8 +248,8 @@ func TestTouchShellAlbumLongCaptionOpensCentredFullWindow(t *testing.T) {
 	if n := strings.Count(strings.Join(tt.Texts(), "\n"), "全文结尾标记"); n < 2 {
 		t.Fatalf("the full-caption window does not hold the whole text (tail drawn %d times): %q", n, tt.Texts())
 	}
-	if err := tt.Click("关闭完整简介"); err != nil {
-		t.Fatalf("click 关闭完整简介: %v", err)
+	if err := tt.Click("关闭完整内容"); err != nil {
+		t.Fatalf("click 关闭完整内容: %v", err)
 	}
 	tt.Frame()
 	tt.Frame()
@@ -281,10 +281,53 @@ func TestTouchShellOrdinaryVideoHasNoFullDescriptionEllipsis(t *testing.T) {
 	if !a.shell.descOpen {
 		t.Fatal("the ordinary video's caption did not unfold")
 	}
-	if _, ok := tt.Access("完整简介"); ok || tt.HasText("完整简介") {
+	if _, ok := tt.Access("完整内容"); ok || tt.HasText("完整内容") || tt.HasText("完整简介") {
 		t.Fatalf("an ordinary video got the 图文 full-description ellipsis: %q", tt.Texts())
 	}
 	if a.albumDescDialogOpen() {
 		t.Fatal("an ordinary video opened the 图文 full-description window")
+	}
+}
+
+// A description that fits once unfolded but not in two lines keeps its 展开
+// button the moment 收起 puts it back, not only after the next pointer move.
+func TestTouchShellAlbumCollapseKeepsExpandImmediately(t *testing.T) {
+	v := albumVideo("p", 3, "")
+	v.Desc = "第一行：这段简介在折叠时只显示两行。\n第二行：点开后可以完整看到所有文字。\n第三行：折叠后按钮必须马上回来。"
+	a, tt, _ := newAlbumApp(t, v)
+	a.playerShell = true
+	for range 3 {
+		tt.Frame()
+	}
+	if !tt.HasText("展开") || tt.HasText("收起") {
+		t.Fatalf("the collapsed three-line caption should offer only 展开: %q", tt.Texts())
+	}
+	if err := tt.Click("展开"); err != nil {
+		t.Fatalf("click 展开: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+	if !a.shell.descOpen || !tt.HasText("收起") || tt.HasText("展开") {
+		t.Fatalf("the caption did not unfold: open=%v texts=%q", a.shell.descOpen, tt.Texts())
+	}
+	if err := tt.Click("收起"); err != nil {
+		t.Fatalf("click 收起: %v", err)
+	}
+	tt.Frame()
+	if a.shell.descOpen {
+		t.Fatal("收起 did not collapse the caption")
+	}
+	if !tt.HasText("展开") || tt.HasText("收起") {
+		t.Fatalf("after 收起 the 展开 button disappeared instead of coming straight back: %q", tt.Texts())
+	}
+	if _, ok := tt.Access("完整内容"); !ok {
+		t.Fatalf("after 收起 the circled 完整内容 button disappeared too: %q", tt.Texts())
+	}
+	// It stays there on later frames and pointer movement.
+	tt.Move(40, 40)
+	tt.Frame()
+	tt.Frame()
+	if !tt.HasText("展开") || tt.HasText("收起") {
+		t.Fatalf("the restored 展开 button did not stay: %q", tt.Texts())
 	}
 }

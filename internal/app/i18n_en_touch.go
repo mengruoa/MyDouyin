@@ -5,6 +5,8 @@ package app
 var enTextTouch = map[string]string{
 	"完整简介":         "Full description",
 	"关闭完整简介":       "Close full description",
+	"完整内容":         "Full content",
+	"关闭完整内容":       "Close full content",
 	"暂无作者信息":       "No author info",
 	"请求收起":         "Request hide",
 	"什么也不做":        "Do nothing",

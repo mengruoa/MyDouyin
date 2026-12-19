@@ -2369,8 +2369,9 @@ func (a *app) biliDescDialogFor(c *ui.Context, bp *biliPlayer) {
 		ui.Scroll(c.Key("bili-desc-full-body")).Grow(1).MinHeight(0).FillWidth().Children(func() {
 			ui.Column(c).FillWidth().Gap(14).Children(func() {
 				a.descRuns(c, desc, 0)
-				// 话题: the video's tags as cards under the whole description,
-				// each a search for itself when pressed.
+				// The video's tags as cards under the whole description, each
+				// a search for itself when pressed. The cards already say they
+				// are topics, so there is no 话题 heading and no # on them.
 				var topics []string
 				for _, tag := range bp.detail.Tags {
 					if tag = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(tag), "#")); tag != "" {
@@ -2379,10 +2380,9 @@ func (a *app) biliDescDialogFor(c *ui.Context, bp *biliPlayer) {
 				}
 				if len(topics) > 0 {
 					ui.Column(c.Key("bili-desc-full-topics")).FillWidth().Gap(8).Children(func() {
-						ui.Text(c, tl("话题")).FontSize(12.5).FontWeight(600).TextColor(pal.muted)
 						ui.Row(c.Key("bili-desc-full-topic-cards")).FillWidth().Wrap().Gap(8).Children(func() {
 							for _, tag := range topics {
-								label := "#" + tag
+								label := tag
 								card := ui.ButtonBase(c.Key("bili-desc-topic:" + tag)).Height(32).PaddingX(12).Radius(8).Center().
 									FocusRing(false).Label(tl(label))
 								card.Background(onOff(card.Hovered(), pal.pillHoverBg, pal.pillBg)).Border(1, pal.pillBorder)

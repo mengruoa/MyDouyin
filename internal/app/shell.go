@@ -30,8 +30,14 @@ type shellState struct {
 	volume   bool
 	comments bool
 	descOpen bool
-	drag     bool
-	dragAt   float32
+	// descCut remembers the collapsed caption was truncated, and descClosing
+	// that 收起 was just pressed: the first frame back at two lines still
+	// carries the eight-line layout's Truncated()==false, so it uses the
+	// remembered answer instead of losing 展开 for a frame.
+	descCut     bool
+	descClosing bool
+	drag        bool
+	dragAt      float32
 	// slider is which of the sliders at the stage's left shows — the
 	// brightness, the sound — and sliderAt where a finger dragged it.
 	slider   shellSlider
@@ -399,6 +405,9 @@ type shellData struct {
 	// OnDescFull opens the whole description in a window, where the caption
 	// has room for only part of it; nil where the mode shows all of it.
 	OnDescFull func()
+	// DescFullLabel names that window's button for the mode: B站 calls it
+	// 完整简介, 抖音图文 完整内容; empty is 完整简介.
+	DescFullLabel string
 	// SeekPreview is a seek a finger makes over the picture: how far it went,
 	// and whether it is going on (touch.go).
 	SeekPreview func() (frac float32, on bool)
@@ -651,7 +660,15 @@ func (a *app) shellCaption(c *ui.Context, d shellData, w, alpha float32, active 
 				t = ui.Text(c.Key("shell-desc"), tl(desc)).FontSize(13.5).TextColor(ui.RGBA(255, 255, 255, 0.88)).
 					TextShadow(0, 1, 2, ui.RGBA(0, 0, 0, 0.4)).MaxLines(lines)
 			}
-			cut := !a.shell.descOpen && t.Truncated()
+			cut := false
+			if !a.shell.descOpen {
+				if a.shell.descClosing {
+					cut, a.shell.descClosing = a.shell.descCut, false
+				} else {
+					cut = t.Truncated()
+					a.shell.descCut = cut
+				}
+			}
 			if cut || a.shell.descOpen {
 				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 					if cut {
@@ -665,6 +682,7 @@ func (a *app) shellCaption(c *ui.Context, d shellData, w, alpha float32, active 
 						})
 						if eb.Clicked() {
 							a.shell.descOpen = true
+							a.shell.descClosing = false
 						}
 					} else if a.shell.descOpen {
 						eb := ui.ButtonBase(c.Key("shell-desc-less")).FocusRing(false).Label(tl("收起"))
@@ -673,13 +691,18 @@ func (a *app) shellCaption(c *ui.Context, d shellData, w, alpha float32, active 
 						})
 						if eb.Clicked() {
 							a.shell.descOpen = false
+							a.shell.descClosing = true
 						}
 					}
 					// The circled ellipsis beside 展开/收起: the whole
 					// description in a window, as B站's own page has it.
 					if d.OnDescFull != nil && (cut || a.shell.descOpen) {
+						fullLabel := d.DescFullLabel
+						if fullLabel == "" {
+							fullLabel = "完整简介"
+						}
 						more := ui.ButtonBase(c.Key("shell-desc-full")).Size(22, 22).Radius(11).Center().
-							FocusRing(false).Label(tl("完整简介")).Background(ui.RGBA(255, 255, 255, 0.16)).
+							FocusRing(false).Label(tl(fullLabel)).Background(ui.RGBA(255, 255, 255, 0.16)).
 							Border(1, ui.RGBA(255, 255, 255, 0.32))
 						if more.Hovered() {
 							hovered = true
@@ -693,6 +716,8 @@ func (a *app) shellCaption(c *ui.Context, d shellData, w, alpha float32, active 
 					}
 				})
 			}
+		} else {
+			a.shell.descCut, a.shell.descClosing = false, false
 		}
 		if len(d.Chapters) > 0 { // 章节 as Douyin marks them on the bar
 			pill := func(key, label string, icon *ui.SVG, on func()) ui.Element {

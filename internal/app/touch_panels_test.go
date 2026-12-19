@@ -323,3 +323,44 @@ func TestBiliWatchDescFullWindow(t *testing.T) {
 		t.Fatalf("the full description window did not open: %q", tt.Texts())
 	}
 }
+
+// B站's full description shows its topics as cards already, so the cards
+// carry the plain topic name without a # and without a 话题 heading.
+func TestBiliFullDescTopicCardsDropHeadingAndHash(t *testing.T) {
+	svc := &stubBiliService{}
+	a, tt := newBiliPlayingApp(t, svc)
+	bp := a.bili.player
+	bp.video.Desc, bp.detail.Desc = touchLongDesc, touchLongDesc
+	bp.detail.Tags = []string{"牛奶", "太阳星"}
+	bp.descDialogOpen = true
+	tt.SetSize(1400, 900)
+	for range 6 {
+		tt.Frame()
+	}
+	var dialog ui.Rect
+	for _, in := range tt.AccessAll() {
+		if in.Role == ui.RoleDialog && in.Name == tl("完整简介") {
+			dialog = in.Bounds
+		}
+	}
+	if dialog.W <= 0 {
+		t.Fatalf("B站's full description window did not open: %q", tt.Texts())
+	}
+	got := map[string]bool{}
+	for _, in := range tt.AccessAll() {
+		if in.Bounds.X < dialog.X || in.Bounds.Y < dialog.Y || in.Bounds.X > dialog.X+dialog.W || in.Bounds.Y > dialog.Y+dialog.H {
+			continue
+		}
+		if in.Name == "话题" || in.Name == "#牛奶" || in.Name == "#太阳星" {
+			t.Fatalf("B站 full description still shows %q: %+v", in.Name, in)
+		}
+		if in.Role == ui.RoleButton && (in.Name == "牛奶" || in.Name == "太阳星") {
+			got[in.Name] = true
+		}
+	}
+	for _, tag := range bp.detail.Tags {
+		if !got[tag] {
+			t.Fatalf("B站 full description lacks the plain topic card %q: %q", tag, tt.Texts())
+		}
+	}
+}

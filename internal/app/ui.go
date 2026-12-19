@@ -851,11 +851,9 @@ func (a *app) view(c *ui.Context) {
 		}
 		if a.split.on && !a.split.detached {
 			a.splitView(c, content)
-			a.touchCopyButton(c, root, func() { a.toast = "文本已复制" })
 			return
 		}
 		content()
-		a.touchCopyButton(c, root, func() { a.toast = "文本已复制" })
 	})
 	if a.split.search && !a.split.detached { // 副栏搜索 opened the side's picker
 		a.split.search = false
@@ -948,6 +946,14 @@ func (a *app) view(c *ui.Context) {
 	a.hubOverlay(c) // 历史 / 全部来源搜索, over whichever mode shows
 	a.quitConfirmDialog(c)
 	a.indicatorElsewhere(c)
+	// A finger's text selection can be in a dialog as well as on the page:
+	// its 复制 action belongs in the overlay layer, after every dialog, so
+	// nothing dims or covers it and it takes the press first.
+	if root.TouchSelecting() {
+		ui.Overlay(c, func() {
+			a.touchCopyButton(c, root, func() { a.toast = "文本已复制" })
+		})
+	}
 	a.settleSpeed(c)
 	if a.toast != "" {
 		log.Printf("toast: %s", a.toast)
