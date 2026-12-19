@@ -2466,12 +2466,21 @@ func (a *app) biliStage(c *ui.Context, b *biliApp, bp *biliPlayer, attachFooter 
 		}
 		bp.clearWas = clear
 		inlineDM := !attachFooter
+		shelled := a.biliShellFits(bp)
 		pinned := bp.paused || bp.dragging || (bp.loading && !clear) || bp.errMsg != "" ||
 			bp.audioOpen || bp.qualityOpen || bp.speedOpen || bp.volumeOpen || bp.dmSettingsOpen || bp.subtitleOpen || bp.chaptersOpen || bp.coinOpen || bp.favOpen ||
+			bp.descDialogOpen ||
 			(inlineDM && (c.Focused(bp.dmInputBox) || bp.dmSending)) ||
 			overBar || overOverlay ||
 			bp.sponsor.menuOpen || bp.sponsor.hovered || bp.accel.menuOpen || a.shell.anyPanel()
-		wantControls, hideIn := bp.hud.want(now, px, py, over, pinned)
+		// A B站 menu or slider in use, a dragged progress line, the full
+		// description window, and the touch shell's own menus, sliders and
+		// unfolded caption keep restarting the idle countdown. Closing them
+		// leaves a fresh controlsHideAfter before the bar hides.
+		engaged := bp.dragging || bp.audioOpen || bp.qualityOpen || bp.speedOpen || bp.volumeOpen || bp.dmSettingsOpen || bp.subtitleOpen ||
+			bp.chaptersOpen || bp.coinOpen || bp.favOpen || bp.descDialogOpen || bp.sponsor.menuOpen || bp.accel.menuOpen ||
+			shelled && !a.shell.locked && (a.shell.anyPanel() || a.shell.sliderDragging || !clear && a.shell.descOpen)
+		wantControls, hideIn := bp.hud.want(now, px, py, over, pinned, engaged)
 		if a.shell.barHidden { // a tap put it away, and only a tap brings it back
 			wantControls, hideIn = false, 0
 		}
@@ -2569,7 +2578,7 @@ func (a *app) biliStage(c *ui.Context, b *biliApp, bp *biliPlayer, attachFooter 
 			c.After(controlsHideAfter)
 		}
 
-		if a.biliShellFits(bp) { // the touch player shell, laid out as Douyin's (shell.go)
+		if shelled { // the touch player shell, laid out as Douyin's (shell.go)
 			if a.shellStage(c, a.biliShell(bp), bounds.W, bounds.H, alpha, wantControls) {
 				bp.hud.overlayHovered = true
 			}

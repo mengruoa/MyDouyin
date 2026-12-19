@@ -335,6 +335,20 @@ func (a *app) keepStageControls(now time.Time) {
 	a.stageHUD.hold = now.Add(controlsHideAfter)
 	a.stageHUD.visible = true
 	a.shell.barHidden = false
+	if a.mode == modeBili && a.bili != nil {
+		if bp := a.bili.player; bp != nil {
+			bp.hud.activeAt = now
+			bp.hud.hold = now.Add(controlsHideAfter)
+			bp.hud.visible = true
+		}
+	}
+	if a.mode == modeHongguo && a.hg != nil {
+		if hp := a.hg.player; hp != nil {
+			hp.hud.activeAt = now
+			hp.hud.hold = now.Add(controlsHideAfter)
+			hp.hud.visible = true
+		}
+	}
 }
 
 // syncWindowButtons hides the window's minimize, maximize and close buttons
@@ -638,6 +652,9 @@ type app struct {
 	// albumDescSlot's caption; only 图文 posts in the touch player open it.
 	albumDescOpen bool
 	albumDescSlot *slot
+	// article is the 抖音文章 reader over the app: a post opened from a
+	// works grid or a link, its title and Markdown read in a centred window.
+	article articleReaderState
 
 	softKeyboard softKeyboard // the system's on-screen keyboard for the focused text field (softkeyboard.go).
 
@@ -3238,6 +3255,10 @@ func (a *app) earlierEpisodes(sh *sheet) {
 func (a *app) playSheetVideo(sh *sheet, t sheetTab, i int) {
 	f := sh.feed(t)
 	f.stepUp, f.stepUpPage, f.stepUpFrom = false, nil, ""
+	if vs, _, _, _ := f.videos(); i >= 0 && i < len(vs) && vs[i].IsArticle() {
+		a.openArticle(vs[i])
+		return
+	}
 	if p := a.cur(); p == f.page && p.plays() && i < len(p.list) {
 		p.idx, p.emptyBatches, a.paused = i, 0, false
 		a.followSheet(p.list[i], sh)
@@ -4175,6 +4196,10 @@ func (a *app) empty(p *page) {
 
 // play plays p's video i, from its covers.
 func (a *app) play(p *page, i int) {
+	if p != nil && i >= 0 && i < len(p.list) && p.list[i].v.IsArticle() {
+		a.openArticle(p.list[i].v)
+		return
+	}
 	p.idx, p.playing, a.paused, a.sheet = i, true, false, nil
 	if a.mode == modeDouyin {
 		a.resetModeSpeedToDefault(modeDouyin)
@@ -4315,6 +4340,9 @@ func (a *app) back() {
 
 func (a *app) prepare(s *slot) {
 	s.gone = false // back in range while still loading: keep what arrives
+	if s.v.IsArticle() {
+		return // read in the article window, never opened as a player
+	}
 	if s.loading || s.opened() || s.err != nil {
 		return
 	}
@@ -5191,6 +5219,18 @@ func syncWorksScroll(f *sheetFeed, idx int) {
 }
 
 func (a *app) moveVideo(p *page, i, d int, now time.Time) {
+	// 抖音文章 sit in the same list as videos but open in their reader, not
+	// the player: stepping through the feed passes over them.
+	orig := i
+	for d != 0 && i >= 0 && i < len(p.list) && p.list[i].v.IsArticle() {
+		i += d
+	}
+	if i < 0 || i >= len(p.list) {
+		if orig >= 0 && orig < len(p.list) {
+			return // only articles lie that way
+		}
+		i = orig // an index outside the list had its own meaning before
+	}
 	if p.worksFeed != nil && p.worksFeed.page == p {
 		p.worksFeed.stepUp, p.worksFeed.stepUpPage, p.worksFeed.stepUpFrom = false, nil, ""
 	}
@@ -5437,11 +5477,14 @@ func (a *app) advanceAfterFrame(p *page, s *slot) {
 			a.step(d)
 			return
 		}
-		if p.idx+d < 0 || p.idx+d >= len(p.list) {
-			// 连播 with nothing to go on to, as at the top of 倒序连播 or the
-			// end of the list: the video plays again.
+		next := p.idx + d
+		for next >= 0 && next < len(p.list) && p.list[next].v.IsArticle() {
+			next += d
+		}
+		if next < 0 || next >= len(p.list) {
+			// No playable video remains in that direction: the current one plays again.
 			a.seek(s, 0)
-			if p.idx+d < 0 {
+			if d < 0 {
 				a.toast = "倒序连播已到第一个视频"
 			} else {
 				a.toast = "没有下一个视频，重播当前"

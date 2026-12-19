@@ -114,8 +114,9 @@ func (c *Client) markGeneralVerify() {
 	c.generalVerifyUntil.Store(c.now().Add(c.cooldown()).UnixNano())
 }
 
-// Video is one entry of a feed: a playable video, a live room (Live), or a
-// 图文 post (Album), which has pictures and maybe music in place of PlayURL.
+// Video is one entry of a feed: a playable video, a live room (Live), a
+// 图文 post (Album), which has pictures and maybe music in place of PlayURL,
+// or an article (Article), which has text in place of either.
 type Video struct {
 	ID, Desc, Author string
 	Public           bool   // explicit public visibility for the personal works filter
@@ -142,8 +143,9 @@ type Video struct {
 	Liked, Saved bool // whether the user logged in has liked it and saved it (收藏)
 	Recommended  bool // whether the user logged in has recommended it to friends
 
-	AwemeType int         // Douyin's aweme_type: 0 a video, 68 (legacy 2) a 图文 post; the writes about it pass it on
+	AwemeType int         // Douyin's aweme_type: 0 a video, 68 (legacy 2) a 图文 post, 163 a 抖音文章; the writes about it pass it on
 	Album     *PhotoAlbum // a 图文 post's pictures and music; nil for a video or a live room
+	Article   *Article    // a 抖音文章's title and text; nil for every other kind
 
 	Qualities []Quality       // the definitions to choose from, finest first; PlayURL is Douyin's 智能 pick
 	Subtitles []SubtitleTrack // optional WebVTT caption tracks (e.g. TikTok subtitleInfos)
@@ -184,6 +186,20 @@ type Mention struct {
 // IsAlbum reports whether v is a 图文 post, its pictures in place of a video.
 func (v Video) IsAlbum() bool { return v.Album != nil && len(v.Album.Photos) > 0 }
 
+// IsArticle reports whether v is a 抖音文章, read in the app as text rather
+// than played: Douyin returns these beside videos in an author's posts.
+func (v Video) IsArticle() bool { return v.Article != nil }
+
+// Article is a 抖音文章: its title, the text in Markdown (or plain lines),
+// the abstract Douyin gives for previews, and its estimated reading minutes.
+type Article struct {
+	ID       string
+	Title    string
+	Abstract string
+	Markdown string
+	ReadTime int
+}
+
 // HasLivePhoto reports whether v is a 图文 post with a 实况 picture.
 func (v Video) HasLivePhoto() bool {
 	return v.IsAlbum() && slices.ContainsFunc(v.Album.Photos, Photo.IsLive)
@@ -200,6 +216,9 @@ func (v Video) PageURL() string {
 	}
 	if v.IsAlbum() {
 		return "https://www.douyin.com/note/" + v.ID
+	}
+	if v.IsArticle() {
+		return "https://www.douyin.com/article/" + v.ID
 	}
 	return "https://www.douyin.com/video/" + v.ID
 }
@@ -1194,9 +1213,18 @@ type aweme struct {
 		Private flexID `json:"private_status"`
 		Part    flexID `json:"part_see"`
 	} `json:"status"`
-	Type   int  `json:"aweme_type"`
-	Ads    bool `json:"is_ads"`
-	Images []struct {
+	Type int  `json:"aweme_type"`
+	Ads  bool `json:"is_ads"`
+	// ArticleInfo is a 抖音文章's metadata and text (aweme_type 163). Its
+	// article_content is a JSON string holding the abstract and Markdown.
+	ArticleInfo *struct {
+		ID       string `json:"article_id"`
+		Title    string `json:"article_title"`
+		Content  string `json:"article_content"`
+		ReadTime int    `json:"read_time"`
+	} `json:"article_info"`
+	PreviewTitle string `json:"preview_title"`
+	Images       []struct {
 		addr                    // url_list: WebP, WebP, JPEG (2026-12-02, 470 of 470)
 		CleanDownload []string  `json:"watermark_free_download_url_list"`
 		Video         *struct { // a 实况 picture's clip
@@ -1375,6 +1403,15 @@ func videos(list []aweme) []Video {
 			Avatar: a.Author.Avatar.first(), Created: time.Unix(a.Created, 0),
 			Liked: a.Digged == 1, Saved: a.Saved == 1, Recommended: a.Recommended == 2, Pinned: a.Top == 1, CommentSearch: a.commentSearchPrompt(),
 			Mentions: a.mentions(), Chapters: a.chapters(), Thumbs: media.BigThumbFrames(a.Video.Thumbs)}
+		if article := a.article(); article != nil {
+			v.Article = article
+			v.W, v.H = a.Video.PlayAddr.W, a.Video.PlayAddr.H
+			if v.W == 0 || v.H == 0 {
+				v.W, v.H = a.Video.Cover.W, a.Video.Cover.H
+			}
+			out = append(out, v)
+			continue
+		}
 		if album := a.album(); album != nil {
 			first := album.Photos[0]
 			v.Album, v.W, v.H = album, first.W, first.H
@@ -1392,6 +1429,44 @@ func videos(list []aweme) []Video {
 		out = append(out, v)
 	}
 	return out
+}
+
+// article is a's text if it is a 抖音文章 (aweme_type 163 with article_info),
+// else nil. The body's article_content is a JSON string: its markdown is the
+// article, its long_article_abstract the plain-text preview. A content that
+// is not JSON is taken as the text itself.
+func (a aweme) article() *Article {
+	info := a.ArticleInfo
+	if info == nil || a.Type != 163 && info.ID == "" && info.Title == "" && info.Content == "" {
+		return nil
+	}
+	art := &Article{ID: firstNonEmpty(info.ID, a.ID), Title: strings.TrimSpace(info.Title), ReadTime: info.ReadTime}
+	var content struct {
+		Abstract string `json:"long_article_abstract"`
+		Markdown string `json:"markdown"`
+	}
+	raw := strings.TrimSpace(info.Content)
+	if json.Unmarshal([]byte(raw), &content) == nil {
+		art.Abstract, art.Markdown = content.Abstract, content.Markdown
+	} else {
+		art.Markdown = raw
+	}
+	if art.Markdown == "" {
+		art.Markdown = art.Abstract
+	}
+	if art.Abstract == "" {
+		art.Abstract = art.Markdown
+	}
+	if art.Title == "" {
+		art.Title = strings.TrimSpace(a.PreviewTitle)
+	}
+	if art.Title == "" {
+		art.Title = strings.TrimSpace(a.Desc)
+	}
+	if art.Markdown == "" && art.Title == "" {
+		return nil
+	}
+	return art
 }
 
 // album is a's pictures and music if it is a 图文 post (images non-empty),

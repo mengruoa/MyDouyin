@@ -1,6 +1,7 @@
 package app
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -298,5 +299,176 @@ func TestTouchShellVolumeMenuCloseRestartsAutoHide(t *testing.T) {
 	tt.Frame()
 	if a.stageHUD.visible {
 		t.Fatal("controls did not auto-hide 2.5s after putting the volume menu away")
+	}
+}
+
+// B站's own player follows the same rule: a volume menu (with its slider)
+// keeps the bar up and restarting its countdown, and putting it away leaves
+// a fresh 2.5 seconds before the bar hides.
+func TestBiliNativeVolumeMenuCloseRestartsAutoHide(t *testing.T) {
+	a, bp, _, tt := biliChapterTestApp(t, nil, 10*time.Second, false)
+	if err := tt.Click("音量"); err != nil {
+		t.Fatalf("click 音量 in B站's player: %v; %q", err, tt.Texts())
+	}
+	tt.Frame()
+	if !bp.volumeOpen {
+		t.Fatal("B站's volume menu did not open")
+	}
+	tt.Move(10, 10)
+	tt.Frame()
+	tt.Advance(controlsHideAfter + time.Second)
+	tt.Frame()
+	if !bp.hud.visible {
+		t.Fatal("B站's open volume menu did not keep the controls visible")
+	}
+	if err := tt.Click("音量"); err != nil {
+		t.Fatalf("click 音量 again: %v", err)
+	}
+	tt.Frame()
+	if bp.volumeOpen {
+		t.Fatal("B站's second click did not put the volume menu away")
+	}
+	tt.Move(10, 10)
+	tt.Frame()
+	tt.Advance(2 * time.Second)
+	tt.Frame()
+	if !bp.hud.visible {
+		t.Fatal("B站's controls hid immediately after the volume menu closed instead of restarting 2.5s")
+	}
+	tt.Advance(700 * time.Millisecond)
+	tt.Frame()
+	if bp.hud.visible {
+		t.Fatalf("B站's controls did not auto-hide 2.5s after the volume menu closed: hud=%+v paused=%v dragging=%v loading=%v err=%q volume=%v audio=%v quality=%v speed=%v dmSet=%v subtitle=%v chapters=%v coin=%v fav=%v sponsor=%v/%v accel=%v shell=%v",
+			bp.hud, bp.paused, bp.dragging, bp.loading, bp.errMsg, bp.volumeOpen, bp.audioOpen, bp.qualityOpen, bp.speedOpen, bp.dmSettingsOpen, bp.subtitleOpen, bp.chaptersOpen, bp.coinOpen, bp.favOpen, bp.sponsor.menuOpen, bp.sponsor.hovered, bp.accel.menuOpen, a.shell.anyPanel())
+	}
+}
+
+// B站's full-description window keeps its player's controls up for as long
+// as it shows, and closing it restarts the full 2.5-second countdown.
+func TestBiliFullDescriptionKeepsControlsThenRestartsAutoHide(t *testing.T) {
+	_, bp, _, tt := biliChapterTestApp(t, nil, 10*time.Second, false)
+	desc := "这是一段足够长的B站简介，用来验证打开完整简介窗口时播放器控制栏保持显示，关闭后再重新计时。\n" +
+		"第二行说明。\n第三行说明。"
+	bp.video.Desc, bp.detail.Desc = desc, desc
+	for range 3 {
+		tt.Frame()
+	}
+	bp.descDialogOpen = true
+	tt.Frame()
+	tt.Move(10, 10)
+	tt.Frame()
+	tt.Advance(controlsHideAfter + time.Second)
+	tt.Frame()
+	if !bp.hud.visible {
+		t.Fatal("B站's controls hid while the full-description window was open")
+	}
+	if err := tt.Click("关闭完整简介"); err != nil {
+		t.Fatalf("click 关闭完整简介: %v; %q", err, tt.Texts())
+	}
+	tt.Frame()
+	if bp.descDialogOpen {
+		t.Fatal("B站's full-description window stayed open")
+	}
+	tt.Move(10, 10)
+	tt.Frame()
+	tt.Advance(2 * time.Second)
+	tt.Frame()
+	if !bp.hud.visible {
+		t.Fatal("B站's controls hid immediately after closing the full description instead of restarting 2.5s")
+	}
+	tt.Advance(700 * time.Millisecond)
+	tt.Frame()
+	if bp.hud.visible {
+		t.Fatal("B站's controls did not auto-hide 2.5s after closing the full description")
+	}
+}
+
+// Douyin图文's full-content window also keeps its touch player's controls
+// visible while open; closing it restarts the same 2.5-second countdown.
+func TestDouyinFullContentKeepsControlsThenRestartsAutoHide(t *testing.T) {
+	desc := strings.Repeat("这是一段抖音图文完整内容里的文字，用来验证全文窗口显示期间播放器控制栏保持显示。\n", 12)
+	v := albumVideo("p", 3, "")
+	v.Desc = desc
+	a, tt, _ := newAlbumApp(t, v)
+	a.playerShell = true
+	tt.SetSize(1200, 900)
+	for range 3 {
+		tt.Frame()
+	}
+	a.albumDescOpen, a.albumDescSlot = true, a.cur().list[0]
+	tt.Frame()
+	tt.Move(10, 10)
+	tt.Frame()
+	tt.Advance(controlsHideAfter + time.Second)
+	tt.Frame()
+	if !a.stageHUD.visible {
+		t.Fatal("抖音图文's controls hid while the full-content window was open")
+	}
+	if err := tt.Click("关闭完整内容"); err != nil {
+		t.Fatalf("click 关闭完整内容: %v; %q", err, tt.Texts())
+	}
+	tt.Frame()
+	if a.albumDescDialogOpen() {
+		t.Fatal("抖音图文's full-content window stayed open")
+	}
+	tt.Move(10, 10)
+	tt.Frame()
+	tt.Advance(2 * time.Second)
+	tt.Frame()
+	if !a.stageHUD.visible {
+		t.Fatal("抖音图文's controls hid immediately after closing the full content instead of restarting 2.5s")
+	}
+	tt.Advance(700 * time.Millisecond)
+	tt.Frame()
+	if a.stageHUD.visible {
+		t.Fatal("抖音图文's controls did not auto-hide 2.5s after closing the full content")
+	}
+}
+
+// 红果's touch player uses the same countdown: a speed menu keeps its bar
+// up and restarting, and closing it leaves a fresh 2.5 seconds.
+func TestHGShellSpeedMenuCloseRestartsAutoHide(t *testing.T) {
+	a, tt, hp := hgTapTester(t)
+	a.playerShell = true
+	fingerTap(tt, 610, 350)
+	tt.Advance(touchTapWindow + 100*time.Millisecond)
+	for range 4 {
+		tt.Frame()
+	}
+	if !hp.hud.visible {
+		t.Fatal("红果's shell bar did not show")
+	}
+	if err := tt.Click("倍速"); err != nil {
+		t.Fatalf("click 倍速 in 红果's shell: %v; %q", err, tt.Texts())
+	}
+	tt.Frame()
+	if !a.shell.speed {
+		t.Fatal("红果's shell speed menu did not open")
+	}
+	tt.Move(10, 10)
+	tt.Frame()
+	tt.Advance(controlsHideAfter + time.Second)
+	tt.Frame()
+	if !hp.hud.visible {
+		t.Fatal("红果's open speed menu did not keep the controls visible")
+	}
+	if err := tt.Click("倍速"); err != nil {
+		t.Fatalf("click 倍速 again: %v", err)
+	}
+	tt.Frame()
+	if a.shell.speed {
+		t.Fatal("红果's second click did not close the speed menu")
+	}
+	tt.Move(10, 10)
+	tt.Frame()
+	tt.Advance(2 * time.Second)
+	tt.Frame()
+	if !hp.hud.visible {
+		t.Fatal("红果's controls hid immediately after the speed menu closed instead of restarting 2.5s")
+	}
+	tt.Advance(700 * time.Millisecond)
+	tt.Frame()
+	if hp.hud.visible {
+		t.Fatal("红果's controls did not auto-hide 2.5s after the speed menu closed")
 	}
 }

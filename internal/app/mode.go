@@ -836,6 +836,7 @@ func (a *app) switchMode(next appMode) {
 	a.dragging = false
 	a.shell = shellState{} // the touch player shell's popovers and comments belong to the mode left
 	a.albumDescOpen, a.albumDescSlot = false, nil
+	a.closeArticle()
 	if next == modeTikTok && a.ensureTikTokClient() == nil {
 		return
 	}

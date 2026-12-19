@@ -496,7 +496,7 @@ func (a *app) view(c *ui.Context) {
 	xmInputFocused := a.mode == modeXimalaya && a.xm != nil && a.xm.inputFocused(c)
 	pluginInputFocused := a.mode.isPlugin() && a.activePlugin() != nil && a.activePlugin().inputFocused(c)
 	collectFolderInput := a.collectFolders != nil && a.collectFolders.open && a.collectFolders.newOpen
-	modalOpen := a.quitConfirmOpen || a.settingsOpen || a.upd.dialogOpen || a.loginOpen || a.group.open || a.relations.open || a.picViewer.open || a.albumDescDialogOpen() || giftOpen || a.hgModalOpen() || a.biliModalOpen() || a.ytModalOpen() || a.rrModalOpen() || a.tvModalOpen() || a.fqModalOpen() || a.liveModalOpen() || a.xmModalOpen() || a.pluginModalOpen() || a.hubUI.open || a.dl.open || a.lv.modalOpen() && a.isShortVideo()
+	modalOpen := a.quitConfirmOpen || a.settingsOpen || a.upd.dialogOpen || a.loginOpen || a.group.open || a.relations.open || a.picViewer.open || a.albumDescDialogOpen() || a.article.open || giftOpen || a.hgModalOpen() || a.biliModalOpen() || a.ytModalOpen() || a.rrModalOpen() || a.tvModalOpen() || a.fqModalOpen() || a.liveModalOpen() || a.xmModalOpen() || a.pluginModalOpen() || a.hubUI.open || a.dl.open || a.lv.modalOpen() && a.isShortVideo()
 	textFocused := liveInputFocused || dmInputFocused || commentInputFocused || settingsInputFocused || hgSearchFocused || biliSearchFocused || biliPlayerInputFocused || ytSearchFocused || rrInputFocused || tvInputFocused || hgDanmakuFocused || fqInputFocused || mlInputFocused || xmInputFocused || pluginInputFocused || c.Focused(a.searchBox) || c.Focused(a.shareBox) || c.Focused(a.dmBox) || collectFolderInput || c.Focused(a.lv.catBox) || c.Focused(a.split.picker.searchBox)
 	a.textEditing = textFocused // the fields bound to a handle; the others say so as they build
 	if !modalOpen && !textFocused {
@@ -894,6 +894,7 @@ func (a *app) view(c *ui.Context) {
 	a.updateDialog(c)
 	a.picViewerDialog(c) // comment pictures, of whichever mode
 	a.albumDescDialog(c) // 抖音图文's full description, over the player
+	a.articleDialog(c)   // 抖音文章's reader
 	a.downloadsDialog(c) // 抖音, TikTok and 红果's (#315)
 	if a.isShortVideo() {
 		a.commentGroupDialog(c)
@@ -1724,7 +1725,7 @@ func (a *app) cardByline(c *ui.Context, p *page, v dy.Video, size float32, weigh
 // in two lines, and its author and day.
 func (a *app) card(c *ui.Context, p *page, i int, s *slot, viewport ui.Element) ui.Element {
 	v := s.v
-	b := ui.ButtonBase(c).Column().AlignItems(ui.Stretch).Justify(ui.Start).Gap(8).FocusRing(false).Label(tl(v.Desc))
+	b := ui.ButtonBase(c).Column().AlignItems(ui.Stretch).Justify(ui.Start).Gap(8).FocusRing(false).Label(tl(videoDisplayTitle(v)))
 	previewing := a.previews(p, i) && s.vp != nil
 	b.Children(func() {
 		cover := ui.Box(c).AspectRatio(p.covers.ratio()).Radius(10).Clip().Background(pal.well)
@@ -1766,7 +1767,7 @@ func (a *app) card(c *ui.Context, p *page, i int, s *slot, viewport ui.Element) 
 				ui.Text(c, tl(lengthLabel(v))).FontSize(12).FontWeight(500).TextColor(white)
 			})
 		})
-		title := ui.Text(c, tl(v.Desc)).FontSize(14).TextColor(pal.text).MaxLines(2)
+		title := ui.Text(c, tl(videoDisplayTitle(v))).FontSize(14).TextColor(pal.text).MaxLines(2)
 		if b.Hovered() {
 			title.TextColor(pal.strong)
 		}
@@ -1792,7 +1793,7 @@ func (a *app) bigCard(c *ui.Context, p *page, s *slot, width, height float32, vi
 	if v.WideCover != "" && width/height > 4.0/3 {
 		cover = v.WideCover
 	}
-	b := ui.ButtonBase(c).Grow(width).Basis(0).MinWidth(0).Height(height).Radius(12).Clip().Background(ui.RGB(0, 0, 0)).FocusRing(false).Label(tl(v.Desc))
+	b := ui.ButtonBase(c).Grow(width).Basis(0).MinWidth(0).Height(height).Radius(12).Clip().Background(ui.RGB(0, 0, 0)).FocusRing(false).Label(tl(videoDisplayTitle(v)))
 	if nativePlayer(s.vp) {
 		b.Background(ui.Color{})
 	}
@@ -1812,7 +1813,7 @@ func (a *app) bigCard(c *ui.Context, p *page, s *slot, width, height float32, vi
 		ui.Column(c).Absolute().Left(0).Right(0).Bottom(0).Padding(60, 18, onOff[float32](previewing, 52, 16), 18).Gap(6).
 			Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.6), 180).Children(func() {
 			a.cardByline(c, p, v, 15, 700, ui.RGBA(255, 255, 255, 0.88), white)
-			ui.Text(c, tl(v.Desc)).FontSize(13.5).TextColor(ui.RGBA(255, 255, 255, 0.85)).MaxLines(2)
+			ui.Text(c, tl(videoDisplayTitle(v))).FontSize(13.5).TextColor(ui.RGBA(255, 255, 255, 0.85)).MaxLines(2)
 		})
 		if previewing {
 			a.previewControls(c)
@@ -1846,7 +1847,7 @@ const pickHoverDelay = 350 * time.Millisecond
 // previews reports whether p's card i plays as a preview: 精选's covers'
 // one, unless a 图文 post's, whose card shows its cover.
 func (a *app) previews(p *page, i int) bool {
-	return p == a.picks && !p.plays() && i == a.pickPrev.idx && i < len(p.list) && !p.list[i].v.IsAlbum()
+	return p == a.picks && !p.plays() && i == a.pickPrev.idx && i < len(p.list) && !p.list[i].v.IsAlbum() && !p.list[i].v.IsArticle()
 }
 
 // hoverPick notes that the pointer is over p's card i, built this frame, and
@@ -2230,12 +2231,12 @@ func (a *app) stage(c *ui.Context, p *page) {
 			a.qualityOpen || a.speedOpen || a.volumeOpen || a.dmSettingsOpen || a.subtitleOpen || a.chaptersOpen || a.scaleOpen || a.moreOpen || a.shareOpen ||
 			a.collectFolders != nil && a.collectFolders.open || a.lv.catOpen ||
 			c.Focused(a.dmBox) || (a.liveChat != nil && (c.Focused(a.liveChat.input) || c.Focused(a.liveChat.shellInput))) || overBar || overOverlay || a.shell.anyPanel() ||
-			shelled && (a.shell.sliderDragging || !a.clear && a.shell.descOpen)
+			shelled && (a.shell.sliderDragging || !a.clear && a.shell.descOpen) || a.albumDescDialogOpen()
 		// Menus, the sound and brightness sliders while held, a dragged
 		// progress line and an unfolded caption keep the shell up and keep
 		// restarting its countdown. A slider merely open is not held: after
 		// its last adjustment it has a full countdown before it goes with the bar.
-		engaged := shelled && !a.shell.locked && (a.shell.anyPanel() || a.shell.sliderDragging || !a.clear && a.shell.descOpen)
+		engaged := shelled && !a.shell.locked && (a.shell.anyPanel() || a.shell.sliderDragging || !a.clear && a.shell.descOpen || a.albumDescDialogOpen())
 		wantControls, hideIn := a.stageHUD.want(now, px, py, over, pinned, a.clear, engaged)
 		if a.shell.barHidden { // a tap put it away, and only a tap brings it back
 			wantControls, hideIn = false, 0
@@ -4786,6 +4787,9 @@ func videoURL(v dy.Video) string {
 // lengthLabel is what a card says of v's length: 图文 · 9 for a post of
 // pictures, which has none, 实况 · 9 where one of them is 实况.
 func lengthLabel(v dy.Video) string {
+	if v.IsArticle() {
+		return "文章"
+	}
 	if !v.IsAlbum() {
 		return clock(v.Duration)
 	}
@@ -5502,7 +5506,7 @@ func (a *app) sheetVideoList(c *ui.Context, sh *sheet, t sheetTab, panelW float3
 		if t == sheetTabMix && v.Mix.Episode > 0 {
 			lead = fmt.Sprintf("第 %d 集", v.Mix.Episode)
 		}
-		b := sideRow(c, fmt.Sprint(i), v.Desc, true, a.img.getSized(v.Cover, thumbEdge), lengthLabel(v), panelW, v.ID == sh.v.ID, func() {
+		b := sideRow(c, fmt.Sprint(i), videoDisplayTitle(v), true, a.img.getSized(v.Cover, thumbEdge), lengthLabel(v), panelW, v.ID == sh.v.ID, func() {
 			subLine(c, lead, v.Likes)
 		})
 		if b.Hovered() {
@@ -5900,7 +5904,7 @@ func (a *app) worksHead(c *ui.Context, sh *sheet, u *dy.User) {
 func (a *app) workCell(c *ui.Context, sh *sheet, v dy.Video, i int, w float32) {
 	playing := v.ID != "" && v.ID == sh.v.ID
 	b := ui.ButtonBase(c.Key(fmt.Sprint("work:", i, v.ID))).Size(w, w*4/3).Radius(6).Clip().Background(pal.press).
-		FocusRing(false).Cursor(ui.CursorPointer).Label(tl(v.Desc))
+		FocusRing(false).Cursor(ui.CursorPointer).Label(tl(videoDisplayTitle(v)))
 	b.Children(func() {
 		if bmp := a.img.getSized(v.Cover, thumbEdge); bmp != nil {
 			ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover)
@@ -5914,7 +5918,7 @@ func (a *app) workCell(c *ui.Context, sh *sheet, v dy.Video, i int, w float32) {
 			Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.55), 180).Children(func() {
 			ui.Icon(c, iconHeart).Size(11, 11).TextColor(white)
 			ui.Text(c, tl(count(v.Likes))).FontSize(11.5).FontWeight(500).TextColor(white).SingleLine().Grow(1)
-			if v.IsAlbum() {
+			if v.IsAlbum() || v.IsArticle() {
 				ui.Text(c, tl(lengthLabel(v))).FontSize(11).FontWeight(500).TextColor(white).SingleLine()
 			}
 		})

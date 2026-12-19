@@ -1,0 +1,162 @@
+package app
+
+import (
+	"fmt"
+	"net/http"
+	"testing"
+	"time"
+
+	"douyin/internal/dy"
+)
+
+const douyinArticleJSON = `{
+	"aweme_id":"7721073052260020473",
+	"aweme_type":163,
+	"desc":"#找对象要找什么样的人",
+	"preview_title":"找（老公）择偶标准！",
+	"create_time":1797702436,
+	"author":{"nickname":"洛洛","uid":"1043889080511322","sec_uid":"au"},
+	"statistics":{"digg_count":93,"comment_count":82,"collect_count":1,"share_count":4},
+	"article_info":{
+		"article_id":"7721073052260020473",
+		"article_title":"找（老公）择偶标准！",
+		"read_time":1,
+		"article_content":"{\"long_article_abstract\":\"第一段文章正文。\\n第二段文章正文。\",\"markdown\":\"第一段文章正文。\\n\\n第二段文章正文。\"}"
+	},
+	"video":{
+		"cover":{"url_list":["https://img.example/cover.jpg"],"width":720,"height":1280},
+		"origin_cover":{"url_list":["https://img.example/cover.jpg"]},
+		"play_addr":{"url_list":["https://sf.example/background.mp3"],"width":720,"height":1280}
+	}
+}`
+
+func articleTestVideo() dy.Video {
+	return dy.Video{
+		ID: "7721073052260020473", AwemeType: 163, Desc: "#找对象要找什么样的人", Author: "洛洛", AuthorID: "au",
+		Created: time.Unix(1797702436, 0), Likes: 93, Comments: 82, Shares: 4, Collects: 1, W: 720, H: 1280,
+		Cover: "https://img.example/cover.jpg",
+		Article: &dy.Article{
+			ID: "7721073052260020473", Title: "找（老公）择偶标准！", ReadTime: 1,
+			Abstract: "第一段文章正文。\n第二段文章正文。",
+			Markdown: "第一段文章正文。\n\n第二段文章正文。",
+		},
+	}
+}
+
+// A plain grid card of a 抖音文章 calls it 文章, shows its title instead of
+// its hashtag caption, and opens the reader instead of trying to play it.
+func TestDouyinArticleGridCardOpensReader(t *testing.T) {
+	v := articleTestVideo()
+	p := &page{title: "作品", grid: true, done: true, covers: portraitCovers, list: []*slot{{v: v}}}
+	a := withRoots(&app{pages: []*page{p}, posted: make(chan func(), 32)})
+	a.img = newImages(func(string) ([]byte, error) { return nil, fmt.Errorf("offline") }, a.post)
+	tt := newTester(a)
+	tt.SetSize(1200, 860)
+	for range 3 {
+		tt.Frame()
+	}
+	if !tt.HasText("找（老公）择偶标准！") || !tt.HasText("文章") {
+		t.Fatalf("the article card does not show its title and 文章 badge: %q", tt.Texts())
+	}
+	if err := tt.Click("找（老公）择偶标准！"); err != nil {
+		t.Fatalf("click article card: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+	if !a.article.open || a.article.v.ID != v.ID {
+		t.Fatalf("article reader did not open: open=%v id=%q", a.article.open, a.article.v.ID)
+	}
+	if p.playing || a.cur() != p {
+		t.Fatalf("opening an article started the video player: playing=%v page=%q", p.playing, a.cur().title)
+	}
+	if !tt.HasText("找（老公）择偶标准！") || !tt.HasText("第一段文章正文。") || !tt.HasText("第二段文章正文。") {
+		t.Fatalf("the article reader lacks its title or text: %q", tt.Texts())
+	}
+	if !tt.HasText("约 1 分钟") {
+		t.Fatalf("the article reader lacks its reading time: %q", tt.Texts())
+	}
+	if err := tt.Click("关闭文章"); err != nil {
+		t.Fatalf("click 关闭文章: %v", err)
+	}
+	tt.Frame()
+	if a.article.open {
+		t.Fatal("closing the article reader left it open")
+	}
+	if !tt.HasText("文章") {
+		t.Fatalf("closing the reader did not return to the works grid: %q", tt.Texts())
+	}
+}
+
+// The author's posts endpoint returns the article as aweme_type 163 beside
+// the videos; TA的作品 keeps it, labels it 文章, and opens its text when
+// pressed rather than trying to play the background music as a video.
+func TestDouyinArticleInAuthorWorksOpensReader(t *testing.T) {
+	const profilePath = "/aweme/v1/web/user/profile/other/"
+	c, _ := fakeDouyin(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == profilePath {
+			fmt.Fprint(w, `{"status_code":0,"user":{"sec_uid":"au","nickname":"洛洛","follower_count":216,"total_favorited":1000}}`)
+			return
+		}
+		fmt.Fprint(w, `{"status_code":0,"has_more":0,"aweme_list":[`+douyinArticleJSON+`,{"aweme_id":"w2","aweme_type":0,"desc":"普通视频","author":{"sec_uid":"au","nickname":"洛洛"},"video":{"play_addr":{"url_list":["https://x/aweme/v1/play/?id=w2"]}}}]}`)
+	})
+	p := stub("推荐", 1)
+	p.list[0].v = dy.Video{ID: "v", Author: "洛洛", AuthorID: "au"}
+	a := withRoots(&app{c: c, me: dy.User{ID: "me"}, pages: []*page{p}, posted: make(chan func(), 128)})
+	a.img = newImages(func(string) ([]byte, error) { return nil, fmt.Errorf("offline") }, a.post)
+	a.sheet = &sheet{done: true, v: p.list[0].v}
+	a.showSheetTab(a.sheet, sheetTabAuthor)
+	f := a.sheet.author
+	drain(t, a, func() bool { return len(f.items) == 2 })
+	tt := newTester(a)
+	tt.SetSize(1200, 860)
+	for range 4 {
+		tt.Frame()
+	}
+	if !tt.HasText("找（老公）择偶标准！") || !tt.HasText("文章") {
+		t.Fatalf("TA的作品 does not show the article: %q", tt.Texts())
+	}
+	if !tt.HasText("普通视频") {
+		t.Fatalf("TA的作品 lost the ordinary video beside the article: %q", tt.Texts())
+	}
+	if err := tt.Click("找（老公）择偶标准！"); err != nil {
+		t.Fatalf("click the article in TA的作品: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+	if !a.article.open || a.article.v.ID != "7721073052260020473" {
+		t.Fatalf("the works article did not open in the reader: open=%v id=%q", a.article.open, a.article.v.ID)
+	}
+	if p.playing || a.cur() != p || p.idx != 0 {
+		t.Fatal("pressing an article in TA的作品 started a player")
+	}
+	if !tt.HasText("第一段文章正文。") {
+		t.Fatalf("the works article's text is missing: %q", tt.Texts())
+	}
+}
+
+// An /article/ link opens the same reader, and stepping through a list of
+// works skips an article rather than opening it as a video.
+func TestDouyinArticleLinkAndPlaybackSkip(t *testing.T) {
+	v := articleTestVideo()
+	if got := v.PageURL(); got != "https://www.douyin.com/article/7721073052260020473" {
+		t.Fatalf("article PageURL = %q", got)
+	}
+	if !dyVideoLink.MatchString("https://www.douyin.com/article/7721073052260020473") {
+		t.Fatal("an /article/ link is not recognised")
+	}
+	// moveVideo passes over an article when stepping towards it.
+	video := dy.Video{ID: "v", PlayURL: "https://x/v.mp4"}
+	p := &page{title: "作品", playing: true, list: []*slot{{v: v}, {v: video}, {v: v}}}
+	a := withRoots(&app{pages: []*page{p}, posted: make(chan func(), 32)})
+	p.idx = 1
+	a.moveVideo(p, 2, 1, time.Now())
+	if p.idx != 1 {
+		t.Fatalf("stepping onto a trailing article moved to %d, want to stay on the video at 1", p.idx)
+	}
+	p.idx = 3
+	p.list = append(p.list, &slot{v: video})
+	a.moveVideo(p, 2, -1, time.Now())
+	if p.idx != 1 {
+		t.Fatalf("stepping back over an article landed on %d, want the video at 1", p.idx)
+	}
+}

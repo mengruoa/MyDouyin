@@ -89,7 +89,11 @@ func (h *hgStageHUD) setShown(now time.Time, show bool) {
 	h.activeAt, h.hold = time.Time{}, time.Time{}
 }
 
-func (h *hgStageHUD) want(now time.Time, px, py float32, over, pinned bool) (show bool, hideIn time.Duration) {
+// want keeps the bar up while pinned. Passing engaged true (B站 does) says
+// a control is being worked — a menu, slider or full-description window —
+// so it also keeps restarting the countdown; the other players keep their
+// old rule.
+func (h *hgStageHUD) want(now time.Time, px, py float32, over, pinned bool, engaged ...bool) (show bool, hideIn time.Duration) {
 	if !h.opened {
 		h.opened = true
 		h.activeAt = now
@@ -102,6 +106,10 @@ func (h *hgStageHUD) want(now time.Time, px, py float32, over, pinned bool) (sho
 		h.activeAt = time.Time{}
 	}
 	h.wasOver = over
+	if pinned && len(engaged) > 0 && engaged[0] {
+		h.activeAt = now
+		h.hold = now.Add(controlsHideAfter)
+	}
 	if !h.hold.IsZero() && now.Before(h.hold) {
 		return true, h.hold.Sub(now)
 	}
@@ -2400,16 +2408,23 @@ func (a *app) hgStage(c *ui.Context, h *hgApp, hp *hgPlayer) {
 		px, py, over := box.PointerPosition()
 		overBar := over && bounds.H > 0 && py >= bounds.H-72
 		overOverlay := over && !a.clear && hp.hud.overlayHovered
+		shelled := a.hgShellFits(hp)
 		pinned := hp.paused || hp.dragging ||
 			(len(hp.episodes) == 0 && (hp.series.IsUpcoming() || hp.listLoaded)) ||
 			hp.errInfo.Kind != hg.ErrKindNone || hp.listErr.Kind != hg.ErrKindNone ||
 			hp.qualityOpen || hp.speedOpen || hp.volumeOpen || hp.subtitleOpen || hp.dmSettingsOpen || overBar || overOverlay ||
-			a.shell.anyPanel() || hp.shellEpisodes ||
+			a.shell.anyPanel() || hp.shellEpisodes || shelled && (a.shell.sliderDragging || !a.clear && a.shell.descOpen) ||
 			// Typing a danmaku keeps the bar up: the field loses focus when
 			// the bar goes, so it must not go while the field has focus.
 			c.Focused(hp.dmBox) || hp.dmSending
 		epKey := hp.epKey(hp.epIdx)
-		wantControls, hideIn := hp.hud.want(now, px, py, over, pinned)
+		// A 红果 menu or slider in use, a dragged progress line, the episode
+		// sheet, and the touch shell's own menus, sliders and unfolded caption
+		// keep restarting the idle countdown. Closing them leaves a full
+		// controlsHideAfter before the bar hides.
+		engaged := hp.dragging || hp.qualityOpen || hp.speedOpen || hp.volumeOpen || hp.subtitleOpen || hp.dmSettingsOpen || hp.shellEpisodes ||
+			shelled && !a.shell.locked && (a.shell.anyPanel() || a.shell.sliderDragging || !a.clear && a.shell.descOpen)
+		wantControls, hideIn := hp.hud.want(now, px, py, over, pinned, engaged)
 		a.clearStage = true
 		hp.hud.visible = wantControls // what a tap toggles (touch.go)
 		if hideIn > 0 {
@@ -2470,7 +2485,7 @@ func (a *app) hgStage(c *ui.Context, h *hgApp, hp *hgPlayer) {
 		subBottom := onOff(wantControls, float32(76), 28)
 		a.syncAndDrawAISubtitle(c, "hg", hp.aiSubSource(), at, hp.paused, false, subBottom, bounds.H)
 
-		if a.hgShellFits(hp) { // the touch player shell, laid out as Douyin's (shell.go)
+		if shelled { // the touch player shell, laid out as Douyin's (shell.go)
 			if a.shellStage(c, a.hgShell(h, hp), bounds.W, bounds.H, alpha, wantControls) {
 				hp.hud.overlayHovered = true
 			}

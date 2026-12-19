@@ -33,13 +33,13 @@ func hoverLinkInk(ink ui.Color, hovered bool) ui.Color {
 }
 
 var (
-	dyVideoLink = regexp.MustCompile(`(?:/video/|/note/|/share/video/|/share/note/|[?&]modal_id=)(\d{6,})`)
+	dyVideoLink = regexp.MustCompile(`(?:/video/|/note/|/article/|/share/video/|/share/note/|[?&]modal_id=)(\d{6,})`)
 	dyUserLink  = regexp.MustCompile(`/(?:share/)?user/([A-Za-z0-9_.\-]+)`)
 )
 
-// openDouyinLink opens in the app what raw names on Douyin: a video or a
-// note, or a user's page. It reports whether it did; a link anywhere else
-// it leaves alone.
+// openDouyinLink opens in the app what raw names on Douyin: a video, a note
+// or an article, or a user's page. It reports whether it did; a link
+// anywhere else it leaves alone.
 func (a *app) openDouyinLink(raw string) bool {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil {
@@ -71,6 +71,10 @@ func (a *app) openVideoByID(id string, fetch func(string) (dy.Video, error)) {
 		a.post(func() {
 			if err != nil {
 				a.toast = "打不开这个视频：" + err.Error()
+				return
+			}
+			if v.IsArticle() {
+				a.openArticle(v)
 				return
 			}
 			a.open(&page{title: "视频", done: true, list: []*slot{{v: v}}})
