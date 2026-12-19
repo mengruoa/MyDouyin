@@ -508,6 +508,9 @@ type app struct {
 	topRightX      float32 // the top-right buttons' left edge, as laid out last
 	accountRect    ui.Rect // the account card's box as laid out last, which the pointer may cross into from the picture (orbit.go)
 	accountMute    bool    // a press put the account card away until the pointer leaves the picture
+	accountBtnRect ui.Rect // the account capsule in the top bar, as laid out last
+	accountPinned  bool    // a finger tapped the account capsule: its card stays open until dismissed
+	accountTapped  bool    // the click the account capsule is handling came from a finger
 	mineFrom       []*page // the pages 我的 was opened over, which its back button returns to
 	autoTheater    bool    // 网页全屏 came on as the window shrank, and goes as it grows (syncMinSize)
 	wasSmall       bool    // the window was smaller than the regular layout needs, as last laid out

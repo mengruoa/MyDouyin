@@ -114,6 +114,27 @@ func TestObserveInputSeesKeysTypedInADescendant(t *testing.T) {
 	}
 }
 
+// ObserveInput tells the device pressing and releasing as HandleInput does,
+// so a control can tell a finger's tap from a mouse click.
+func TestObservePointerReportsDevice(t *testing.T) {
+	var seen []PointerType
+	tt := coreNewTester(func(c *context) {
+		coreBox(c).Fill().ObserveInput(func(ev InputEvent) {
+			if ev.Kind == InputPointerDown || ev.Kind == InputPointerUp {
+				seen = append(seen, ev.Pointer)
+			}
+		})
+	}, 200, 160)
+	tt.Frame()
+	tt.ClickAt(50, 50)
+	tt.UsePointer(PointerTouch, 0.5)
+	tt.ClickAt(60, 60)
+	want := []PointerType{PointerMouse, PointerMouse, PointerTouch, PointerTouch}
+	if !slices.Equal(seen, want) {
+		t.Fatalf("observed pointer devices %v, want %v", seen, want)
+	}
+}
+
 func TestObserveInputRunsOutermostFirstBeforeTheFocus(t *testing.T) {
 	var log []string
 	tt := coreNewTester(func(c *context) {

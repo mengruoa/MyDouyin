@@ -602,7 +602,7 @@ func (rt *engine) dragRegionAt(x, y float32) bool {
 func (rt *engine) pointerDown(x, y float32, button int, mods Modifiers, clicks int) {
 	rt.downing++
 	defer rt.endDown()
-	rt.observePointer(InputEvent{Kind: InputPointerDown, Button: button, Mods: mods, Clicks: max(clicks, 1)})
+	rt.observePointer(InputEvent{Kind: InputPointerDown, Button: button, Mods: mods, Clicks: max(clicks, 1), Pointer: rt.pointerType, Pressure: rt.pressure})
 	chain := rt.hitChain(x, y)
 	rt.setHover(chain)
 	rt.pressDragger = 0
@@ -817,7 +817,7 @@ func (rt *engine) pointerUp(button, clicks int, canceled bool) {
 		rt.ups = append(rt.ups, pendingUp{button: button, clicks: clicks})
 		return
 	}
-	rt.observePointer(InputEvent{Kind: InputPointerUp, Button: button, Mods: rt.mods, Clicks: max(clicks, 1), Canceled: canceled})
+	rt.observePointer(InputEvent{Kind: InputPointerUp, Button: button, Mods: rt.mods, Clicks: max(clicks, 1), Canceled: canceled, Pointer: rt.pointerType, Pressure: rt.pressure})
 	if button == rt.pressButton {
 		clicks = rt.pressClicks // the engine's, which may have started over
 	}

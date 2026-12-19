@@ -381,7 +381,8 @@ func (a *app) touchEnd(now time.Time, p touchPlayer, canceled bool) {
 		}
 	case touchPhoto:
 		if !canceled && p.photo != nil && math.Abs(float64(g.x-g.x0)) >= touchSwipe {
-			p.photo(onOff(g.x > g.x0, 1, -1))
+			// A finger going left brings the next picture in, as a carousel's.
+			p.photo(onOff(g.x < g.x0, 1, -1))
 		}
 	case touchTap:
 		if !canceled {

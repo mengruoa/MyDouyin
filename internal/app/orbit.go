@@ -594,7 +594,9 @@ const (
 // top bar, as Douyin's own does: who is signed in, their signature and
 // counts, what they keep, and the way out. It fades in as the pointer comes
 // over the picture and back out as it leaves the card, with a moment's
-// grace to cross the gap between the two.
+// grace to cross the gap between the two. A finger that taps the picture
+// has no hover, so its tap pins the same card open until it is dismissed or
+// something in it is chosen.
 func (a *app) accountCard(c *ui.Context, anchor ui.Element) {
 	// The pointer's place, read from the picture, whose box is always there.
 	// The card counts as the picture's own: the pointer crosses into it from
@@ -609,7 +611,8 @@ func (a *app) accountCard(c *ui.Context, anchor ui.Element) {
 		a.accountMute = false // left it: over the picture again opens it
 	}
 	hover = hover && !a.accountMute
-	if hover {
+	shown := hover || a.accountPinned
+	if shown {
 		a.refreshMe() // its counts as they are now, at most once in accountCooldown
 		a.warmLikes()
 	}
@@ -618,17 +621,17 @@ func (a *app) accountCard(c *ui.Context, anchor ui.Element) {
 	// else crosses the gap first, which the fade's own delay covers, and is
 	// back before it starts. A press inside closes it straight away.
 	fade := ui.Animation{Duration: 180 * time.Millisecond, Ease: func(x float32) float32 { return x * x * (3 - 2*x) }}
-	if !hover && !a.accountMute {
+	if !shown && !a.accountMute {
 		fade.Delay = 200 * time.Millisecond
 	}
 	target := float32(0)
-	if hover {
+	if shown {
 		target = 1
 	}
 	card := ui.Column(c.Key("account-card")).Absolute().Top(42).Right(0).Width(accountCardW).Padding(accountCardPad).Gap(9).Radius(14).
 		Clip().Background(pal.popover).Border(1, pal.popoverBd).Shadow(0, 18, 44, -10, pal.cardShadow).ZIndex(80)
 	o := card.AnimateTo("card-fade", target, fade)
-	if !hover && o <= 0.01 { // gone: no box left to cross into, no clicks taken
+	if !shown && o <= 0.01 { // gone: no box left to cross into, no clicks taken
 		a.accountRect = ui.Rect{}
 		card.Opacity(0).HitTest(func(float32, float32, ui.Rect) bool { return false })
 		return
@@ -647,6 +650,23 @@ func (a *app) accountCard(c *ui.Context, anchor ui.Element) {
 // says rather than leaving the card over the page it opened.
 func (a *app) closeAccountCard() {
 	a.accountMute = true
+	a.accountPinned = false
+	a.accountTapped = false
+}
+
+// accountPointerInput dismisses the touch-opened account card when a pointer
+// lands outside it and its capsule. The card's own controls and the capsule
+// take their presses first.
+func (a *app) accountPointerInput(ev ui.InputEvent) {
+	if ev.Kind != ui.InputPointerDown || !a.accountPinned {
+		return
+	}
+	inside := func(r ui.Rect) bool {
+		return r.W > 0 && r.H > 0 && ev.X >= r.X && ev.X <= r.X+r.W && ev.Y >= r.Y && ev.Y <= r.Y+r.H
+	}
+	if !inside(a.accountBtnRect) && !inside(a.accountRect) {
+		a.accountPinned = false
+	}
 }
 
 // nearby reports whether x, y is within pad of r.
@@ -658,9 +678,27 @@ func nearby(r ui.Rect, x, y, pad float32) bool {
 // the lists it keeps, and 退出登录.
 func (a *app) accountCardBody(c *ui.Context) {
 	ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
-		a.avatar(c, pal, a.me.Avatar, a.me.Name, 44)
+		ab := ui.ButtonBase(c.Key("acc:profile-avatar")).Size(44, 44).Radius(22).Center().FocusRing(false).
+			Label(tl("进入我的主页")).Cursor(ui.CursorPointer)
+		if ab.Hovered() {
+			ab.Background(pal.hover)
+		}
+		ab.Children(func() { a.avatar(c, pal, a.me.Avatar, a.me.Name, 44) })
+		if ab.Clicked() {
+			a.openMyFromAccountCard()
+		}
 		ui.Column(c).Gap(5).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-			ui.Text(c, tl(a.me.Name)).FontSize(15.5).FontWeight(700).TextColor(pal.strong).SingleLine()
+			nb := ui.ButtonBase(c.Key("acc:profile-name")).AlignSelf(ui.Start).FocusRing(false).
+				Label(tl(a.me.Name)).Cursor(ui.CursorPointer)
+			if nb.Hovered() {
+				nb.Background(pal.hover)
+			}
+			nb.Children(func() {
+				ui.Text(c, tl(a.me.Name)).FontSize(15.5).FontWeight(700).TextColor(onOff(nb.Hovered(), pal.accent, pal.strong)).SingleLine()
+			})
+			if nb.Clicked() {
+				a.openMyFromAccountCard()
+			}
 			ui.Row(c).Gap(12).AlignItems(ui.Baseline).Children(func() {
 				a.accountCounts(c, a.me, true, 11, 12)
 			})
@@ -704,6 +742,17 @@ func (a *app) accountCardBody(c *ui.Context) {
 		a.closeAccountCard()
 		a.logout()
 	}
+}
+
+// openMyFromAccountCard enters 我的 from the account in its card, the
+// nickname or the picture.
+func (a *app) openMyFromAccountCard() {
+	tab := a.mineTab
+	if a.mine[tab] == nil {
+		tab = "作品"
+	}
+	a.closeAccountCard()
+	a.showMine(tab)
 }
 
 // relationTab is a list of the 关注 / 粉丝 dialog, in its order.
@@ -982,6 +1031,9 @@ func (a *app) windowTopControls(c *ui.Context, compact bool) {
 }
 
 func (a *app) topRight(c *ui.Context) {
+	if !a.isShortVideo() {
+		a.accountPinned, a.accountTapped, a.accountBtnRect = false, false, ui.Rect{}
+	}
 	horizSplit := a.splitHorizontal()
 	right := float32(18)
 	if !horizSplit {
@@ -1073,16 +1125,47 @@ func (a *app) topRight(c *ui.Context) {
 				on := a.isMine(a.pages[0])
 				b := ui.ButtonBase(c.Key("account")).Height(32).Padding(0, onOff(nameW > 0, float32(11), 5), 0, 5).Gap(7).Radius(16).
 					AlignItems(ui.Center).FocusRing(false).Label(tl(onOff(mine != nil, "我的", a.me.Name))) // 我的 once it can open
-				b.Background(onOff(on || b.Hovered(), pal.pillHoverBg, pal.pillBg)).Border(1, onOff(on, pal.tabActiveBd, pal.pillBorder)).Children(func() {
+				b.Background(onOff(on || b.Hovered() || a.accountPinned, pal.pillHoverBg, pal.pillBg)).Border(1, onOff(on, pal.tabActiveBd, pal.pillBorder)).Children(func() {
 					a.avatar(c, pal, a.me.Avatar, a.me.Name, 22)
 					if nameW > 0 {
 						ui.Text(c, tl(a.me.Name)).FontSize(12.5).FontWeight(onOff(on, 600, 500)).TextColor(pal.text).SingleLine().MaxWidth(nameW)
 					}
 				})
-				if b.Clicked() && mine != nil {
-					a.closeAccountCard()
-					a.showMine(a.mineTab)
+				b.ObserveInput(func(ev ui.InputEvent) {
+					switch ev.Kind {
+					case ui.InputPointerDown:
+						a.accountTapped = false
+					case ui.InputPointerUp:
+						if ev.Button == 0 && !ev.Canceled && ev.Pointer == ui.PointerTouch {
+							r := a.accountBtnRect
+							if ev.X >= 0 && ev.Y >= 0 && ev.X <= r.W && ev.Y <= r.H {
+								a.accountTapped = true
+							}
+						}
+					}
+				})
+				if r := b.Bounds(); r.W > 0 {
+					a.accountBtnRect = r
 				}
+				if b.Clicked() {
+					touch := a.accountTapped
+					if mine != nil {
+						if touch {
+							// A finger has no hover to bring out the card:
+							// its tap pins it under the capsule instead of
+							// entering 我的 straight away.
+							if a.accountPinned {
+								a.accountPinned, a.accountMute = false, true
+							} else {
+								a.accountPinned, a.accountMute = true, false
+							}
+						} else {
+							a.closeAccountCard()
+							a.showMine(a.mineTab)
+						}
+					}
+				}
+				a.accountTapped = false // a press that did not click must not mark the next mouse click as a finger's
 				// Until 我的 is known the card would have nothing to open.
 				if a.mine != nil {
 					a.accountCard(c, b)

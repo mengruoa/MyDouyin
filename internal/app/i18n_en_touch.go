@@ -24,6 +24,7 @@ var enTextTouch = map[string]string{
 	"加载失败，稍后再试": "Loading failed, try again later",
 	"只读，不会标为已读；回复请用抖音 App": "Read-only, won't mark as read. Reply in the Douyin app",
 	"已复制 UP 主主页":           "UP's page copied",
+	"进入我的主页":               "Open my profile",
 	"已经是合集最后一个了":           "This is the collection's last",
 	"已经是合集第一个了":            "This is the collection's first",
 	"已经是第一个了":              "This is the first one",

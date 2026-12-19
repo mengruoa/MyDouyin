@@ -602,7 +602,10 @@ func (a *app) view(c *ui.Context) {
 	// touch keyboard goes then, as Windows' own does (softkeyboard.go).
 	root := ui.Box(c).Fill().Font(t.Font).Focusable().FocusRing(false)
 	a.dragTrack.watch(root)
-	root.ObserveInput(a.sidebarSwipeInput)
+	root.ObserveInput(func(ev ui.InputEvent) {
+		a.sidebarSwipeInput(ev)
+		a.accountPointerInput(ev)
+	})
 	// The fingers the window saw this frame: a player's gestures take a
 	// precise scroll of theirs as one, not as the wheel's, and one on a text
 	// field asks for the touch keyboard (touch.go, softkeyboard.go).
@@ -2274,9 +2277,12 @@ func (a *app) stage(c *ui.Context, p *page) {
 		if !a.switchStream(s) {
 			a.playbackStatus(c, s)
 		}
+		shelled := a.playerShell && a.shellFits(s)
 		albumNavHovered := false
 		if s.v.IsAlbum() && !a.listen && !a.pipOn {
-			albumNavHovered = a.albumNav(c, s, bounds.H, alpha, wantControls)
+			if !shelled {
+				albumNavHovered = a.albumNav(c, s, bounds.H, alpha, wantControls)
+			}
 			if !a.clear {
 				a.livePhotoBadge(c, s)
 			}
@@ -2363,7 +2369,6 @@ func (a *app) stage(c *ui.Context, p *page) {
 			ui.Box(c.Key("theater-drag")).Absolute().Top(0).Left(0).Right(0).Height(theaterDragH).DragWindow()
 		}
 		overlayHovered := albumNavHovered
-		shelled := a.playerShell && a.shellFits(s)
 		if !a.clear { // 清屏: the video alone, the bar left to bring the rest back
 			if shelled { // the touch player shell, laid out as Douyin's (shell.go)
 				if a.shellStage(c, a.douyinShell(p, s), bounds.W, bounds.H, alpha, wantControls) {

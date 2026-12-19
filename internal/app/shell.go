@@ -303,10 +303,16 @@ func (s shellState) anyPanel() bool {
 }
 
 // shellFits tells that the shell draws s: a video the shell has the words and
-// the buttons for, not a live room, a 图文 post, a local file, or the sound
-// alone.
+// the buttons for, or 抖音's 图文 post with its own slideshow controls, not a
+// local file, 小窗, or the sound alone.
 func (a *app) shellFits(s *slot) bool {
-	return s != nil && !s.v.IsAlbum() && !isLocalVideo(s.v) && !a.listen && !a.pipOn
+	if s == nil || isLocalVideo(s.v) || a.listen || a.pipOn {
+		return false
+	}
+	if s.v.IsAlbum() {
+		return a.mode == modeDouyin
+	}
+	return true
 }
 
 // shellChoice is a row of a shell popover: what it is called, and whether it
@@ -343,6 +349,7 @@ type shellData struct {
 
 	At, Of     time.Duration
 	Live       bool
+	Album      bool // 抖音's 图文: pictures on a five-seconds-each playback line
 	Paused     bool
 	DanmakuOn  bool
 	HasDanmaku bool
@@ -953,7 +960,7 @@ func (a *app) shellBar(c *ui.Context, d shellData, w, alpha float32, active bool
 					}
 				})
 			}
-			if !d.Live { // 倍速
+			if !d.Live && !d.Album { // 倍速
 				menu("shell-speed", shellSpeedLabel(d.Speed), d.Speed > 0 && d.Speed != 1, &a.shell.speed, 96, func() {
 					for _, sp := range speeds {
 						if choice(c, fmt.Sprintf("%gx", sp), d.Speed == sp).Clicked() && d.OnSpeed != nil {

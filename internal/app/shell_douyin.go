@@ -11,6 +11,9 @@ import (
 // douyinShell is the touch player shell's data for a 抖音 video (shell.go): the
 // mode as it is, drawn by the shell instead of by caption, rail and bar.
 func (a *app) douyinShell(p *page, s *slot) shellData {
+	if s.v.IsAlbum() {
+		return a.douyinAlbumShell(p, s)
+	}
 	d := shellData{
 		Author:     s.v.Author,
 		Date:       ago(s.v.Created, time.Now()),
@@ -244,6 +247,75 @@ func (a *app) douyinShell(p *page, s *slot) shellData {
 		d.OnEpisodes = func() { a.toggleVideoSheet(s, sheetTabMix) }
 	}
 	return d
+}
+
+// douyinAlbumShell is the touch player's data for a 抖音 图文 post: the same
+// caption and rail as a video, with a playback line that treats every picture
+// as five seconds. Its bar has the play button, the time and the line at the
+// left, and only the volume and full-screen buttons at the right; danmaku,
+// definition, subtitles, chapters, speed and 稍后再看 are a video's.
+func (a *app) douyinAlbumShell(p *page, s *slot) shellData {
+	at, of := a.albumTimeline(s, a.clockNow())
+	return shellData{
+		Author:     s.v.Author,
+		Date:       ago(s.v.Created, time.Now()),
+		Desc:       s.v.Desc,
+		Avatar:     s.v.Avatar,
+		Likes:      s.v.Likes,
+		Comments:   s.v.Comments,
+		Shares:     s.v.Shares,
+		Saves:      s.v.Collects,
+		Liked:      s.v.Liked,
+		Saved:      s.v.Saved,
+		At:         at,
+		Of:         of,
+		Album:      true,
+		Paused:     a.paused,
+		Muted:      a.muted,
+		Volume:     a.volume,
+		FullScreen: a.fullScreen(),
+
+		// The author's picture from the feed's own cache, and the caption as
+		// Douyin writes it: its #话题 a search away, its @某人 their page's.
+		DrawAvatar: func(c *ui.Context, size float32) {
+			a.avatar(c, vid, s.v.Avatar, s.v.Author, size)
+		},
+		Caption: func(c *ui.Context, key string, lines int, hovered *bool) ui.Element {
+			return a.descTextAt(c, key, p, s, s.v.Desc, 13.5, lines, ui.RGBA(255, 255, 255, 0.88), white, hovered)
+		},
+
+		OnToggle: a.toggle,
+		OnSeek: func(at time.Duration, commit bool) {
+			if commit {
+				a.seekAlbumTimeline(s, at)
+			}
+		},
+		OnLike:    func() { a.like(s) },
+		OnComment: func() { a.toggleVideoSheet(s, sheetTabComments) },
+		OnShare: func() {
+			a.shareOpen = true
+			a.openShare(s.v)
+		},
+		OnSave:   func() { a.collect(s) },
+		OnAvatar: func() { a.toggleVideoSheet(s, sheetTabAuthor) },
+		OnAuthor: func() { a.openAuthorHandle(p, s.v.Author, s.v.AuthorID, s.v.AuthorHandle) },
+		OnCopyLink: func() {
+			a.copyLink(s.v)
+		},
+		OnVolume: func(v float64) { a.setVolume(v, v == 0) },
+		OnMute: func() {
+			if silent := a.muted || a.volume == 0; silent {
+				v := a.volume
+				if v == 0 {
+					v = 0.5
+				}
+				a.setVolume(v, false)
+			} else {
+				a.setVolume(a.volume, true)
+			}
+		},
+		OnFullScreen: func() { a.toggleFullScreen() },
+	}
 }
 
 // ratioOf is frac of of, 0 where of is none.

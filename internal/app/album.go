@@ -22,6 +22,7 @@ import (
 // Douyin's are, and shows long enough for the clip to play through.
 const (
 	albumDwell      = 3500 * time.Millisecond
+	touchAlbumDwell = 5 * time.Second  // each picture in the touch player counts as five seconds of playback
 	maxLiveDwell    = 10 * time.Second // a 实况 picture shows its clip's length, up to this
 	albumSegmentMax = 20               // up to this many pictures the progress is a bar each; more, one scrubber and a count
 	albumMusicWait  = 8 * time.Second
@@ -281,6 +282,52 @@ func (a *app) albumPlaying(s *slot) bool {
 	return p.plays() && p.idx < len(p.list) && p.list[p.idx] == s
 }
 
+// albumDwellFor is how long picture ph of s shows: five seconds in 抖音's
+// touch player, where each picture counts as five seconds of playback, else
+// the slideshow's own dwell.
+func (a *app) albumDwellFor(s *slot, ph dy.Photo) time.Duration {
+	if a.playerShell && a.mode == modeDouyin && a.shellFits(s) {
+		return touchAlbumDwell
+	}
+	return photoDwell(ph)
+}
+
+// albumTimeline is s's position in 抖音's touch player, where every picture
+// is a five-second stretch of one playback line: where it is, and its length.
+func (a *app) albumTimeline(s *slot, now time.Time) (at, of time.Duration) {
+	n := len(s.photos())
+	if n == 0 {
+		return 0, 0
+	}
+	of = time.Duration(n) * touchAlbumDwell
+	_, i := s.photoAt()
+	shown := min(max(s.clock.elapsed(now), 0), touchAlbumDwell)
+	at = min(time.Duration(i)*touchAlbumDwell+shown, of)
+	return at, of
+}
+
+// seekAlbumTimeline shows the picture at at on s's five-seconds-a-picture
+// line, at that picture's place in its own five seconds.
+func (a *app) seekAlbumTimeline(s *slot, at time.Duration) {
+	n := len(s.photos())
+	if n == 0 {
+		return
+	}
+	of := time.Duration(n) * touchAlbumDwell
+	at = max(0, min(at, of-time.Millisecond))
+	i := int(at / touchAlbumDwell)
+	if i >= n {
+		i = n - 1
+	}
+	off := at - time.Duration(i)*touchAlbumDwell
+	now := a.clockNow()
+	s.clock.show(i, now)
+	s.clock.shown = off
+	if s.clock.running() {
+		s.clock.since = now
+	}
+}
+
 // showPhoto shows s's picture i, which a press chose: its dwell from the start.
 func (a *app) showPhoto(s *slot, i int) {
 	ps := s.photos()
@@ -304,7 +351,7 @@ func (a *app) tickAlbum(s *slot, now time.Time) time.Duration {
 	}
 	n := len(s.photos())
 	ph, i := s.photoAt()
-	if left := photoDwell(ph) - s.clock.elapsed(now); left > 0 {
+	if left := a.albumDwellFor(s, ph) - s.clock.elapsed(now); left > 0 {
 		return left
 	}
 	if left := a.clipLeft(s, i, ph, s.clock.elapsed(now)); left > 0 {
@@ -324,7 +371,7 @@ func (a *app) tickAlbum(s *slot, now time.Time) time.Duration {
 		return 0 // a single picture stays
 	}
 	next, _ := s.photoAt()
-	return photoDwell(next)
+	return a.albumDwellFor(s, next)
 }
 
 // clipLeft is how much longer picture i of s, ph, shown for shown, waits
