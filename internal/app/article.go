@@ -14,9 +14,10 @@ import (
 // articleReaderState is 抖音文章's reader window: the post shown and the
 // Markdown view's options, kept so the text keeps its state between frames.
 type articleReaderState struct {
-	open bool
-	v    dy.Video
-	md   markdown.Options
+	open   bool
+	v      dy.Video
+	md     markdown.Options
+	scroll ui.ScrollState
 }
 
 // openArticle shows v's text in the reader window. An article from a list
@@ -25,7 +26,7 @@ func (a *app) openArticle(v dy.Video) {
 	if !v.IsArticle() {
 		return
 	}
-	a.article.open, a.article.v = true, v
+	a.article.open, a.article.v, a.article.scroll = true, v, ui.ScrollState{}
 	if strings.TrimSpace(v.Article.Markdown) == "" && v.ID != "" && a.c != nil {
 		id := v.ID
 		go func() {
@@ -81,7 +82,7 @@ func (a *app) articleDialog(c *ui.Context) {
 	}
 	ui.DialogBase(c.Key("douyin-article"), &a.article.open, func(back, panel ui.Element) {
 		back.Background(ui.RGBA(0, 0, 0, 0.55))
-		panel.Width(min(float32(760), max(float32(300), w-32))).MaxHeight(min(float32(840), max(float32(260), h-32))).
+		panel.Width(min(float32(760), max(float32(300), w-32))).Height(min(float32(840), max(float32(260), h-32))).
 			Radius(16).Padding(24, 22, 22, 20).Gap(12).Background(pal.raised).Border(1, pal.cardBorder).Label(tl(art.Title))
 		ui.Row(c).FillWidth().AlignItems(ui.Start).Gap(12).Children(func() {
 			ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(8).Children(func() {
@@ -111,12 +112,23 @@ func (a *app) articleDialog(c *ui.Context) {
 			}
 		})
 		ui.Box(c).Height(1).FillWidth().Background(pal.hairline)
-		ui.Scroll(c.Key("article-body")).Grow(1).MinHeight(0).FillWidth().Children(func() {
-			if body != "" {
-				markdown.View(c, body, &a.article.md)
-			} else {
-				ui.Text(c, tl("这篇文章没有正文。")).FontSize(14).TextColor(pal.muted)
-			}
+		ui.Scroll(c.Key("article-body")).Grow(1).MinHeight(0).FillWidth().TrackScroll(&a.article.scroll).Children(func() {
+			ui.Column(c.Key("article-content")).FillWidth().Gap(18).Children(func() {
+				if body != "" {
+					markdown.View(c, body, &a.article.md)
+				} else {
+					ui.Text(c, tl("这篇文章没有正文。")).FontSize(14).TextColor(pal.muted)
+				}
+				if len(art.Topics) > 0 {
+					ui.Row(c.Key("article-topics")).FillWidth().Wrap().Gap(8).Margin(0, 4, 0, 2).Children(func() {
+						for _, topic := range art.Topics {
+							ui.Box(c).Padding(5, 10).Radius(8).Background(pal.pillBg).Border(1, pal.pillBorder).Children(func() {
+								ui.Text(c, "#"+tl(topic)).FontSize(13.5).FontWeight(500).TextColor(pal.accent)
+							})
+						}
+					})
+				}
+			})
 		})
 		if ui.Button(c.Key("article-close"), tl("关闭")).Clicked() {
 			a.closeArticle()

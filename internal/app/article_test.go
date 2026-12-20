@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -39,6 +40,7 @@ func articleTestVideo() dy.Video {
 			ID: "7721073052260020473", Title: "找（老公）择偶标准！", ReadTime: 1,
 			Abstract: "第一段文章正文。\n第二段文章正文。",
 			Markdown: "第一段文章正文。\n\n第二段文章正文。",
+			Topics:   []string{"找对象要找什么样的人"},
 		},
 	}
 }
@@ -75,6 +77,12 @@ func TestDouyinArticleGridCardOpensReader(t *testing.T) {
 	if !tt.HasText("约 1 分钟") {
 		t.Fatalf("the article reader lacks its reading time: %q", tt.Texts())
 	}
+	if !tt.HasText("#找对象要找什么样的人") {
+		t.Fatalf("the article reader lacks its topics after the text: %q", tt.Texts())
+	}
+	if tt.HasText("<br/>") || tt.HasText("<br>") {
+		t.Fatalf("the article reader shows a literal HTML break: %q", tt.Texts())
+	}
 	if err := tt.Click("关闭文章"); err != nil {
 		t.Fatalf("click 关闭文章: %v", err)
 	}
@@ -84,6 +92,60 @@ func TestDouyinArticleGridCardOpensReader(t *testing.T) {
 	}
 	if !tt.HasText("文章") {
 		t.Fatalf("closing the reader did not return to the works grid: %q", tt.Texts())
+	}
+}
+
+// A long article's body is bounded inside the reader and scrolls all the
+// way down; the title, topics and Close button stay in place.
+func TestDouyinLongArticleReaderScrollsToEnd(t *testing.T) {
+	v := articleTestVideo()
+	v.Article.Title = "无标题"
+	v.Article.ReadTime = 10
+	var b strings.Builder
+	for i := 1; i <= 90; i++ {
+		fmt.Fprintf(&b, "第%d段：这是一段很长的文章正文，用来验证阅读窗口不会在中间截断，并且能够一直滚动到文章最后。\n\n", i)
+	}
+	b.WriteString("文章最后一行，感谢阅读。")
+	v.Article.Markdown = b.String()
+	v.Article.Topics = nil
+	p := &page{title: "作品", grid: true, done: true, covers: portraitCovers, list: []*slot{{v: v}}}
+	a := withRoots(&app{pages: []*page{p}, posted: make(chan func(), 32)})
+	tt := newTester(a)
+	tt.SetSize(1200, 860)
+	for range 3 {
+		tt.Frame()
+	}
+	if err := tt.Click("无标题"); err != nil {
+		t.Fatalf("click long article: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+	if !a.article.open {
+		t.Fatal("the long article did not open")
+	}
+	if a.article.scroll.MaxY <= 500 {
+		t.Fatalf("the long article was not put in a bounded scroll view: MaxY=%v", a.article.scroll.MaxY)
+	}
+	body, ok := tt.Find("第1段：这是一段很长的文章正文，用来验证阅读窗口不会在中间截断，并且能够一直滚动到文章最后。")
+	if !ok {
+		t.Fatalf("the article body is not drawn: %q", tt.Texts())
+	}
+	tt.Scroll(body.X+body.W/2, body.Y+min(body.H/2, 120), 0, 600)
+	tt.Frame()
+	if a.article.scroll.Y <= 0 {
+		t.Fatalf("scrolling over the article did not move it: Y=%v MaxY=%v", a.article.scroll.Y, a.article.scroll.MaxY)
+	}
+	// The end of the article is reachable, while the header and Close stay put.
+	a.article.scroll.Y = a.article.scroll.MaxY
+	tt.Frame()
+	if a.article.scroll.Y < a.article.scroll.MaxY-1 {
+		t.Fatalf("the article did not scroll to its end: Y=%v MaxY=%v", a.article.scroll.Y, a.article.scroll.MaxY)
+	}
+	if _, ok := tt.Find("文章最后一行，感谢阅读。"); !ok {
+		t.Fatalf("the article's last paragraph is not drawn at the end: %q", tt.Texts())
+	}
+	if !tt.HasText("无标题") || !tt.HasText("关闭") {
+		t.Fatalf("the reader header or Close button scrolled away: %q", tt.Texts())
 	}
 }
 

@@ -29,6 +29,7 @@ type commentExtra struct {
 	Start, End    int // UTF-16 offsets in Text
 	Type          int
 	SecUID        string `json:"sec_uid"`
+	Hashtag       string `json:"hashtag_name"`
 	Search        string `json:"search_text"`
 	SearchQueryID string `json:"search_query_id"`
 	Link          string

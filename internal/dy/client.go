@@ -198,6 +198,7 @@ type Article struct {
 	Abstract string
 	Markdown string
 	ReadTime int
+	Topics   []string // the article's #话题, without the #
 }
 
 // HasLivePhoto reports whether v is a 图文 post with a 实况 picture.
@@ -1451,6 +1452,7 @@ func (a aweme) article() *Article {
 	} else {
 		art.Markdown = raw
 	}
+	art.Markdown = cleanArticleMarkdown(art.Markdown)
 	if art.Markdown == "" {
 		art.Markdown = art.Abstract
 	}
@@ -1466,7 +1468,39 @@ func (a aweme) article() *Article {
 	if art.Markdown == "" && art.Title == "" {
 		return nil
 	}
+	seen := map[string]bool{}
+	for _, x := range a.Extra {
+		if x.Type != 1 {
+			continue
+		}
+		if tag := strings.TrimSpace(strings.TrimPrefix(x.Hashtag, "#")); tag != "" && !seen[tag] {
+			seen[tag] = true
+			art.Topics = append(art.Topics, tag)
+		}
+	}
+	if len(art.Topics) == 0 {
+		for _, word := range strings.Fields(a.Desc) {
+			if !strings.HasPrefix(word, "#") {
+				continue
+			}
+			if tag := strings.TrimSpace(strings.TrimPrefix(word, "#")); tag != "" && !seen[tag] {
+				seen[tag] = true
+				art.Topics = append(art.Topics, tag)
+			}
+		}
+	}
 	return art
+}
+
+var articleBreak = regexp.MustCompile(`(?i)<br\s*/?>`)
+
+// cleanArticleMarkdown turns Douyin's HTML breaks into Markdown line breaks
+// and trims the blank end they leave. Its editor appends a <br/> after the
+// last paragraph; the web and mobile apps show that as a newline before the
+// topics, never as literal text.
+func cleanArticleMarkdown(md string) string {
+	md = articleBreak.ReplaceAllString(md, "\n")
+	return strings.TrimSpace(md)
 }
 
 // album is a's pictures and music if it is a 图文 post (images non-empty),

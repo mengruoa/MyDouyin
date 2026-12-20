@@ -19,6 +19,7 @@ func TestVideosKeepsDouyinArticle(t *testing.T) {
 		"create_time":1797702436,
 		"author":{"nickname":"洛洛","uid":"1043889080511322","sec_uid":"MS4wLjABAAAAexample"},
 		"statistics":{"digg_count":93,"comment_count":82,"collect_count":1,"share_count":4},
+		"text_extra":[{"type":1,"hashtag_name":"找对象要找什么样的人","start":0,"end":11}],
 		"article_info":{
 			"article_id":"7721073052260020473",
 			"article_title":"找（老公）择偶标准！",
@@ -51,6 +52,12 @@ func TestVideosKeepsDouyinArticle(t *testing.T) {
 	if !strings.Contains(art.Markdown, "1.有上进心") || !strings.Contains(art.Markdown, "2.体贴温柔") || !strings.Contains(art.Abstract, "2.体贴温柔") {
 		t.Fatalf("article text: markdown=%q abstract=%q", art.Markdown, art.Abstract)
 	}
+	if strings.Contains(strings.ToLower(art.Markdown), "<br") || strings.HasSuffix(art.Markdown, "\n") {
+		t.Fatalf("the article's HTML break was left in its text: %q", art.Markdown)
+	}
+	if len(art.Topics) != 1 || art.Topics[0] != "找对象要找什么样的人" {
+		t.Fatalf("article topics = %q", art.Topics)
+	}
 	if v.ID != "7721073052260020473" || v.Author != "洛洛" || v.Likes != 93 || v.Comments != 82 || v.Shares != 4 || v.Collects != 1 {
 		t.Fatalf("article video fields = %+v", v)
 	}
@@ -59,6 +66,18 @@ func TestVideosKeepsDouyinArticle(t *testing.T) {
 	}
 	if got, want := v.PageURL(), "https://www.douyin.com/article/7721073052260020473"; got != want {
 		t.Fatalf("PageURL = %q, want %q", got, want)
+	}
+}
+
+// HTML breaks inside the body become line breaks, while the trailing one
+// Douyin's editor appends leaves no literal tag and no blank tail.
+func TestCleanArticleMarkdownBreaks(t *testing.T) {
+	got := cleanArticleMarkdown("第一段<br>第二行<BR />\n\n第三段\n\n<br/>")
+	if want := "第一段\n第二行\n\n\n第三段"; got != want {
+		t.Fatalf("cleanArticleMarkdown = %q, want %q", got, want)
+	}
+	if strings.Contains(strings.ToLower(got), "<br") {
+		t.Fatalf("a break tag survived: %q", got)
 	}
 }
 
