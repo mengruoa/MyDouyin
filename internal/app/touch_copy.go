@@ -20,7 +20,8 @@ func (a *app) touchCopyButton(c *ui.Context, root ui.Element, copied func()) {
 	x := sel.X + sel.W/2 - buttonW/2
 	y := sel.Y - buttonH - gap
 	if y < margin {
-		y = sel.Y + sel.H + gap
+		// Leave the handles hanging below the selection their room.
+		y = sel.Y + sel.H + gap + 12
 	}
 	if y > winH-buttonH-margin {
 		y = sel.Y - buttonH - gap

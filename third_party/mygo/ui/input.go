@@ -84,6 +84,9 @@ func (rt *engine) event(ev platform.SurfaceEvent) (taken bool) {
 		// Buttons let go of elsewhere, or whose press the system took,
 		// never come back up here.
 		rt.buttons, rt.pressure = 0, 0
+		if touchSelectLinked() {
+			rt.touchSelectMouseCancel()
+		}
 	}
 	if rt.insp.pointer(rt, ev, x, y) {
 		return true
@@ -121,12 +124,21 @@ func (rt *engine) event(ev platform.SurfaceEvent) (taken bool) {
 			rt.requestFrame()
 		}
 	case platform.PointerMove:
+		if touchSelectLinked() && ev.Pointer != platform.PointerTouch && rt.touchSelectMouseMove(x, y) {
+			return true
+		}
 		rt.pointerMove(x, y)
 	case platform.PointerDown:
 		rt.pointerMove(x, y)
 		rt.pointerDevice(ev)
+		if touchSelectLinked() && ev.Pointer != platform.PointerTouch && rt.touchSelectMouseDown(x, y, ev.Button) {
+			return true
+		}
 		rt.pointerDown(x, y, ev.Button, Modifiers(ev.Mods), ev.Clicks)
 	case platform.PointerUp:
+		if touchSelectLinked() && ev.Pointer != platform.PointerTouch && rt.touchSelectMouseUp(x, y, ev.Button) {
+			return true
+		}
 		rt.pointerMove(x, y)
 		rt.pointerUp(ev.Button, ev.Clicks, false)
 	case platform.PointerCancel:

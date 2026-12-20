@@ -109,9 +109,9 @@ func TestTouchLongPressSelectsAcrossSelectableContainer(t *testing.T) {
 	if got := tt.Clipboard(); got != "beta\ngamma delta" {
 		t.Fatalf("a selection across paragraphs copied %q", got)
 	}
-	// Holding on a later paragraph and dragging back to an earlier one
-	// selects in the other direction too.
-	gx, gy := selectableAt(t, tt, "gamma delta", 3)
+	// Holding on a later word (clear of the handles already showing) and
+	// dragging back to an earlier paragraph selects in the other direction.
+	gx, gy := selectableAt(t, tt, "gamma delta", 8)
 	tt.TouchDown(4, gx, gy)
 	tt.Advance(520 * time.Millisecond)
 	ax, ay := selectableAt(t, tt, "alpha beta", 1)
@@ -120,7 +120,7 @@ func TestTouchLongPressSelectsAcrossSelectableContainer(t *testing.T) {
 	tt.TouchUp(4, ax, ay)
 	tt.Frame()
 	tt.Key(Cmd, KeyC)
-	if got := tt.Clipboard(); got != "alpha beta\ngamma" {
+	if got := tt.Clipboard(); got != "alpha beta\ngamma delta" {
 		t.Fatalf("a selection dragged backward across paragraphs copied %q", got)
 	}
 }
@@ -288,4 +288,219 @@ func TestTouchSelectionDismissesOnPlainTouch(t *testing.T) {
 		t.Fatal("a new touch on plain background kept the old selection")
 	}
 	tt.TouchUp(2, 350, 210)
+}
+
+// After a finger chooses text, two accent-colored teardrops show below the
+// selection's two ends, over the rest of the window.
+func TestTouchSelectionDrawsHandlesAtBothEnds(t *testing.T) {
+	const sentence = "Order 12345 shipped now"
+	tt := coreNewTester(func(c *context) {
+		coreColumn(c).Padding(20).Children(func() {
+			coreText(c, sentence).Selectable()
+		})
+	}, 400, 160)
+	tt.Frame()
+	before := append([]byte(nil), tt.Image().Pix...)
+	x, y := selectableAt(t, tt, sentence, 8)
+	tt.TouchDown(1, x, y)
+	tt.Advance(520 * time.Millisecond)
+	start, end, ok := tt.rt.touchSelectHandlePoints()
+	if !ok {
+		t.Fatal("a selected word has no handle positions")
+	}
+	if start.X >= end.X || start.Y != end.Y {
+		t.Fatalf("handles at %+v and %+v do not hang from the two ends of one line", start, end)
+	}
+	img := tt.Image()
+	for name, knob := range map[string]Point{
+		"start": {X: start.X - 9, Y: start.Y + 11},
+		"end":   {X: end.X + 9, Y: end.Y + 11},
+	} {
+		px, py := int(knob.X+0.5), int(knob.Y+0.5)
+		at := py*img.Stride + px*4
+		now := img.Pix[at : at+4]
+		was := before[at : at+4]
+		if now[3] == 0 || string(now) == string(was) {
+			t.Errorf("the %s handle did not paint its knob at (%d,%d): before %v, after %v", name, px, py, was, now)
+		}
+	}
+}
+
+// Dragging the two handles of a Selectable paragraph adjusts the start and
+// end of its selection, and the copy shortcut takes the adjusted range.
+func TestTouchSelectionHandlesDragStandaloneRange(t *testing.T) {
+	const sentence = "alpha beta gamma delta"
+	tt := coreNewTester(func(c *context) {
+		coreColumn(c).Padding(20).Children(func() {
+			coreText(c, sentence).Selectable()
+		})
+	}, 420, 160)
+	tt.Frame()
+	x, y := selectableAt(t, tt, sentence, 7)
+	tt.TouchDown(1, x, y)
+	tt.Advance(520 * time.Millisecond)
+	tt.TouchUp(1, x, y)
+	tt.Frame()
+	if got := tt.rt.touchSelect.standalone; got == 0 {
+		t.Fatal("the paragraph alone did not select through its editor")
+	}
+	start, end, ok := tt.rt.touchSelectHandlePoints()
+	if !ok {
+		t.Fatal("the chosen word has no handles")
+	}
+	oldStart, oldEnd := start, end
+
+	// The start handle goes left to the beginning of the first word.
+	sx, sy := start.X-9, start.Y+11
+	ax, ay := selectableAt(t, tt, sentence, 0)
+	tt.TouchDown(2, sx, sy)
+	if tt.rt.touchSelect.handleDrag != handleStart || !tt.rt.touchSelect.owned {
+		t.Fatalf("touching the start knob holds handle %d, owned %v", tt.rt.touchSelect.handleDrag, tt.rt.touchSelect.owned)
+	}
+	tt.TouchMove(2, ax, ay)
+	fingerScroll(tt, ax, ay, 30, 0)
+	tt.Frame()
+	tt.TouchUp(2, ax, ay)
+	tt.Frame()
+	tt.Key(Cmd, KeyC)
+	if got := tt.Clipboard(); got != "alpha beta" {
+		t.Fatalf("dragging the start handle left copied %q, want %q", got, "alpha beta")
+	}
+	start, end, _ = tt.rt.touchSelectHandlePoints()
+	if start.X >= oldStart.X || end.X != oldEnd.X {
+		t.Fatalf("dragging the start handle moved the ends to %+v and %+v, from %+v and %+v", start, end, oldStart, oldEnd)
+	}
+
+	// The end handle goes right to the end of the last word.
+	ex, ey := end.X+9, end.Y+11
+	tx, ty := selectableAt(t, tt, sentence, len(sentence))
+	tt.TouchDown(3, ex, ey)
+	if tt.rt.touchSelect.handleDrag != handleEnd {
+		t.Fatalf("touching the end knob holds handle %d", tt.rt.touchSelect.handleDrag)
+	}
+	tt.TouchMove(3, tx, ty)
+	tt.Frame()
+	tt.TouchUp(3, tx, ty)
+	tt.Frame()
+	tt.Key(Cmd, KeyC)
+	if got := tt.Clipboard(); got != sentence {
+		t.Fatalf("dragging the end handle right copied %q, want %q", got, sentence)
+	}
+
+	// The end handle goes back to shrink the selection to its first word.
+	start, end, _ = tt.rt.touchSelectHandlePoints()
+	ex, ey = end.X+9, end.Y+11
+	tx, ty = selectableAt(t, tt, sentence, len("alpha"))
+	tt.TouchDown(4, ex, ey)
+	tt.TouchMove(4, tx, ty)
+	tt.Frame()
+	tt.TouchUp(4, tx, ty)
+	tt.Frame()
+	tt.Key(Cmd, KeyC)
+	if got := tt.Clipboard(); got != "alpha" {
+		t.Fatalf("shrinking from the end handle copied %q, want %q", got, "alpha")
+	}
+}
+
+// A Selectable container's handles drag its shared selection across
+// paragraphs with the mouse too, as the handles of a phone do under a
+// pointer.
+func TestTouchSelectionHandlesDragSharedRangeWithMouse(t *testing.T) {
+	tt := coreNewTester(func(c *context) {
+		coreColumn(c).Selectable().Padding(20).Gap(6).Children(func() {
+			coreText(c, "alpha beta")
+			coreText(c, "gamma delta")
+		})
+	}, 400, 180)
+	tt.Frame()
+	x, y := selectableAt(t, tt, "alpha beta", 7)
+	tt.TouchDown(1, x, y)
+	tt.Advance(520 * time.Millisecond)
+	tt.TouchUp(1, x, y)
+	tt.Frame()
+	if tt.rt.selection.scope == 0 || tt.rt.touchSelect.standalone != 0 {
+		t.Fatalf("the container did not hold a shared selection: %+v", tt.rt.selection)
+	}
+	_, end, ok := tt.rt.touchSelectHandlePoints()
+	if !ok {
+		t.Fatal("the shared selection has no handles")
+	}
+	ex, ey := end.X+9, end.Y+11
+	tx, ty := selectableAt(t, tt, "gamma delta", len("gamma delta"))
+	tt.Press(ex, ey)
+	if !tt.rt.touchSelect.dragMouse || tt.rt.touchSelect.handleDrag != handleEnd {
+		t.Fatalf("mouse pressing the end knob: mouse=%v handle=%d", tt.rt.touchSelect.dragMouse, tt.rt.touchSelect.handleDrag)
+	}
+	tt.Move(tx, ty)
+	tt.Frame()
+	tt.Release(tx, ty)
+	tt.Frame()
+	if tt.rt.touchSelect.dragMouse || tt.rt.touchSelect.handleDrag != handleNone {
+		t.Fatal("releasing the mouse did not let go of the handle")
+	}
+	tt.Key(Cmd, KeyC)
+	if got := tt.Clipboard(); got != "beta\ngamma delta" {
+		t.Fatalf("dragging the shared end handle copied %q, want %q", got, "beta\ngamma delta")
+	}
+
+	// The start handle then goes back to the first paragraph's first rune.
+	start, _, _ := tt.rt.touchSelectHandlePoints()
+	sx, sy := start.X-9, start.Y+11
+	ax, ay := selectableAt(t, tt, "alpha beta", 0)
+	tt.Press(sx, sy)
+	if tt.rt.touchSelect.handleDrag != handleStart {
+		t.Fatalf("mouse pressing the start knob holds handle %d", tt.rt.touchSelect.handleDrag)
+	}
+	tt.Move(ax, ay)
+	tt.Frame()
+	tt.Release(ax, ay)
+	tt.Frame()
+	tt.Key(Cmd, KeyC)
+	if got := tt.Clipboard(); got != "alpha beta\ngamma delta" {
+		t.Fatalf("dragging the shared start handle copied %q", got)
+	}
+}
+
+// Handles keep at least one rune selected: dragging either past the other
+// stops at its neighbour rather than inverting or emptying the range.
+func TestTouchSelectionHandlesKeepSelectionNonEmpty(t *testing.T) {
+	const sentence = "alpha beta"
+	tt := coreNewTester(func(c *context) {
+		coreColumn(c).Padding(20).Children(func() {
+			coreText(c, sentence).Selectable()
+		})
+	}, 360, 140)
+	tt.Frame()
+	x, y := selectableAt(t, tt, sentence, 7)
+	tt.TouchDown(1, x, y)
+	tt.Advance(520 * time.Millisecond)
+	tt.TouchUp(1, x, y)
+	tt.Frame()
+	start, end, _ := tt.rt.touchSelectHandlePoints()
+	// Drag the start knob past the end: only the last rune stays chosen.
+	rightX, rightY := selectableAt(t, tt, sentence, len(sentence))
+	tt.TouchDown(2, start.X-9, start.Y+11)
+	tt.TouchMove(2, rightX+30, rightY)
+	tt.Frame()
+	tt.TouchUp(2, rightX+30, rightY)
+	tt.Frame()
+	tt.Key(Cmd, KeyC)
+	if got := tt.Clipboard(); got != "a" {
+		t.Fatalf("dragging the start past the end left %q, want the last rune %q", got, "a")
+	}
+	// Drag the end knob past the start: it stops one rune after the start.
+	start, end, _ = tt.rt.touchSelectHandlePoints()
+	leftX, leftY := selectableAt(t, tt, sentence, 0)
+	tt.TouchDown(3, end.X+9, end.Y+11)
+	tt.TouchMove(3, leftX-30, leftY)
+	tt.Frame()
+	tt.TouchUp(3, leftX-30, leftY)
+	tt.Frame()
+	tt.Key(Cmd, KeyC)
+	if got := tt.Clipboard(); got != "a" {
+		t.Fatalf("dragging the end past the start changed the rune to %q", got)
+	}
+	if _, _, ok := tt.rt.touchSelectHandlePoints(); !ok {
+		t.Fatal("the one-rune selection lost its handles")
+	}
 }

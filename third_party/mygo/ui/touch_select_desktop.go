@@ -33,12 +33,21 @@ func (rt *engine) touchSelectEvent(ev *platform.SurfaceEvent) {
 				rt.touchSelectReleasePress(false)
 				st.owned = false
 			}
+			st.handleDrag, st.dragMouse = handleNone, false
 			st.down = false
 			return
 		}
 		st.down, st.finger = true, ev.ID
 		st.waiting, st.owned = false, false
 		st.x0, st.y0, st.x, st.y = x, y, x, y
+		if h := rt.touchSelectHandleAt(x, y); h != handleNone {
+			// A finger on a selection handle drags that end, not the text
+			// under it.
+			st.owned, st.handleDrag, st.dragMouse = true, h, false
+			rt.pointerX, rt.pointerY, rt.pointerIn = x, y, true
+			rt.requestFrame()
+			return
+		}
 		if st.active && !rt.hasVisibleTextSelection() {
 			// The selection already went out of sight with the focus.
 			rt.touchSelectClearData()
@@ -60,6 +69,12 @@ func (rt *engine) touchSelectEvent(ev *platform.SurfaceEvent) {
 			return
 		}
 		st.x, st.y = x, y
+		if st.handleDrag != handleNone && st.owned && !st.dragMouse {
+			rt.pointerX, rt.pointerY, rt.pointerIn = x, y, true
+			rt.touchSelectDragHandle(x, y)
+			rt.requestFrame()
+			return
+		}
 		if st.waiting {
 			if math.Hypot(float64(x-st.x0), float64(y-st.y0)) < touchSlop {
 				return
@@ -83,32 +98,41 @@ func (rt *engine) touchSelectEvent(ev *platform.SurfaceEvent) {
 		}
 	case platform.TouchUp:
 		if st.down && st.finger == ev.ID {
-			if st.waiting {
-				st.waiting = false
-				if rt.now().Sub(st.at) >= longPressDelay {
-					rt.touchSelectBegin(x, y)
-				} else if rt.hasVisibleTextSelection() {
-					// A quick tap over text is the mouse's caret press,
-					// not another touch selection: put the old one away.
-					rt.touchSelectClearData()
+			if st.handleDrag != handleNone && st.owned && !st.dragMouse {
+				rt.pointerX, rt.pointerY, rt.pointerIn = x, y, true
+				rt.touchSelectDragHandle(x, y)
+				st.handleDrag, st.owned, st.consume = handleNone, false, true
+				st.down, st.finger = false, 0
+			} else {
+				if st.waiting {
+					st.waiting = false
+					if rt.now().Sub(st.at) >= longPressDelay {
+						rt.touchSelectBegin(x, y)
+					} else if rt.hasVisibleTextSelection() {
+						// A quick tap over text is the mouse's caret press,
+						// not another touch selection: put the old one away.
+						rt.touchSelectClearData()
+					}
 				}
+				if st.owned && st.active {
+					// The lift is the last place the finger reached.
+					rt.touchSelectMove(x, y)
+				}
+				if st.owned {
+					rt.touchSelectReleasePress(true)
+					st.owned = false
+					st.consume = true
+				}
+				st.down, st.finger = false, 0
 			}
-			if st.owned && st.active {
-				// The lift is the last place the finger reached.
-				rt.touchSelectMove(x, y)
-			}
-			if st.owned {
-				rt.touchSelectReleasePress(true)
-				st.owned = false
-				st.consume = true
-			}
-			st.down, st.finger = false, 0
 		}
 		st.ids = slices.DeleteFunc(st.ids, func(id uint64) bool { return id == ev.ID })
 	case platform.TouchCancel:
 		if st.down && st.finger == ev.ID {
 			st.waiting = false
-			if st.owned {
+			if st.handleDrag != handleNone && st.owned && !st.dragMouse {
+				st.handleDrag, st.owned, st.consume = handleNone, false, st.active
+			} else if st.owned {
 				rt.touchSelectReleasePress(false)
 				st.owned = false
 				st.consume = st.active
@@ -280,5 +304,6 @@ func (rt *engine) touchSelectClearData() {
 	}
 	rt.touchSelect.active = false
 	rt.touchSelect.standalone = 0
+	rt.touchSelect.handleDrag, rt.touchSelect.dragMouse = handleNone, false
 	rt.requestFrame()
 }

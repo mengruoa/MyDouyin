@@ -124,6 +124,9 @@ func (rt *engine) paint(root *node, w, h, scale float32) {
 	if touch := touchFuncs.Load(); touch != nil {
 		touch.paint(rt, p)
 	}
+	if touchSelectLinked() {
+		rt.paintTouchSelectHandles(p)
+	}
 	if rt.insp.open {
 		rt.insp.paintHighlight(rt, p, h)
 	}

@@ -36,4 +36,9 @@ type touchSelectState struct {
 	// standalone is the paragraph selecting alone, with no Selectable
 	// container and its selection in its own editor, or 0.
 	standalone uint64
+	// handleDrag is the selection handle a finger or the mouse is dragging
+	// (handleStart or handleEnd), or handleNone. dragMouse says the mouse
+	// holds it rather than the selecting finger.
+	handleDrag int
+	dragMouse  bool
 }

@@ -16,3 +16,8 @@ func (rt *engine) touchSelectStep(time.Time)               {}
 func (rt *engine) touchSelectSwallows(platform.SurfaceEvent) bool {
 	return false
 }
+func (rt *engine) paintTouchSelectHandles(*Painter)                {}
+func (rt *engine) touchSelectMouseDown(float32, float32, int) bool { return false }
+func (rt *engine) touchSelectMouseMove(float32, float32) bool      { return false }
+func (rt *engine) touchSelectMouseUp(float32, float32, int) bool   { return false }
+func (rt *engine) touchSelectMouseCancel()                         {}
