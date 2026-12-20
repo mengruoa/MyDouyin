@@ -149,34 +149,6 @@ func TestDouyinLongArticleReaderScrollsToEnd(t *testing.T) {
 	}
 }
 
-// Article text is drawn as plain selectable paragraphs, not rich-text
-// paragraphs: a long paragraph with no blank line stays one whole block,
-// so every line of it is laid out and shown. Headings, quotes and fenced
-// code keep their own simple blocks.
-func TestArticleBlocksKeepLongParagraphWhole(t *testing.T) {
-	long := strings.Repeat("之后我俩也没顺理成章地聊起来，因为我那时候一直特别自卑，这个毛病怎么都改不了，但我还是想把整件事原原本本地说清楚。", 8)
-	md := "# 小标题\n\n" + long + "\n\n> 第一行引用\n> 第二行引用\n\n```\nvar answer = 42\n```\n\n最后一段。"
-	blocks := articleBlocks(md)
-	if len(blocks) != 5 {
-		t.Fatalf("articleBlocks returned %d blocks, want 5: %+v", len(blocks), blocks)
-	}
-	if blocks[0].kind != articleHeading || blocks[0].level != 1 || blocks[0].text != "小标题" {
-		t.Fatalf("heading block = %+v", blocks[0])
-	}
-	if blocks[1].kind != articleParagraph || blocks[1].text != long {
-		t.Fatalf("long paragraph was split or changed: got %d runes, want %d", len([]rune(blocks[1].text)), len([]rune(long)))
-	}
-	if blocks[2].kind != articleQuote || blocks[2].text != "第一行引用\n第二行引用" {
-		t.Fatalf("quote block = %+v", blocks[2])
-	}
-	if blocks[3].kind != articleCode || blocks[3].text != "var answer = 42" {
-		t.Fatalf("code block = %+v", blocks[3])
-	}
-	if blocks[4].kind != articleParagraph || blocks[4].text != "最后一段。" {
-		t.Fatalf("last paragraph = %+v", blocks[4])
-	}
-}
-
 // The author's posts endpoint returns the article as aweme_type 163 beside
 // the videos; TA的作品 keeps it, labels it 文章, and opens its text when
 // pressed rather than trying to play the background music as a video.

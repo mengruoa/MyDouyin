@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/markdown"
 
 	"douyin/internal/dy"
 )
@@ -15,6 +16,7 @@ import (
 type articleReaderState struct {
 	open   bool
 	v      dy.Video
+	md     markdown.Options
 	scroll ui.ScrollState
 }
 
@@ -52,88 +54,6 @@ func videoDisplayTitle(v dy.Video) string {
 		return v.Article.Title
 	}
 	return v.Desc
-}
-
-type articleBlockKind uint8
-
-const (
-	articleParagraph articleBlockKind = iota
-	articleHeading
-	articleQuote
-	articleCode
-)
-
-type articleBlock struct {
-	kind  articleBlockKind
-	level int
-	text  string
-}
-
-// articleBlocks splits an article's Markdown into the pieces it reads in:
-// paragraphs, headings, quotes and fenced code. The text itself is drawn
-// with ordinary selectable Text elements rather than a rich-text paragraph:
-// some Windows renderers cut a long rich paragraph short with an ellipsis,
-// while plain text lays every line out in full.
-func articleBlocks(md string) []articleBlock {
-	md = strings.ReplaceAll(md, "\r\n", "\n")
-	var out []articleBlock
-	var para []string
-	flush := func() {
-		if len(para) == 0 {
-			return
-		}
-		text := strings.TrimSpace(strings.Join(para, "\n"))
-		para = para[:0]
-		if text == "" {
-			return
-		}
-		kind := articleParagraph
-		if strings.HasPrefix(text, "> ") {
-			kind = articleQuote
-			lines := strings.Split(text, "\n")
-			for i := range lines {
-				lines[i] = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(lines[i]), ">"))
-			}
-			text = strings.Join(lines, "\n")
-		}
-		out = append(out, articleBlock{kind: kind, text: text})
-	}
-	lines := strings.Split(md, "\n")
-	for i := 0; i < len(lines); i++ {
-		line := lines[i]
-		trim := strings.TrimSpace(line)
-		if strings.HasPrefix(trim, "```") {
-			flush()
-			var code []string
-			for i++; i < len(lines) && !strings.HasPrefix(strings.TrimSpace(lines[i]), "```"); i++ {
-				code = append(code, lines[i])
-			}
-			if text := strings.TrimRight(strings.Join(code, "\n"), "\n"); text != "" {
-				out = append(out, articleBlock{kind: articleCode, text: text})
-			}
-			continue
-		}
-		if trim == "" {
-			flush()
-			continue
-		}
-		if strings.HasPrefix(trim, "#") {
-			level := 0
-			for level < len(trim) && trim[level] == '#' {
-				level++
-			}
-			if level <= 6 && level < len(trim) && (trim[level] == ' ' || trim[level] == '\t') {
-				flush()
-				if text := strings.TrimSpace(trim[level:]); text != "" {
-					out = append(out, articleBlock{kind: articleHeading, level: level, text: text})
-				}
-				continue
-			}
-		}
-		para = append(para, line)
-	}
-	flush()
-	return out
 }
 
 // articleDialog draws a 抖音文章 in a centred reader: its title, author,
@@ -195,35 +115,7 @@ func (a *app) articleDialog(c *ui.Context) {
 		ui.Scroll(c.Key("article-body")).Grow(1).MinHeight(0).FillWidth().TrackScroll(&a.article.scroll).Children(func() {
 			ui.Column(c.Key("article-content")).FillWidth().Gap(18).Children(func() {
 				if body != "" {
-					for i, block := range articleBlocks(body) {
-						text := block.text
-						switch block.kind {
-						case articleHeading:
-							size := float32(22)
-							switch block.level {
-							case 1:
-								size = 22
-							case 2:
-								size = 20
-							case 3:
-								size = 18
-							default:
-								size = 16.5
-							}
-							ui.Text(c.Key(fmt.Sprintf("article-heading-%d", i)), tl(text)).FontSize(size).FontWeight(700).
-								TextColor(pal.strong).Margin(4, 0, 0, 0).Selectable()
-						case articleQuote:
-							ui.Text(c.Key(fmt.Sprintf("article-quote-%d", i)), tl(text)).FontSize(15).TextColor(pal.muted).
-								BorderStartWidth(3).BorderColor(pal.accent).PaddingStart(12).Selectable()
-						case articleCode:
-							ui.Column(c.Key(fmt.Sprintf("article-code-%d", i))).FillWidth().Padding(12).Radius(8).
-								Background(pal.well).Children(func() {
-								ui.Text(c, tl(text)).Font("monospace").FontSize(13.5).TextColor(pal.text).Selectable()
-							})
-						default:
-							ui.Text(c.Key(fmt.Sprintf("article-para-%d", i)), tl(text)).FontSize(15).TextColor(pal.text).Selectable()
-						}
-					}
+					markdown.View(c, body, &a.article.md)
 				} else {
 					ui.Text(c, tl("这篇文章没有正文。")).FontSize(14).TextColor(pal.muted)
 				}
