@@ -309,6 +309,45 @@ func TestInstallUpdateJumpsDirectlyToLatestVersion(t *testing.T) {
 	}
 }
 
+// The Windows installer replaces the app and opens the new build itself. The
+// old app must quit without Relaunch: starting the executable while the
+// installer is still copying it is the flash-then-close race.
+func TestInstallUpdateHandsRelaunchToInstaller(t *testing.T) {
+	a := withRoots(&app{pages: []*page{stub("推荐", 1)}, posted: make(chan func(), 16)})
+	tt := newTester(a)
+	origRelaunch, origQuit := relaunchApp, quitApp
+	t.Cleanup(func() { relaunchApp, quitApp = origRelaunch, origQuit })
+	relaunched, quit := false, false
+	relaunchApp = func(_ ...string) { relaunched = true }
+	quitApp = func() { quit = true }
+
+	a.upd.found = &release{
+		Version: "0.5.0-alpha.6",
+		install: func(_ context.Context, progress func(done, total int64)) error {
+			progress(100, 100)
+			return errUpdateInstallerRelaunches
+		},
+	}
+	a.upd.dialogOpen = true
+	a.installUpdate()
+	deadline := time.After(2 * time.Second)
+	for !quit {
+		select {
+		case fn := <-a.posted:
+			fn()
+			tt.Frame()
+		case <-deadline:
+			t.Fatal("installer hand-off did not quit the old app")
+		}
+	}
+	if relaunched {
+		t.Fatal("the old app called Relaunch while the installer was replacing it")
+	}
+	if a.upd.err != "" || a.upd.busy || !a.upd.ready {
+		t.Fatalf("installer hand-off state: err=%q busy=%v ready=%v", a.upd.err, a.upd.busy, a.upd.ready)
+	}
+}
+
 func TestUpdateRecheckSupersedesReadyAndDialogRefresh(t *testing.T) {
 	t.Parallel()
 	a := withRoots(&app{pages: []*page{stub("推荐", 1)}, posted: make(chan func(), 16)})

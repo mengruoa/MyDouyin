@@ -192,9 +192,16 @@ func updateInstallerAsset(r ghRelease) (url, name string, size int64, ok bool) {
 	return "", "", 0, false
 }
 
+// errUpdateInstallerRelaunches says the downloaded installer now owns the
+// hand-off: it closes this app, replaces its files, and opens the new build
+// itself. The app must quit without calling Relaunch: starting the executable
+// while the installer is still copying would open the old or a half-replaced
+// build, which the installer's CloseApp then closes, leaving nothing running.
+var errUpdateInstallerRelaunches = errors.New("update installer relaunches the app")
+
 // runUpdateInstaller downloads the installer and runs it silently, as an
-// update does: it quits this app, replaces its files, and this app then quits
-// for it to go on (mygo's installer quits the app on /S).
+// update does: it quits this app, replaces its files, and opens the new
+// version once the files are in place.
 func runUpdateInstaller(ctx context.Context, url, name string, size int64, progress func(done, total int64)) error {
 	dir, err := os.UserCacheDir()
 	if err != nil {
@@ -252,14 +259,17 @@ func runUpdateInstaller(ctx context.Context, url, name string, size int64, progr
 		return err
 	}
 	// /S: silent, as mygo's installer reads an update: no pages, and it quits
-	// this app before it replaces its files.
+	// this app before it replaces its files. Our installer hook
+	// (scripts/installer.nsh) closes any early copy an older build may have
+	// started and opens the newly installed build at the end of a silent
+	// install.
 	cmd := exec.Command(path, "/S")
 	cmd.Dir = filepath.Dir(path)
 	if err := cmd.Start(); err != nil {
 		return err
 	}
 	go func() { _ = cmd.Wait() }()
-	return nil
+	return errUpdateInstallerRelaunches
 }
 
 // updateVerNewer reports whether tag names a version above current, both as

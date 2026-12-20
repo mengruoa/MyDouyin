@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -24,10 +25,9 @@ import (
 // in the top-right bar, and clicking it opens the release notes and install
 // dialog. A development build never checks.
 //
-// Installing leaves the running app as it is: the new version runs once the
-// app relaunches. So the download goes on behind the video once the dialog
-// is closed, and the app relaunches only when asked, opening what was
-// playing again where it was (#131).
+// On Windows the downloaded installer replaces the app: the old process
+// quits for it, and the installer opens the new build once the files are in
+// place. Other installs leave the running app as it is until it relaunches.
 
 // updateEvery is how often the app checks again while it runs.
 // updateStaleAfter is how long a cached update check stays fresh before
@@ -196,13 +196,22 @@ func (a *app) installUpdate() {
 		})
 		a.post(func() {
 			u.busy = false
-			if err != nil {
+			installerRelaunches := errors.Is(err, errUpdateInstallerRelaunches)
+			if err != nil && !installerRelaunches {
 				u.err = "更新没装上：" + err.Error()
 				return
 			}
 			u.found = r
 			u.checkedAt = time.Now()
 			u.ready = true
+			if installerRelaunches {
+				// The installer closes this process, copies the new files
+				// and opens the new build itself. Quit without Relaunch:
+				// starting the executable during the copy is the race that
+				// left a window flashing up and closing again.
+				a.quitUpdated()
+				return
+			}
 			if u.dialogOpen { // waited for in the dialog
 				a.relaunchUpdated()
 				return
@@ -220,6 +229,10 @@ const resumeFlag = "--resume="
 // pre-relaunch flushing without spawning a subprocess.
 var relaunchApp = mygo.App.Relaunch
 
+// quitApp is mygo.App.Quit, which tests may replace to observe the hand-off
+// to an installer that relaunches the app itself.
+var quitApp = mygo.App.Quit
+
 // relaunchUpdated starts the installed update, which opens the video the
 // window plays again. Flush pending debounced settings before relaunching so
 // a quick exit or stopGrace timeout cannot drop recent changes (#504).
@@ -228,6 +241,16 @@ func (a *app) relaunchUpdated() {
 		log.Printf("settings: flush before relaunch: %v", err)
 	}
 	relaunchApp(a.resumeArgs(os.Args[1:])...)
+}
+
+// quitUpdated flushes pending settings and quits for the update installer,
+// which starts the new build after replacing the files. It must not call
+// Relaunch: a second copy started during replacement races the installer.
+func (a *app) quitUpdated() {
+	if err := a.flushSettings(); err != nil {
+		log.Printf("settings: flush before update quit: %v", err)
+	}
+	quitApp()
 }
 
 // resumeArgs are the arguments args become for a relaunch: with resumeFlag

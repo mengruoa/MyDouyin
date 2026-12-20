@@ -10,6 +10,9 @@
     "*.svg",
     "icon.png"
   ],
+  "windows": {
+    "installerInclude": "scripts/installer.nsh"
+  },
   "updates": {
     "publicKey": "B7L0fiMl3NgA3GUVbRP8BQpLcQ2dQRgQYgwPjEd2164=",
     "url": "https://github.com/mengruoa/MyDouyin/releases",
