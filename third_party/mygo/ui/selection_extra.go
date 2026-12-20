@@ -18,13 +18,13 @@ func (e Element) HasTextSelection() bool {
 func (rt *engine) hasVisibleTextSelection() bool {
 	if sel := rt.selection; sel.scope != 0 && (sel.anchor.id != sel.caret.id || sel.anchor.at != sel.caret.at) {
 		f := rt.states[rt.focused]
-		if rt.windowFocus() && f != nil && f.textScope == sel.scope && f.flags&flagDisabled == 0 {
+		if rt.windowFocus() && f != nil && f.textScope == sel.scope && f.flags&flagDisabled == 0 && !f.transparent {
 			return true
 		}
 	}
 	for _, s := range rt.texts {
 		if s.editor != nil && s.flags&flagSelectable != 0 && s.flags&flagEditable == 0 &&
-			s.editor.anchor != s.editor.caret && rt.textSelectionVisible(s) {
+			!s.transparent && s.editor.anchor != s.editor.caret && rt.textSelectionVisible(s) {
 			return true
 		}
 	}

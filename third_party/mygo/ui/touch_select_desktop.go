@@ -161,7 +161,7 @@ func (rt *engine) touchSelectStep(now time.Time) {
 // a control took the point, which keeps an existing selection for its copy
 // action.
 func (rt *engine) touchSelectTarget(x, y float32) (target *state, control bool) {
-	for _, id := range rt.hitChain(x, y) {
+	for _, id := range rt.touchSelectHitChain(x, y) {
 		s := rt.states[id]
 		if s == nil || s.flags&(flagDisabled|flagInvisible) != 0 {
 			continue

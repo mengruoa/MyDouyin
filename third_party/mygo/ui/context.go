@@ -845,6 +845,9 @@ type state struct {
 	// invisible tells that the element showed nothing in the last frame,
 	// wherever it was: invisible, inert or hidden (InViewMargin).
 	invisible bool
+	// transparent tells that the element and what is inside it faded out
+	// with opacity or a pose, so selectable text in it shows no selection.
+	transparent bool
 	// truncated tells that MaxLines or SingleLine cut the element's text
 	// in the last frame, or text inside it (Truncated).
 	truncated bool

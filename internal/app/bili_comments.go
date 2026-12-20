@@ -157,7 +157,7 @@ func (a *app) biliCommentText(c *ui.Context, b *biliApp, f *biliCommentFeed, cm 
 		shown := ui.Column(c.Key("shown")).AlignItems(ui.Stretch)
 		shown.Children(func() { a.biliCommentRuns(c, b, cm, size, lines) })
 		if folded {
-			whole := ui.Column(c.Key("whole")).Absolute().Top(0).Left(0).Right(0).AlignItems(ui.Stretch).Opacity(0).PassThrough().AccessHidden(true)
+			whole := ui.Column(c.Key("whole")).Absolute().Top(0).Left(0).Right(0).AlignItems(ui.Stretch).Invisible().AccessHidden(true)
 			whole.Children(func() { a.biliCommentRuns(c, b, cm, size, 0) })
 			cut = whole.Bounds().H > shown.Bounds().H+1
 		}

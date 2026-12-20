@@ -1,11 +1,14 @@
 package app
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/ui"
+
+	"douyin/internal/bili"
 )
 
 // Holding a finger on a comment selects its text; dragging sideways extends
@@ -47,6 +50,73 @@ func TestTouchLongPressDragsAndCopiesCommentText(t *testing.T) {
 	}
 	if !tt.HasText(tl("文本已复制")) {
 		t.Fatalf("copying gave no confirmation: %q", tt.Texts())
+	}
+}
+
+// A folded long B站 comment keeps an invisible copy under it to measure how
+// tall it would be open. A finger must select the visible, folded paragraph:
+// choosing that measuring copy showed handles and 复制 with no highlighted
+// text at all.
+func TestFoldedBiliCommentSelectionHighlightsVisibleText(t *testing.T) {
+	const content = "alpha beta gamma delta epsilon zeta eta theta\n第二行\n第三行\n第四行\n第五行\n第六行\n第七行藏在折叠后面"
+	svc := &stubBiliService{}
+	svc.commentsFn = func(context.Context, int64, string, int) (bili.CommentPage, error) {
+		return bili.CommentPage{Items: []bili.Comment{{
+			RPID: 901, MID: 77, Author: "图灵的猫", Content: content,
+		}}}, nil
+	}
+	a, tt := newBiliPlayingApp(t, svc)
+	a.bili.player.drawerTab = biliDrawerTabComments
+	tt.SetSize(1275, 836)
+	tt.Frame()
+	tt.Frame()
+	if _, ok := tt.Find("展开"); !ok {
+		t.Fatalf("the long comment offers no 展开: %q", tt.Texts())
+	}
+	if _, ok := tt.Find("收起"); ok {
+		t.Fatalf("the long comment should be folded: %q", tt.Texts())
+	}
+	r, ok := tt.Find(content)
+	if !ok || r.W <= 0 || r.H <= 0 {
+		t.Fatalf("the folded comment is not drawn: %+v, %q", r, tt.Texts())
+	}
+	before := tt.Image()
+	beforePix, stride := append([]byte(nil), before.Pix...), before.Stride
+
+	// Hold the first word, at the top left of the visible paragraph.
+	tt.TouchDown(21, r.X+3, r.Y+10)
+	tt.Advance(touchHold + 60*time.Millisecond)
+	tt.Frame()
+	if !tt.HasText("复制") {
+		t.Fatalf("the folded comment's selection has no copy action: %q", tt.Texts())
+	}
+	after := tt.Image()
+	changed := 0
+	x0, x1 := int(r.X+2), int(r.X+min(r.W-2, 28))
+	y0, y1 := int(r.Y+3), int(r.Y+min(r.H-3, 20))
+	for y := y0; y < y1; y++ {
+		for x := x0; x < x1; x++ {
+			i := y*stride + x*4
+			if i+3 >= len(after.Pix) || i+3 >= len(beforePix) {
+				continue
+			}
+			if after.Pix[i] != beforePix[i] || after.Pix[i+1] != beforePix[i+1] ||
+				after.Pix[i+2] != beforePix[i+2] || after.Pix[i+3] != beforePix[i+3] {
+				changed++
+			}
+		}
+	}
+	if changed < 10 {
+		t.Fatalf("the folded comment shows handles but no highlight over its visible text: only %d pixels changed in %v", changed, r)
+	}
+	tt.TouchUp(21, r.X+3, r.Y+10)
+	tt.Frame()
+	if err := tt.Click("复制"); err != nil {
+		t.Fatalf("click 复制: %v", err)
+	}
+	tt.Frame()
+	if got := tt.Clipboard(); got != "alpha" {
+		t.Fatalf("copying from the folded comment got %q, want the highlighted word %q", got, "alpha")
 	}
 }
 

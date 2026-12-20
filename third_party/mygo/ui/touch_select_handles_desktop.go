@@ -7,6 +7,29 @@ package ui
 // targets are on phones.
 const touchSelectHandleReach = 18
 
+// touchSelectHitChain is the hit chain under x, y leaving out elements faded
+// out to nothing. Those can still take a pointer for controls that fade in
+// and out, but their invisible text is no text a finger can choose: a
+// measuring copy under a folded paragraph would otherwise take the press
+// and show handles with no highlight over them.
+func (rt *engine) touchSelectHitChain(x, y float32) []uint64 {
+	for i := len(rt.hits) - 1; i >= 0; i-- {
+		h := &rt.hits[i]
+		if h.st.transparent || !rt.contains(h.st, h.r, x, y) {
+			continue
+		}
+		var chain []uint64
+		for s := h.st; s != nil; s = rt.states[s.parent] {
+			chain = append(chain, s.id)
+			if s.parent == 0 {
+				break
+			}
+		}
+		return chain
+	}
+	return nil
+}
+
 // touchSelectHandlePoints returns where the teardrops of the current finger
 // selection hang: the start and end carets' bottom points, in window DIPs.
 func (rt *engine) touchSelectHandlePoints() (start, end Point, ok bool) {

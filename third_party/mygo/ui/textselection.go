@@ -99,7 +99,7 @@ func (e *node) prepareSelectable() {
 // (absolute children paint last). Inline children are already in their
 // paragraph's text, and must not be copied a second time.
 func (rt *engine) collectSelectable(e *node, hidden bool) {
-	hidden = hidden || e.flags&(flagInvisible|flagInert) != 0 || e.hidden || e.ignoreInput
+	hidden = hidden || e.flags&(flagInvisible|flagInert) != 0 || e.hidden || e.ignoreInput || e.st.transparent
 	if !hidden && e.kind == kindText && !e.isInline() && e.st.flags&flagDisabled == 0 && e.flags&flagSelectable != 0 {
 		rt.texts = append(rt.texts, e.st)
 	}
@@ -147,7 +147,7 @@ func (rt *engine) textSelectionIncludes(id uint64) bool {
 }
 
 func (rt *engine) textSelectionVisible(s *state) bool {
-	if !rt.windowFocus() || s.flags&flagDisabled != 0 {
+	if !rt.windowFocus() || s.flags&flagDisabled != 0 || s.transparent {
 		return false
 	}
 	if s.textScope == 0 {
@@ -276,7 +276,7 @@ func textUnit(s *state, at, unit int) (int, int) {
 }
 
 func (rt *engine) pressTextSelection(s *state, x, y float32, mods Modifiers, clicks int) bool {
-	if s.flags&flagDisabled != 0 {
+	if s.flags&flagDisabled != 0 || s.transparent {
 		return false
 	}
 	scope := s.textScope

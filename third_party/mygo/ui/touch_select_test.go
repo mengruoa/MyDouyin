@@ -504,3 +504,50 @@ func TestTouchSelectionHandlesKeepSelectionNonEmpty(t *testing.T) {
 		t.Fatal("the one-rune selection lost its handles")
 	}
 }
+
+// A transparent copy of a paragraph, as a folded long comment keeps under it
+// to measure its full height, is not the text a finger selects. Choosing the
+// copy made handles show over it with no highlight, because it painted
+// nothing to highlight.
+func TestTouchSelectionIgnoresTransparentMeasuringCopy(t *testing.T) {
+	const full = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda"
+	var shown, hidden *node
+	tt := coreNewTester(func(c *context) {
+		coreColumn(c).Fill().Padding(20).Children(func() {
+			shown = coreText(c, full).Selectable().MaxLines(1)
+			whole := coreColumn(c).Absolute().Top(20).Left(20).Opacity(0).PassThrough().AccessHidden(true)
+			whole.Children(func() {
+				hidden = coreText(c, full).Selectable()
+			})
+		})
+	}, 500, 160)
+	tt.Frame()
+	if shown == nil || hidden == nil {
+		t.Fatal("the shown and measuring copies were not built")
+	}
+	hs := tt.rt.states[hidden.id]
+	if hs == nil || !hs.transparent {
+		t.Fatal("the measuring copy was not recorded as transparent")
+	}
+	for _, s := range tt.rt.texts {
+		if s.id == hidden.id {
+			t.Fatal("the transparent measuring copy was collected as selectable text")
+		}
+	}
+	x, y := selectableAt(t, tt, full, 8)
+	tt.TouchDown(1, x, y)
+	tt.Advance(520 * time.Millisecond)
+	if tt.rt.focused != shown.id {
+		t.Fatalf("the long press focused %d, want the shown paragraph %d rather than the transparent copy %d", tt.rt.focused, shown.id, hidden.id)
+	}
+	if !tt.rt.touchSelect.active || !tt.rt.hasVisibleTextSelection() {
+		t.Fatal("the shown paragraph did not keep a visible selection")
+	}
+	if _, _, ok := tt.rt.touchSelectHandlePoints(); !ok {
+		t.Fatal("the visible selection has no handles")
+	}
+	tt.Key(Cmd, KeyC)
+	if got := tt.Clipboard(); got != "beta" {
+		t.Fatalf("the long press copied %q, want %q", got, "beta")
+	}
+}

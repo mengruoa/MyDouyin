@@ -1792,6 +1792,7 @@ func (rt *engine) commitElement(e *node, clip Rect, hidden bool) {
 	// painter takes it: a web view noted under it shows none of its page
 	// where nothing of the element paints.
 	rt.commitFade *= e.fade()
+	s.transparent = rt.commitFade <= 0.001
 	e.world = e.transformAt(e.x, e.y)
 	var base scene.Affine
 	if e.parent != nil && e != e.c.overlay {
