@@ -11,7 +11,7 @@ import (
 // douyinShell is the touch player shell's data for a 抖音 video (shell.go): the
 // mode as it is, drawn by the shell instead of by caption, rail and bar.
 func (a *app) douyinShell(p *page, s *slot) shellData {
-	if s.v.IsAlbum() {
+	if galleryPost(s.v) {
 		return a.douyinAlbumShell(p, s)
 	}
 	d := shellData{
@@ -262,10 +262,15 @@ func (a *app) douyinShell(p *page, s *slot) shellData {
 // definition, subtitles, chapters, speed and 稍后再看 are a video's.
 func (a *app) douyinAlbumShell(p *page, s *slot) shellData {
 	_, index := s.photoAt()
+	desc, fullLabel := s.v.Desc, "完整内容"
+	article := s.v.IsArticle()
+	if s.v.IsArticle() {
+		desc, fullLabel = a.articleIntro(s), "展开全文"
+	}
 	return shellData{
 		Author:        s.v.Author,
 		Date:          ago(s.v.Created, time.Now()),
-		Desc:          s.v.Desc,
+		Desc:          desc,
 		Avatar:        s.v.Avatar,
 		Likes:         s.v.Likes,
 		Comments:      s.v.Comments,
@@ -288,15 +293,20 @@ func (a *app) douyinAlbumShell(p *page, s *slot) shellData {
 			a.avatar(c, vid, s.v.Avatar, s.v.Author, size)
 		},
 		Caption: func(c *ui.Context, key string, lines int, hovered *bool) ui.Element {
-			return a.descTextAt(c, key, p, s, s.v.Desc, 13.5, lines, ui.RGBA(255, 255, 255, 0.88), white, hovered)
+			return a.descTextAt(c, key, p, s, desc, 13.5, lines, ui.RGBA(255, 255, 255, 0.88), white, hovered)
 		},
 		// A 图文 post's caption can outgrow even the unfolded lines: the
 		// circled ellipsis beside 展开/收起 opens all of it in a centred
 		// window. Ordinary videos keep their own caption without it.
 		OnDescFull: func() {
+			if s.v.IsArticle() {
+				a.openArticle(s.v)
+				return
+			}
 			a.albumDescOpen, a.albumDescSlot = true, s
 		},
-		DescFullLabel: "完整内容",
+		DescFullLabel:  fullLabel,
+		DescFullAlways: article,
 
 		OnToggle:  a.toggle,
 		OnLike:    func() { a.like(s) },

@@ -73,10 +73,6 @@ func (a *app) openVideoByID(id string, fetch func(string) (dy.Video, error)) {
 				a.toast = "打不开这个视频：" + err.Error()
 				return
 			}
-			if v.IsArticle() {
-				a.openArticle(v)
-				return
-			}
 			a.open(&page{title: "视频", done: true, list: []*slot{{v: v}}})
 		})
 	}()

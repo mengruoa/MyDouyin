@@ -64,36 +64,46 @@ func openMusic(ctx context.Context, url string, opts media.StreamOptions, start,
 	return m, nil
 }
 
-// prepareAlbum opens s, a 图文 post: its music, if it has any, within
-// albumMusicWait; without it the pictures show silent. A post from the disk
-// cache is read again first, its addresses signed long ago.
+// prepareAlbum opens s, a 图文 post or an article: its music, if it has any,
+// within albumMusicWait; without it the pictures show silent. A post from the
+// disk cache is read again first, its addresses signed long ago. An article
+// reads its detail first for the complete Markdown and all its pictures; the
+// pictures then play as the same slideshow as a 图文 post's.
 func (a *app) prepareAlbum(ctx context.Context, s *slot) {
 	gen, v, cached, open := s.loadGen, s.v, s.cached, a.openMusic
 	opts := a.vodOptions(v)
 	cancel := s.cancel
 	go func() {
 		var fresh *dy.Video
-		if cached && v.ID != "" && a.c != nil && !a.isTikTok() {
-			if fv, err := a.c.Video(v.ID); err == nil && fv.IsAlbum() {
-				v, fresh = fv, &fv
-			}
-		}
-		// TikTok's lists leave out the music's address; its item detail has it.
-		if a.isTikTok() && a.tt != nil && v.ID != "" && v.Album.MusicURL == "" {
-			if fv, err := a.tt.Video(v.ID); err == nil && fv.IsAlbum() && fv.Album.MusicURL != "" {
-				v, fresh = fv, &fv
-			} else if err != nil {
-				log.Printf("tiktok: detail of photo post %s: %v", v.ID, err)
-			}
-		}
 		var music musicPlayer
 		var err error
-		if al := v.Album; al.MusicURL != "" && open != nil {
-			mctx, mcancel := context.WithTimeout(ctx, albumMusicWait)
-			music, err = open(mctx, al.MusicURL, opts, al.MusicStart, al.MusicEnd)
-			mcancel()
-			if g := al.MusicGain(); music != nil && g < 1 {
-				music = quieterMusic{music, g}
+		if v.IsArticle() {
+			if v.ID != "" && a.c != nil && !a.isTikTok() {
+				if fv, ferr := a.c.Video(v.ID); ferr == nil && fv.IsArticle() {
+					v, fresh = fv, &fv
+				}
+			}
+		} else {
+			if cached && v.ID != "" && a.c != nil && !a.isTikTok() {
+				if fv, ferr := a.c.Video(v.ID); ferr == nil && fv.IsAlbum() {
+					v, fresh = fv, &fv
+				}
+			}
+			// TikTok's lists leave out the music's address; its item detail has it.
+			if a.isTikTok() && a.tt != nil && v.ID != "" && v.Album.MusicURL == "" {
+				if fv, ferr := a.tt.Video(v.ID); ferr == nil && fv.IsAlbum() && fv.Album.MusicURL != "" {
+					v, fresh = fv, &fv
+				} else if ferr != nil {
+					log.Printf("tiktok: detail of photo post %s: %v", v.ID, ferr)
+				}
+			}
+			if al := v.Album; al.MusicURL != "" && open != nil {
+				mctx, mcancel := context.WithTimeout(ctx, albumMusicWait)
+				music, err = open(mctx, al.MusicURL, opts, al.MusicStart, al.MusicEnd)
+				mcancel()
+				if g := al.MusicGain(); music != nil && g < 1 {
+					music = quieterMusic{music, g}
+				}
 			}
 		}
 		a.post(func() {
@@ -106,6 +116,7 @@ func (a *app) prepareAlbum(ctx context.Context, s *slot) {
 			}
 			if fresh != nil {
 				s.v = *fresh
+				s.articleIntro = ""
 			}
 			s.cached, s.loading, s.cancel = false, false, nil
 			cancel()
@@ -171,19 +182,28 @@ func (c *albumClock) show(i int, now time.Time) {
 	}
 }
 
-// albumOpen reports whether s is a 图文 post prepared to play.
-func (s *slot) albumOpen() bool { return s.album && s.v.IsAlbum() }
+// galleryPost reports whether v plays as a slideshow in the short-video
+// player: a 图文 post's pictures, or an article's inline pictures. An
+// article's whole text is not played; its 更多 menu expands the reader.
+func galleryPost(v dy.Video) bool { return v.IsAlbum() || v.IsArticle() }
+
+// albumOpen reports whether s is a 图文 post or an article prepared to play.
+func (s *slot) albumOpen() bool { return s.album && galleryPost(s.v) }
 
 // opened reports whether s has what plays it: a player, or a 图文 post's
 // slideshow (whose music may be none).
 func (s *slot) opened() bool { return s.vp != nil || s.album }
 
-// photos is s's pictures; nil for a video.
+// photos is s's pictures; nil for a video. An article's are the pictures in
+// its Markdown, or its cover when it has none.
 func (s *slot) photos() []dy.Photo {
-	if !s.v.IsAlbum() {
-		return nil
+	if s.v.IsAlbum() {
+		return s.v.Album.Photos
 	}
-	return s.v.Album.Photos
+	if s.v.IsArticle() {
+		return s.v.Article.Images
+	}
+	return nil
 }
 
 // photoAt is s's picture shown, clamped to those it has.
@@ -237,10 +257,10 @@ func (a *app) syncPhotos(p *page) {
 		return
 	}
 	if p != nil && p.plays() {
-		if p.idx >= 0 && p.idx < len(p.list) && p.list[p.idx].v.IsAlbum() {
+		if p.idx >= 0 && p.idx < len(p.list) && galleryPost(p.list[p.idx].v) {
 			return
 		}
-		if p.idx+1 >= 0 && p.idx+1 < len(p.list) && p.list[p.idx+1].v.IsAlbum() {
+		if p.idx+1 >= 0 && p.idx+1 < len(p.list) && galleryPost(p.list[p.idx+1].v) {
 			return
 		}
 	}
@@ -266,8 +286,14 @@ func (a *app) refreshAlbum(s *slot) {
 	go func() {
 		v, err := a.c.Video(id)
 		a.post(func() {
-			if err == nil && v.IsAlbum() && s.v.ID == id {
-				s.v.Album = v.Album
+			if err == nil && s.v.ID == id {
+				switch {
+				case v.IsAlbum() && s.v.IsAlbum():
+					s.v.Album = v.Album
+				case v.IsArticle() && s.v.IsArticle():
+					s.v.Article = v.Article
+					s.articleIntro = ""
+				}
 			}
 		})
 	}()
@@ -519,7 +545,7 @@ func (a *app) syncClip() {
 		}
 	case (a.albumPlaying(s) || c.replay) != c.pl.vp.Playing():
 		if a.albumPlaying(s) || c.replay {
-			c.pl.play(s.v.Album.MusicURL == "")
+			c.pl.play(s.v.Album != nil && s.v.Album.MusicURL == "")
 		} else {
 			c.pl.pause()
 		}
@@ -886,8 +912,8 @@ func (a *app) albumControls(c *ui.Context, s *slot, w, alpha float32, active boo
 func albumCount(s *slot) string {
 	_, i := s.photoAt()
 	text := fmt.Sprintf("%d / %d", i+1, len(s.photos()))
-	if t := s.v.Album.MusicTitle; t != "" && s.v.Album.MusicURL != "" {
-		text += "  ♪ " + t
+	if al := s.v.Album; al != nil && al.MusicTitle != "" && al.MusicURL != "" {
+		text += "  ♪ " + al.MusicTitle
 	}
 	return text
 }
@@ -944,7 +970,7 @@ func photoName(n, i int, ext string) string {
 // saveShownPhoto downloads the picture of s shown to its post's folder in
 // Downloads, Downloads/抖音-<author>-<id>/, where save puts them all.
 func (a *app) saveShownPhoto(s *slot) {
-	if s.saved == "保存中…" || !s.v.IsAlbum() {
+	if s.saved == "保存中…" || !galleryPost(s.v) {
 		return
 	}
 	downloads, err := downloadsDir()

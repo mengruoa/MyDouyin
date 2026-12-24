@@ -31,6 +31,20 @@ var (
 	dyLiveHeaders  = map[string]string{"Referer": "https://live.douyin.com/", "User-Agent": "Mozilla/5.0"}
 )
 
+// dyVideoHeadersFor adds the account cookie a private post's CDN requires.
+func dyVideoHeadersFor(c *dy.Client, v dy.Video) map[string]string {
+	cookie := c.MediaCookie(v)
+	if cookie == "" {
+		return dyVideoHeaders
+	}
+	h := make(map[string]string, len(dyVideoHeaders)+1)
+	for k, val := range dyVideoHeaders {
+		h[k] = val
+	}
+	h["Cookie"] = cookie
+	return h
+}
+
 // dyAPI is the subset of *dy.Client used by feeds, personal center, search, live rooms, and follow writes.
 type dyAPI interface {
 	Feed() ([]dy.Video, error)
@@ -1165,7 +1179,7 @@ func (m *dyMode) Play(ctx context.Context, scope *PlayScope, req PlayRequest) (P
 		return s, nil
 	}
 	s := shortSession(m.e, ModeDouyin, v, m.signedIn())
-	if err := playVOD(ctx, scope, &s, v, req.Quality, m.e.settings.Get().PreferredQuality, media.StreamOptions{Headers: dyVideoHeaders}); err != nil {
+	if err := playVOD(ctx, scope, &s, v, req.Quality, m.e.settings.Get().PreferredQuality, media.StreamOptions{Headers: dyVideoHeadersFor(m.c, v)}); err != nil {
 		return PlaySession{}, dyErr(err)
 	}
 	if mix {

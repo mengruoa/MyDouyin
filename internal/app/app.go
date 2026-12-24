@@ -96,6 +96,7 @@ type slot struct {
 	descOpen        bool
 	descScroll      ui.ScrollState
 	descMeasured    string
+	articleIntro    string // an article's readable text in the caption, from its complete Markdown
 }
 
 // players are what plays a video once it is opened: vp shows it, ap plays
@@ -3255,10 +3256,6 @@ func (a *app) earlierEpisodes(sh *sheet) {
 func (a *app) playSheetVideo(sh *sheet, t sheetTab, i int) {
 	f := sh.feed(t)
 	f.stepUp, f.stepUpPage, f.stepUpFrom = false, nil, ""
-	if vs, _, _, _ := f.videos(); i >= 0 && i < len(vs) && vs[i].IsArticle() {
-		a.openArticle(vs[i])
-		return
-	}
 	if p := a.cur(); p == f.page && p.plays() && i < len(p.list) {
 		p.idx, p.emptyBatches, a.paused = i, 0, false
 		a.followSheet(p.list[i], sh)
@@ -4196,10 +4193,6 @@ func (a *app) empty(p *page) {
 
 // play plays p's video i, from its covers.
 func (a *app) play(p *page, i int) {
-	if p != nil && i >= 0 && i < len(p.list) && p.list[i].v.IsArticle() {
-		a.openArticle(p.list[i].v)
-		return
-	}
 	p.idx, p.playing, a.paused, a.sheet = i, true, false, nil
 	if a.mode == modeDouyin {
 		a.resetModeSpeedToDefault(modeDouyin)
@@ -4340,9 +4333,6 @@ func (a *app) back() {
 
 func (a *app) prepare(s *slot) {
 	s.gone = false // back in range while still loading: keep what arrives
-	if s.v.IsArticle() {
-		return // read in the article window, never opened as a player
-	}
 	if s.loading || s.opened() || s.err != nil {
 		return
 	}
@@ -4368,7 +4358,7 @@ func (a *app) prepare(s *slot) {
 		}()
 		return
 	}
-	if s.v.IsAlbum() {
+	if galleryPost(s.v) {
 		a.prepareAlbum(ctx, s)
 		return
 	}
@@ -5219,18 +5209,6 @@ func syncWorksScroll(f *sheetFeed, idx int) {
 }
 
 func (a *app) moveVideo(p *page, i, d int, now time.Time) {
-	// 抖音文章 sit in the same list as videos but open in their reader, not
-	// the player: stepping through the feed passes over them.
-	orig := i
-	for d != 0 && i >= 0 && i < len(p.list) && p.list[i].v.IsArticle() {
-		i += d
-	}
-	if i < 0 || i >= len(p.list) {
-		if orig >= 0 && orig < len(p.list) {
-			return // only articles lie that way
-		}
-		i = orig // an index outside the list had its own meaning before
-	}
 	if p.worksFeed != nil && p.worksFeed.page == p {
 		p.worksFeed.stepUp, p.worksFeed.stepUpPage, p.worksFeed.stepUpFrom = false, nil, ""
 	}
@@ -5478,9 +5456,6 @@ func (a *app) advanceAfterFrame(p *page, s *slot) {
 			return
 		}
 		next := p.idx + d
-		for next >= 0 && next < len(p.list) && p.list[next].v.IsArticle() {
-			next += d
-		}
 		if next < 0 || next >= len(p.list) {
 			// No playable video remains in that direction: the current one plays again.
 			a.seek(s, 0)
@@ -5511,7 +5486,7 @@ func (a *app) seekBuffering(s *slot, at time.Duration, now time.Time) (show bool
 		s.seekWait, s.seekLanded = false, false
 		return false, 0
 	}
-	if !s.opened() || s.v.Live != nil || s.v.IsAlbum() || s.err != nil || (s.vp != nil && s.vp.Err() != nil) {
+	if !s.opened() || s.v.Live != nil || galleryPost(s.v) || s.err != nil || (s.vp != nil && s.vp.Err() != nil) {
 		return false, 0
 	}
 	stillSeeking := s.seeking || (s.live != nil && s.live.Seeking())

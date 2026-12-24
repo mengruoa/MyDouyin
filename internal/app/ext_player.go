@@ -396,7 +396,7 @@ func (a *app) dyHandoff() {
 		return
 	}
 	s := p.list[p.idx]
-	if s.v.IsAlbum() {
+	if galleryPost(s.v) {
 		return
 	}
 	if s.vp == nil {

@@ -202,7 +202,7 @@ var keyActions = [actCount]keyAction{
 		a.toast = onOff(a.autoNext, "已开启连播", "已关闭连播")
 	}},
 	actDanmaku: {"danmaku", scopeDouyin, "开启/关闭弹幕", key1(ui.KeyB), func(a *app, s *slot) {
-		if s.v.IsAlbum() {
+		if galleryPost(s.v) {
 			a.indicate("图文不支持弹幕", "")
 			return
 		}
@@ -878,7 +878,7 @@ func (a *app) shownVideo() *slot {
 func (a *app) seekBy() func(d time.Duration) {
 	switch a.mode {
 	case modeDouyin, modeTikTok:
-		if s := a.shownVideo(); s != nil && s.v.Live == nil && !s.v.IsAlbum() {
+		if s := a.shownVideo(); s != nil && s.v.Live == nil && !galleryPost(s.v) {
 			return func(d time.Duration) { a.seek(s, s.at()+d) }
 		}
 	case modeHongguo:
@@ -1205,7 +1205,7 @@ func (a *app) liveShowing() bool {
 // which has no speed.
 func (a *app) albumShowing() bool {
 	s := a.shownVideo()
-	return s != nil && s.v.IsAlbum()
+	return s != nil && galleryPost(s.v)
 }
 
 // noSpeed says why the speed keys do nothing here, if they do nothing.

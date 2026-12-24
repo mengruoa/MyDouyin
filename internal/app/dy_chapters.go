@@ -239,7 +239,7 @@ func (a *app) toggleChaptersMenu() {
 // chaptersMenu draws the player-bar chapter split pill and its scrollable
 // chapter list popover for Douyin videos that carry chapter_list metadata.
 func (a *app) chaptersMenu(c *ui.Context, s *slot, at time.Duration, w float32) {
-	if s == nil || s.v.Live != nil || s.v.IsAlbum() || len(s.v.Chapters) == 0 {
+	if s == nil || s.v.Live != nil || galleryPost(s.v) || len(s.v.Chapters) == 0 {
 		return
 	}
 	pos := at

@@ -7,6 +7,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
+	"github.com/egoist/mygo/ui/markdown/parser"
 
 	"douyin/internal/dy"
 )
@@ -16,35 +17,156 @@ import (
 type articleReaderState struct {
 	open   bool
 	v      dy.Video
-	md     markdown.Options
+	md     *markdown.Options
 	scroll ui.ScrollState
+	resume bool // this reader paused an article playing in the player
 }
 
-// openArticle shows v's text in the reader window. An article from a list
-// already carries its body; one without it is refreshed from its detail.
+// openArticle expands v's whole article in the reader window, from the
+// circled ellipsis at the lower right of the player's caption. The article
+// plays as a 图文-style slideshow of its pictures while the caption shows
+// only part of its text; the complete article is shown here. A list entry
+// carries only Douyin's preview (its markdown ends in an ellipsis), so the
+// detail is read again to show the whole article.
 func (a *app) openArticle(v dy.Video) {
 	if !v.IsArticle() {
 		return
 	}
-	a.article.open, a.article.v, a.article.scroll = true, v, ui.ScrollState{}
-	if strings.TrimSpace(v.Article.Markdown) == "" && v.ID != "" && a.c != nil {
-		id := v.ID
-		go func() {
-			fresh, err := a.c.Video(id)
-			if err != nil || !fresh.IsArticle() {
-				return
-			}
-			a.post(func() {
-				if a.article.open && a.article.v.ID == id {
-					a.article.v = fresh
-				}
-			})
-		}()
+	resume := false
+	if s := a.shownVideo(); s != nil && s.v.IsArticle() && s.v.ID == v.ID && s.albumOpen() && !a.paused {
+		a.paused = true
+		a.sync()
+		resume = true
 	}
+	a.article = articleReaderState{
+		open: true, v: v, resume: resume,
+		md: &markdown.Options{LoadImage: a.loadArticleImage},
+	}
+	a.readArticleBody(v.ID)
+}
+
+// readArticleBody replaces the preview shown for id with its full detail.
+// The preview stays readable while the request runs, and if it fails.
+func (a *app) readArticleBody(id string) {
+	if id == "" || a.c == nil {
+		return
+	}
+	go func() {
+		fresh, err := a.c.Video(id)
+		if err != nil || !fresh.IsArticle() {
+			return
+		}
+		a.post(func() {
+			if a.article.open && a.article.v.ID == id {
+				a.article.v = fresh
+			}
+		})
+	}()
 }
 
 func (a *app) closeArticle() {
-	a.article.open, a.article.v = false, dy.Video{}
+	if !a.article.open {
+		return
+	}
+	a.article.open = false
+	a.finishArticle()
+}
+
+// finishArticle lets the slideshow go on once the expanded reader closes.
+func (a *app) finishArticle() {
+	resume := a.article.resume
+	a.article.v, a.article.md, a.article.resume = dy.Video{}, nil, false
+	a.article.scroll = ui.ScrollState{}
+	if resume {
+		a.paused = false
+		a.sync()
+	}
+}
+
+const articleImageEdge = 1600
+
+// loadArticleImage fetches and decodes one picture from an article for the
+// Markdown view. Pictures are kept at up to 1600 px on the long side: sharp
+// in the reader and on high-density displays without holding a 2340 px
+// source's full decoded pixels for every inline picture.
+func (a *app) loadArticleImage(rawURL string) (ui.ImageSource, error) {
+	fetch := a.fetchImage
+	if a.img != nil && a.img.fetch != nil {
+		fetch = a.img.fetch
+	}
+	if fetch == nil {
+		return nil, fmt.Errorf("文章图片加载不可用")
+	}
+	data, err := fetch(rawURL)
+	if err != nil {
+		return nil, err
+	}
+	bmp, _, err := decodePictureEdgeBytes(data, articleImageEdge)
+	if err != nil {
+		return nil, err
+	}
+	return bmp, nil
+}
+
+const articleIntroMax = 480
+
+// articlePreviewText is the readable text of an article's Markdown: its
+// headings and paragraphs, without pictures, list markers or emphasis. It is
+// what the player's caption shows before the full article is expanded.
+func articlePreviewText(md string) string {
+	doc := parser.New(parser.Default)
+	doc.Set(md)
+	var out strings.Builder
+	for i := 0; i < doc.Len(); i++ {
+		switch doc.Block(i).Kind {
+		case parser.Paragraph, parser.Heading:
+		default:
+			continue
+		}
+		in := doc.Inlines(i)
+		var para strings.Builder
+		for k := 0; k < len(in); k++ {
+			if in[k].Kind == parser.Image {
+				k = in[k].Next - 1
+				continue
+			}
+			para.WriteString(parser.PlainText(in[k : k+1]))
+		}
+		text := strings.Join(strings.Fields(para.String()), " ")
+		if text == "" {
+			continue
+		}
+		if out.Len() > 0 {
+			out.WriteByte(' ')
+		}
+		out.WriteString(text)
+	}
+	text := out.String()
+	if runes := []rune(text); len(runes) > articleIntroMax {
+		text = string(runes[:articleIntroMax]) + "…"
+	}
+	return text
+}
+
+// articleIntro is s's article as the player's caption shows it: part of the
+// article itself, computed once from its complete text.
+func (a *app) articleIntro(s *slot) string {
+	if s == nil || !s.v.IsArticle() {
+		return ""
+	}
+	if s.articleIntro != "" {
+		return s.articleIntro
+	}
+	art := s.v.Article
+	text := articlePreviewText(art.Markdown)
+	if text == "" {
+		text = strings.TrimSpace(art.Abstract)
+	}
+	if text == "" {
+		text = videoDisplayTitle(s.v)
+	}
+	s.articleIntro = text
+	return text
 }
 
 // videoDisplayTitle is a card's name for v: an article's title, which is
@@ -57,8 +179,8 @@ func videoDisplayTitle(v dy.Video) string {
 }
 
 // articleDialog draws a 抖音文章 in a centred reader: its title, author,
-// date and reading time over the whole text, rendered as Markdown and
-// selectable. It opens from an author's posts grid and from article links.
+// date and reading time over the whole text, rendered as Markdown with its
+// pictures and selectable. It opens from the article player's 更多 menu.
 func (a *app) articleDialog(c *ui.Context) {
 	if !a.article.open {
 		return
@@ -72,6 +194,9 @@ func (a *app) articleDialog(c *ui.Context) {
 	body := strings.TrimSpace(art.Markdown)
 	if body == "" {
 		body = strings.TrimSpace(art.Abstract)
+	}
+	if a.article.md == nil {
+		a.article.md = &markdown.Options{LoadImage: a.loadArticleImage}
 	}
 	w, h := c.Size()
 	if w <= 0 {
@@ -115,7 +240,7 @@ func (a *app) articleDialog(c *ui.Context) {
 		ui.Scroll(c.Key("article-body")).Grow(1).MinHeight(0).FillWidth().TrackScroll(&a.article.scroll).Children(func() {
 			ui.Column(c.Key("article-content")).FillWidth().Gap(18).Children(func() {
 				if body != "" {
-					markdown.View(c, body, &a.article.md)
+					markdown.View(c, body, a.article.md)
 				} else {
 					ui.Text(c, tl("这篇文章没有正文。")).FontSize(14).TextColor(pal.muted)
 				}
@@ -135,6 +260,6 @@ func (a *app) articleDialog(c *ui.Context) {
 		}
 	})
 	if !a.article.open {
-		a.article.v = dy.Video{}
+		a.finishArticle()
 	}
 }

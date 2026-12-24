@@ -344,7 +344,7 @@ func (a *app) slotAISubSource(s *slot) aisub.StreamSource {
 // subtitleMenu renders the player-bar caption toggle, auto-translate toggle,
 // language picker, and AI real-time subtitle controls.
 func (a *app) subtitleMenu(c *ui.Context, s *slot) {
-	if s == nil || s.v.IsAlbum() {
+	if s == nil || galleryPost(s.v) {
 		return
 	}
 	hasTikTokSubs := a.isTikTok() && s.v.Live == nil && len(s.v.Subtitles) > 0

@@ -409,13 +409,13 @@ func (a *app) view(c *ui.Context) {
 	if m := a.collectFolders; m != nil && (a.mode != modeDouyin || !p.plays() || a.clear || p.idx >= len(p.list) || p.list[p.idx] != m.slot) {
 		a.collectFolders = nil
 	}
-	if s := a.shownVideo(); s == nil || s.v.Live != nil || s.v.IsAlbum() || len(s.v.Chapters) == 0 {
+	if s := a.shownVideo(); s == nil || s.v.Live != nil || galleryPost(s.v) || len(s.v.Chapters) == 0 {
 		a.chaptersOpen = false
 	}
 	if a.bili != nil && a.bili.player != nil && (!a.biliPlaying() || len(a.bili.player.chapters) == 0) {
 		a.bili.player.chaptersOpen = false
 	}
-	if s := a.shownVideo(); s == nil || s.v.IsAlbum() {
+	if s := a.shownVideo(); s == nil || galleryPost(s.v) {
 		a.scaleOpen = false
 	}
 	a.tickPictureTap(c)
@@ -529,7 +529,7 @@ func (a *app) view(c *ui.Context) {
 	if a.isShortVideo() && !modalOpen && !textFocused {
 		onArrow(c, ui.KeyDown, true, func() { a.step(1) })
 		onArrow(c, ui.KeyUp, true, func() { a.step(-1) })
-		if s := a.shownVideo(); s != nil && s.v.Live == nil && !s.v.IsAlbum() && len(s.v.Chapters) > 0 {
+		if s := a.shownVideo(); s != nil && s.v.Live == nil && !galleryPost(s.v) && len(s.v.Chapters) > 0 {
 			c.OnShortcut(0, ui.KeyO, func() {
 				if !c.ShortcutRepeated() {
 					a.toggleChaptersMenu()
@@ -1752,6 +1752,9 @@ func (a *app) card(c *ui.Context, p *page, i int, s *slot, viewport ui.Element) 
 					ui.Text(c, tl("置顶")).FontSize(11).FontWeight(700).TextColor(vid.bg)
 				})
 			}
+			if v.Private {
+				privateBadge(c, 8, 8, 22)
+			}
 			ui.Row(c).Absolute().Left(0).Right(0).Bottom(0).Padding(18, 10, 7, 10).AlignItems(ui.Center).
 				Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.55), 180).Children(func() {
 				if v.Live != nil {
@@ -1807,7 +1810,7 @@ func (a *app) bigCard(c *ui.Context, p *page, s *slot, width, height float32, vi
 		}
 		if v.Live != nil {
 			liveBadge(c)
-		} else if v.IsAlbum() {
+		} else if galleryPost(v) {
 			albumBadge(c, v)
 		}
 		ui.Column(c).Absolute().Left(0).Right(0).Bottom(0).Padding(60, 18, onOff[float32](previewing, 52, 16), 18).Gap(6).
@@ -2152,7 +2155,7 @@ func (a *app) stage(c *ui.Context, p *page) {
 		}
 		// Ctrl/Cmd+Wheel or trackpad pinch zooms the video stage instead of
 		// advancing to the previous/next feed item (#484).
-		if p.idx < len(p.list) && !p.list[p.idx].v.IsAlbum() && !a.listen && !a.pipOn {
+		if p.idx < len(p.list) && !galleryPost(p.list[p.idx].v) && !a.listen && !a.pipOn {
 			if a.handleVideoZoomInput(ev) {
 				return true
 			}
@@ -2271,7 +2274,7 @@ func (a *app) stage(c *ui.Context, p *page) {
 				})
 			} else if s.opened() && a.pipOn { // playing in 小窗: a player shows in one place at a time
 				a.inPip(c, a.img.get(s.v.Poster))
-			} else if s.v.IsAlbum() {
+			} else if galleryPost(s.v) {
 				a.albumPicture(c, s, &a.mainVideo, radius)
 			} else {
 				if s.vp != nil {
@@ -2293,7 +2296,7 @@ func (a *app) stage(c *ui.Context, p *page) {
 			a.playbackStatus(c, s)
 		}
 		albumNavHovered := false
-		if s.v.IsAlbum() && !a.listen && !a.pipOn {
+		if galleryPost(s.v) && !a.listen && !a.pipOn {
 			if !shelled {
 				albumNavHovered = a.albumNav(c, s, bounds.H, alpha, wantControls)
 			}
@@ -2322,7 +2325,7 @@ func (a *app) stage(c *ui.Context, p *page) {
 		if !a.listen && !a.pipOn {
 			a.drawSeekBuffering(c, s, at)
 		}
-		if !s.v.IsAlbum() {
+		if !galleryPost(s.v) {
 			if s.v.Live == nil {
 				a.ensureSubtitle(s)
 			}
@@ -2341,7 +2344,7 @@ func (a *app) stage(c *ui.Context, p *page) {
 				}
 			}
 		}
-		if !a.clear && !a.pipOn && !s.v.IsAlbum() && (s.v.Live == nil || !a.paused) { // 小窗 flies them meanwhile
+		if !a.clear && !a.pipOn && !galleryPost(s.v) && (s.v.Live == nil || !a.paused) { // 小窗 flies them meanwhile
 			isLive := s.v.Live != nil && a.liveChat != nil
 			clock := func(late time.Duration) time.Duration { // as at: the player's, read again as each frame paints, at the frame's time
 				if s.vp == nil {
@@ -2410,7 +2413,7 @@ func (a *app) stage(c *ui.Context, p *page) {
 		if !shelled {
 			a.controls(c, s, at, bounds.W, alpha, wantControls)
 		}
-		if !s.v.IsAlbum() && s.v.Live == nil {
+		if !galleryPost(s.v) && s.v.Live == nil {
 			a.miniProgress(c, "mini-progress", func() time.Duration {
 				if s.vp != nil {
 					return s.at()
@@ -2617,6 +2620,9 @@ func (a *app) caption(c *ui.Context, p *page, s *slot, stageH, alpha float32, ac
 			ui.Text(c, tl("· "+when)).FontSize(12.5).TextColor(ui.RGBA(255, 255, 255, 0.6))
 		})
 		descText := s.v.Desc
+		if s.v.IsArticle() {
+			descText = a.articleIntro(s)
+		}
 		if a.isTikTok() && s.descShowTrans && s.descTrans != "" {
 			descText = s.descTrans
 		}
@@ -2691,13 +2697,22 @@ func (a *app) captionDesc(c *ui.Context, p *page, s *slot, descText string, plai
 	}
 	a.descScrollHit = false
 	paraKey := "caption-desc:" + s.v.ID
+	article := s.v.IsArticle()
 	if !s.descOpen {
 		para := draw(paraKey, 2)
 		if s.descMeasured != descText {
 			s.descMeasured = descText
 			c.After(0)
 		}
-		if para.Truncated() && captionToggleButton(c, "caption-expand:"+s.v.ID, "展开", hovered) {
+		if article {
+			ui.Row(c.Key("caption-actions:" + s.v.ID)).Gap(8).AlignItems(ui.Center).AlignSelf(ui.Start).Children(func() {
+				if para.Truncated() && captionToggleButton(c, "caption-expand:"+s.v.ID, "展开", hovered) {
+					s.descOpen = true
+					s.descScroll = ui.ScrollState{}
+				}
+				a.articleFullButton(c, s, hovered)
+			})
+		} else if para.Truncated() && captionToggleButton(c, "caption-expand:"+s.v.ID, "展开", hovered) {
 			s.descOpen = true
 			s.descScroll = ui.ScrollState{}
 		}
@@ -2724,11 +2739,38 @@ func (a *app) captionDesc(c *ui.Context, p *page, s *slot, descText string, plai
 			AlignItems(ui.Stretch).TrackScroll(&s.descScroll).Children(func() {
 			draw(paraKey+":open", 0)
 		})
-		if captionToggleButton(c, "caption-collapse:"+s.v.ID, "收起", hovered) {
+		if article {
+			ui.Row(c.Key("caption-actions-open:" + s.v.ID)).Gap(8).AlignItems(ui.Center).AlignSelf(ui.Start).Children(func() {
+				if captionToggleButton(c, "caption-collapse:"+s.v.ID, "收起", hovered) {
+					s.descOpen = false
+					s.descScroll = ui.ScrollState{}
+				}
+				a.articleFullButton(c, s, hovered)
+			})
+		} else if captionToggleButton(c, "caption-collapse:"+s.v.ID, "收起", hovered) {
 			s.descOpen = false
 			s.descScroll = ui.ScrollState{}
 		}
 	})
+}
+
+// articleFullButton is the circled ellipsis at the lower right of an
+// article's caption: it expands the whole article in the reader. It is the
+// article's counterpart of 图文's caption ellipsis, and the only place that
+// opens the complete article; the rail's 更多 menu keeps its usual actions.
+func (a *app) articleFullButton(c *ui.Context, s *slot, hovered *bool) {
+	btn := ui.ButtonBase(c.Key("caption-article-full:"+s.v.ID)).Size(22, 22).Radius(11).Center().
+		FocusRing(false).Label(tl("展开全文")).Background(ui.RGBA(255, 255, 255, 0.16)).
+		Border(1, ui.RGBA(255, 255, 255, 0.32))
+	if btn.Hovered() && hovered != nil {
+		*hovered = true
+	}
+	btn.Children(func() {
+		ui.Text(c, "…").FontSize(13).TextColor(ui.RGBA(255, 255, 255, 0.88)).Center()
+	})
+	if btn.Clicked() {
+		a.openArticle(s.v)
+	}
 }
 
 func captionToggleButton(c *ui.Context, key, label string, hovered *bool) bool {
@@ -2754,7 +2796,7 @@ func (a *app) controls(c *ui.Context, s *slot, at time.Duration, w, alpha float3
 	if alpha <= 0.01 && !active {
 		return
 	}
-	if s.v.IsAlbum() {
+	if galleryPost(s.v) {
 		a.albumControls(c, s, w, alpha, active)
 		return
 	}
@@ -3041,7 +3083,7 @@ func (a *app) inPip(c *ui.Context, cover *ui.Bitmap) {
 // picture-in-picture does (#178). Escape is 回到主窗口.
 func (a *app) pipView(c *ui.Context) {
 	s := a.shownVideo()
-	shortVOD := s != nil && s.v.Live == nil && !s.v.IsAlbum()
+	shortVOD := s != nil && s.v.Live == nil && !galleryPost(s.v)
 	var hp *hgPlayer
 	if a.mode == modeHongguo && a.hg != nil {
 		hp = a.hg.player
@@ -4715,7 +4757,7 @@ func (a *app) moreMenu(c *ui.Context, anchor ui.Element, s *slot) {
 			}
 		}
 		label, ic := onOff(s.v.IsAlbum(), "保存全部图片到「下载」", "下载到「下载」文件夹"), iconDownload
-		if s.v.Live != nil { // a stream has no file to keep
+		if s.v.Live != nil || s.v.IsArticle() { // a stream or an article has no video file to keep
 			label = ""
 		}
 		switch {
@@ -4732,7 +4774,7 @@ func (a *app) moreMenu(c *ui.Context, anchor ui.Element, s *slot) {
 				a.save(s)
 			}
 		}
-		if len(s.photos()) > 1 {
+		if len(s.photos()) > 1 && !s.v.IsArticle() {
 			if b := menuItem(c, iconDownload, "保存当前图片"); !canSave(s) {
 				b.Disabled(true).Opacity(0.4)
 			} else if b.Clicked() {
@@ -5914,6 +5956,9 @@ func (a *app) workCell(c *ui.Context, sh *sheet, v dy.Video, i int, w float32) {
 				ui.Text(c, tl("置顶")).FontSize(10.5).FontWeight(700).TextColor(vid.bg)
 			})
 		}
+		if v.Private {
+			privateBadge(c, 5, 5, 18)
+		}
 		ui.Row(c).Absolute().Left(0).Right(0).Bottom(0).Padding(14, 6, 5, 6).Gap(3).AlignItems(ui.Center).
 			Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.55), 180).Children(func() {
 			ui.Icon(c, iconHeart).Size(11, 11).TextColor(white)
@@ -5997,6 +6042,16 @@ func liveBadge(c *ui.Context) {
 	ui.Row(c).Absolute().Top(8).Left(8).Height(20).PaddingX(7).Gap(4).Radius(5).AlignItems(ui.Center).Background(pal.accent).Children(func() {
 		ui.Box(c).Size(5, 5).Radius(3).Background(white)
 		ui.Text(c, tl("直播中")).FontSize(11).FontWeight(700).TextColor(white)
+	})
+}
+
+// privateBadge is the small lock at a private post's cover top right, in a
+// grid card or an author's works sheet. It tells own private content apart
+// from public posts without covering the title below the cover.
+func privateBadge(c *ui.Context, top, right, size float32) {
+	ui.Box(c.Key("private-badge")).Absolute().Top(top).Right(right).Size(size, size).Radius(size/2).Center().
+		Background(ui.RGBA(0, 0, 0, 0.58)).Border(0.75, ui.RGBA(255, 255, 255, 0.3)).Role(ui.RoleImage).Label(tl("私密作品")).Children(func() {
+		ui.Icon(c, iconLock).Size(size*0.56, size*0.56).TextColor(white)
 	})
 }
 
@@ -6583,6 +6638,7 @@ var (
 	iconShare          = fillIcon(`<path d="M13.5 4.5v3.6C7.2 8.8 3.6 12.7 3 19.5c2.3-3.2 5.4-4.9 10.5-5v3.9L21 11z"/>`)
 	iconHeadphones     = strokeIcon(`<path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"/>`)
 	iconMore           = fillIcon(`<circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/>`)
+	iconLock           = strokeIcon(`<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>`)
 	iconLink           = strokeIcon(`<path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/>`)
 	iconGlobe          = strokeIcon(`<circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a14 14 0 0 1 0 18 14 14 0 0 1 0-18z"/>`)
 	iconChat           = strokeIcon(`<path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4z"/>`)

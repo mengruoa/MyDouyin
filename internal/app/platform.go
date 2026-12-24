@@ -134,7 +134,17 @@ func (a *app) videoOptions(v dy.Video) media.StreamOptions {
 	if a.isTikTok() && a.tt != nil {
 		return media.StreamOptions{Headers: a.tt.MediaHeaders(v), Client: a.tt.MediaClient()}
 	}
-	return media.StreamOptions{Headers: videoHeaders}
+	headers := videoHeaders
+	if cookie := a.c.MediaCookie(v); cookie != "" {
+		// A private post's CDN addresses are bound to the signed-in account;
+		// without its cookies the edge answers 403.
+		headers = make(map[string]string, len(videoHeaders)+1)
+		for k, val := range videoHeaders {
+			headers[k] = val
+		}
+		headers["Cookie"] = cookie
+	}
+	return media.StreamOptions{Headers: headers}
 }
 
 // liveOptions is videoOptions for a live room's stream.

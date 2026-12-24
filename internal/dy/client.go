@@ -120,6 +120,7 @@ func (c *Client) markGeneralVerify() {
 type Video struct {
 	ID, Desc, Author string
 	Public           bool   // explicit public visibility for the personal works filter
+	Private          bool   // non-public (private or restricted) post, whose media needs the account cookie
 	AuthorID         string // sec_uid, which Posts takes
 	AuthorUID        string // the numeric ID, which Watched takes
 	AuthorHandle     string // uniqueId / @handle (TikTok profile fallback)
@@ -199,6 +200,7 @@ type Article struct {
 	Markdown string
 	ReadTime int
 	Topics   []string // the article's #话题, without the #
+	Images   []Photo  // the pictures in its Markdown, in reading order; the cover when it has none
 }
 
 // HasLivePhoto reports whether v is a 图文 post with a 实况 picture.
@@ -829,6 +831,17 @@ func (c *Client) SignedIn() bool {
 	return l != nil && l.cookie != ""
 }
 
+// MediaCookie returns the Cookie header Douyin's media CDN needs for v.
+// A private or restricted post's addresses are bound to the account: the
+// same address answers 403 without the login cookies, while a public post's
+// plays without them. It is empty when v needs no account cookie.
+func (c *Client) MediaCookie(v Video) string {
+	if c == nil || !v.Private {
+		return ""
+	}
+	return c.cookies().cookie
+}
+
 // ReloadCookies reads the login's cookies again, as SaveCookies leaves them.
 func (c *Client) ReloadCookies() error {
 	path, err := c.cookieFilePath()
@@ -1125,13 +1138,28 @@ func matchQualityClass(w, h int) (qualityClass, bool) {
 // of at least 540p; dash gears have no audio. 4K and 2K accept muxed H.265 mp4
 // when no H.264 gear exists for that resolution and hevc says this machine
 // decodes it: without a decoder Windows fails it with 0xc00d5212 (#127).
+//
+// A private post (accountBound) prefers its direct CDN address over the
+// aweme/v1/play redirector: the redirector needs the account cookie, then
+// drops it when redirecting from www.douyin.com to the sibling CDN host, and
+// the CDN refuses the request without it.
 func playURL(top addr, gears []struct {
 	Name   string `json:"gear_name"`
 	H265   int    `json:"is_h265"`
 	Format string // "dash" for a picture without its sound
 	Addr   addr   `json:"play_addr"`
-}, hevc bool) (u string, best addr, qs []Quality) {
+}, hevc, accountBound bool) (u string, best addr, qs []Quality) {
 	find := func(a addr) string {
+		if accountBound {
+			for _, u := range a.URLs {
+				u = strings.TrimSpace(u)
+				if strings.HasPrefix(u, "https://") || strings.HasPrefix(u, "http://") {
+					if !strings.Contains(u, "aweme/v1/play") {
+						return u
+					}
+				}
+			}
+		}
 		for _, u := range a.URLs {
 			if strings.Contains(u, "aweme/v1/play") {
 				return u
@@ -1398,7 +1426,8 @@ func videos(list []aweme) []Video {
 			mix = Mix{a.Mix.ID, a.Mix.Name, a.Mix.Statis.Episode, a.Mix.Statis.Updated}
 		}
 		public := a.Visibility.Private == "0" && (a.Visibility.Part == "" || a.Visibility.Part == "0" || a.Visibility.Part == "false")
-		v := Video{Mix: mix, Public: public, ID: a.ID, AwemeType: a.Type, Ad: a.Ads, Desc: a.Desc, Author: a.Author.Nickname, AuthorID: a.Author.SecUID, AuthorUID: a.Author.UID, AuthorFollow: a.Author.FollowStatus,
+		private := (a.Visibility.Private != "" && a.Visibility.Private != "0") || (a.Visibility.Part != "" && a.Visibility.Part != "0" && a.Visibility.Part != "false")
+		v := Video{Mix: mix, Public: public, Private: private, ID: a.ID, AwemeType: a.Type, Ad: a.Ads, Desc: a.Desc, Author: a.Author.Nickname, AuthorID: a.Author.SecUID, AuthorUID: a.Author.UID, AuthorFollow: a.Author.FollowStatus,
 			Likes: a.Stats.Likes, Comments: a.Stats.Comments, Collects: a.Stats.Collects, Shares: a.Stats.Shares,
 			Cover: a.Video.Cover.first(), Poster: firstNonEmpty(a.Video.Origin.first(), a.Video.Cover.first()), WideCover: a.Video.Wide.first(),
 			Avatar: a.Author.Avatar.first(), Created: time.Unix(a.Created, 0),
@@ -1420,7 +1449,7 @@ func videos(list []aweme) []Video {
 			out = append(out, v)
 			continue
 		}
-		play, pa, qs := playURL(a.Video.PlayAddr, a.Video.Gears, media.SupportsHEVCHardware())
+		play, pa, qs := playURL(a.Video.PlayAddr, a.Video.Gears, media.SupportsHEVCHardware(), private)
 		if play == "" {
 			continue
 		}
@@ -1453,6 +1482,8 @@ func (a aweme) article() *Article {
 		art.Markdown = raw
 	}
 	art.Markdown = cleanArticleMarkdown(art.Markdown)
+	art.Images = articlePhotos(art.Markdown)
+	art.Markdown = normalizeArticleImages(art.Markdown)
 	if art.Markdown == "" {
 		art.Markdown = art.Abstract
 	}
@@ -1467,6 +1498,11 @@ func (a aweme) article() *Article {
 	}
 	if art.Markdown == "" && art.Title == "" {
 		return nil
+	}
+	if len(art.Images) == 0 {
+		if cover := firstNonEmpty(a.Video.Cover.first(), a.Video.Origin.first(), a.Video.Wide.first()); cover != "" {
+			art.Images = []Photo{{URL: cover, FallbackURL: cover, W: a.Video.Cover.W, H: a.Video.Cover.H}}
+		}
 	}
 	seen := map[string]bool{}
 	for _, x := range a.Extra {
@@ -2159,9 +2195,21 @@ func (c *Client) PostsFrom(secUID string, cursor int64) Pager[Video] {
 	return c.posts(secUID, "&publish_video_strategy_type=2", cursor)
 }
 
+const (
+	videoPostsPath   = "/aweme/v1/web/aweme/post/"
+	privatePostsPath = "/aweme/v1/web/private/aweme/"
+	ownPostsStrategy = "&publish_video_strategy_type=1"
+)
+
 // MyPostsFrom is MyPosts begun at cursor, as PostsFrom.
+//
+// One's own works come from two lists. The regular one, asked with strategy
+// 1, holds public works of every type plus some private ones (strategy 2,
+// which another account's posts use, returns nothing for one's own). The
+// dedicated private list holds every private work, including the 图文 and
+// articles the regular list leaves out. Merging them gives all own works.
 func (c *Client) MyPostsFrom(secUID string, cursor int64) Pager[Video] {
-	return c.posts(secUID, "", cursor)
+	return mergeNewestPosts(c.posts(secUID, ownPostsStrategy, cursor), c.privatePosts(cursor))
 }
 
 // PostsNewer pages upward from afterMs (a publish time in ms) toward newer
@@ -2171,15 +2219,18 @@ func (c *Client) MyPostsFrom(secUID string, cursor int64) Pager[Video] {
 // boundary and reports whether more newer videos may remain above it.
 // hintSpanMs hints the time span of one page around afterMs (0 uses a default).
 func (c *Client) PostsNewer(secUID string, afterMs, ceilMs, hintSpanMs int64) func() ([]Video, bool, error) {
-	return c.postsNewer(secUID, "&publish_video_strategy_type=2", afterMs, ceilMs, hintSpanMs)
+	return c.postsNewer(videoPostsPath, secUID, "&publish_video_strategy_type=2", afterMs, ceilMs, hintSpanMs)
 }
 
-// MyPostsNewer is MyPosts paged upward from afterMs, as PostsNewer.
+// MyPostsNewer is MyPosts paged upward from afterMs, as PostsNewer, over
+// both the regular own-works list and the dedicated private list.
 func (c *Client) MyPostsNewer(secUID string, afterMs, ceilMs, hintSpanMs int64) func() ([]Video, bool, error) {
-	return c.postsNewer(secUID, "", afterMs, ceilMs, hintSpanMs)
+	regular := c.postsNewer(videoPostsPath, secUID, ownPostsStrategy, afterMs, ceilMs, hintSpanMs)
+	private := c.postsNewer(privatePostsPath, "", "", afterMs, ceilMs, hintSpanMs)
+	return mergeNewerPosts(regular, private)
 }
 
-// MyPosts pages through the logged-in user's own videos, whose secUID it
+// MyPosts pages through the logged-in user's own works, whose secUID it
 // takes: with the strategy the web page asks others' with, they come back
 // none (8 against 0 on 2026-11-16).
 func (c *Client) MyPosts(secUID string) Pager[Video] { return c.MyPostsFrom(secUID, 0) }
@@ -2192,12 +2243,146 @@ func (c *Client) posts(secUID, strategy string, cursor int64) Pager[Video] {
 			Cursor  int64 `json:"max_cursor"`
 		}
 		q := fmt.Sprintf("sec_user_id=%s&max_cursor=%d&count=18&locate_query=false&show_live_replay_strategy=1&need_time_list=1&time_list_query=0&whale_cut_token=&cut_version=1%s", url.QueryEscape(secUID), cursor, strategy)
-		if err := c.getJSON("/aweme/v1/web/aweme/post/", q, &r); err != nil {
+		if err := c.getJSON(videoPostsPath, q, &r); err != nil {
 			return nil, false, err
 		}
 		cursor = r.Cursor
 		return videos(r.List), r.HasMore != 0, nil
 	})
+}
+
+// privatePosts pages through the signed-in account's private works, newest
+// first. Unlike the regular posts list, this is the list Douyin's own private
+// tab reads: it includes all private videos, 图文 and articles.
+func (c *Client) privatePosts(cursor int64) Pager[Video] {
+	return pager(func() ([]Video, bool, error) {
+		var r struct {
+			awemeList
+			HasMore int   `json:"has_more"`
+			Cursor  int64 `json:"max_cursor"`
+		}
+		q := fmt.Sprintf("max_cursor=%d&min_cursor=0&count=18", cursor)
+		if err := c.getJSON(privatePostsPath, q, &r); err != nil {
+			return nil, false, err
+		}
+		more := r.HasMore != 0 && r.Cursor != 0 && r.Cursor != cursor
+		cursor = r.Cursor
+		return videos(r.List), more, nil
+	})
+}
+
+// mergeNewestPosts merges two newest-first works lists, dropping works the
+// regular list repeats from the private one. Each source is read a page at a
+// time only as its works reach the front of the merged list.
+func mergeNewestPosts(a, b Pager[Video]) Pager[Video] {
+	const batch = 18
+	var bufA, bufB []Video
+	var doneA, doneB bool
+	var pendingErr error
+	seen := map[string]bool{}
+	return func() ([]Video, error) {
+		if pendingErr != nil {
+			err := pendingErr
+			pendingErr = nil
+			return nil, err
+		}
+		var out []Video
+		for len(out) < batch {
+			if len(bufA) == 0 && !doneA {
+				page, err := a()
+				if err != nil {
+					if len(out) > 0 {
+						pendingErr = err
+						return out, nil
+					}
+					return nil, err
+				}
+				bufA, doneA = page, len(page) == 0
+			}
+			if len(bufB) == 0 && !doneB {
+				page, err := b()
+				if err != nil {
+					if len(out) > 0 {
+						pendingErr = err
+						return out, nil
+					}
+					return nil, err
+				}
+				bufB, doneB = page, len(page) == 0
+			}
+			if len(bufA) == 0 && len(bufB) == 0 {
+				break
+			}
+			// On the same publish time b (the private list) wins, so a
+			// private work repeated by both lists keeps its private entry.
+			takeA := len(bufB) == 0 || len(bufA) > 0 && bufA[0].Created.After(bufB[0].Created)
+			var v Video
+			if takeA {
+				v, bufA = bufA[0], bufA[1:]
+			} else {
+				v, bufB = bufB[0], bufB[1:]
+			}
+			if v.ID != "" {
+				if seen[v.ID] {
+					continue
+				}
+				seen[v.ID] = true
+			}
+			out = append(out, v)
+		}
+		return out, nil
+	}
+}
+
+// mergeNewerPosts drains two upward pagers and returns their newer works
+// once, newest first, without the private works the regular list repeats.
+func mergeNewerPosts(a, b func() ([]Video, bool, error)) func() ([]Video, bool, error) {
+	var got []Video
+	var doneA, doneB, returned bool
+	seen := map[string]bool{}
+	add := func(vs []Video) {
+		for _, v := range vs {
+			if v.ID != "" {
+				if seen[v.ID] {
+					continue
+				}
+				seen[v.ID] = true
+			}
+			got = append(got, v)
+		}
+	}
+	return func() ([]Video, bool, error) {
+		if returned {
+			return nil, false, nil
+		}
+		for !doneA {
+			vs, more, err := a()
+			if err != nil {
+				return nil, false, err
+			}
+			add(vs)
+			doneA = !more
+		}
+		for !doneB {
+			vs, more, err := b()
+			if err != nil {
+				return nil, false, err
+			}
+			add(vs)
+			doneB = !more
+		}
+		returned = true
+		slices.SortStableFunc(got, func(x, y Video) int {
+			if x.Pinned != y.Pinned {
+				if x.Pinned {
+					return -1
+				}
+				return 1
+			}
+			return y.Created.Compare(x.Created)
+		})
+		return got, false, nil
+	}
 }
 
 const (
@@ -2210,10 +2395,10 @@ const (
 )
 
 // postsNewer walks Douyin's post timeline upward using bounded (min_cursor, max_cursor)
-// windows: /aweme/v1/web/aweme/post/ returns up to 18 videos strictly between
+// windows: the posts endpoint returns up to 18 videos strictly between
 // min_cursor/1000 and max_cursor/1000 in descending order, with has_more=0 once
 // every video in the window fits in one page (guaranteeing zero gap to min_cursor).
-func (c *Client) postsNewer(secUID, strategy string, afterMs, ceilMs, hintSpanMs int64) func() ([]Video, bool, error) {
+func (c *Client) postsNewer(path, secUID, strategy string, afterMs, ceilMs, hintSpanMs int64) func() ([]Video, bool, error) {
 	afterSec := afterMs / 1000
 	loSec := afterSec
 	hasCeil := ceilMs > 0
@@ -2238,12 +2423,14 @@ func (c *Client) postsNewer(secUID, strategy string, afterMs, ceilMs, hintSpanMs
 			Cursor  int64 `json:"max_cursor"`
 		}
 		var q string
-		if maxMs == 0 {
+		if path == privatePostsPath {
+			q = fmt.Sprintf("max_cursor=%d&min_cursor=%d&count=18", maxMs, minMs)
+		} else if maxMs == 0 {
 			q = fmt.Sprintf("sec_user_id=%s&max_cursor=0&count=18&locate_query=false&show_live_replay_strategy=1&need_time_list=1&time_list_query=0&whale_cut_token=&cut_version=1%s", escapedUID, strategy)
 		} else {
 			q = fmt.Sprintf("sec_user_id=%s&max_cursor=%d&min_cursor=%d&count=18&locate_query=false&show_live_replay_strategy=1&need_time_list=0&time_list_query=0&whale_cut_token=&cut_version=1%s", escapedUID, maxMs, minMs, strategy)
 		}
-		if err := c.getJSON("/aweme/v1/web/aweme/post/", q, &r); err != nil {
+		if err := c.getJSON(path, q, &r); err != nil {
 			return nil, false, 0, err
 		}
 		return videos(r.List), r.HasMore != 0, r.Cursor, nil

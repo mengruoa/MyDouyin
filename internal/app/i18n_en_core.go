@@ -324,6 +324,7 @@ var enTextCore = map[string]string{
 	"保存当前图片":       "Save this image",
 	"保存实况视频":       "Save Live Photo video",
 	"图文":           "Photo post",
+	"私密作品":         "Private post",
 	"已复制视频链接":      "Video link copied",
 	"复制视频链接，右键复制 BV 号": "Copy the video's link; right-click to copy its BV ID",
 	"复制视频链接":           "Copy the video's link",

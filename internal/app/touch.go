@@ -440,7 +440,7 @@ func (a *app) setTouchBoost(on bool) {
 // one, as the controls bar reads them.
 func (a *app) shownVideoSpan() (at, of time.Duration, ok bool) {
 	s := a.shownVideo()
-	if s == nil || s.v.Live != nil || s.v.IsAlbum() || s.vp == nil {
+	if s == nil || s.v.Live != nil || galleryPost(s.v) || s.vp == nil {
 		return 0, 0, false
 	}
 	of = s.v.Duration

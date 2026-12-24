@@ -97,3 +97,64 @@ func TestArticlePlainContentAndFallbackTitle(t *testing.T) {
 		t.Fatalf("plain article = %+v", art)
 	}
 }
+
+// Douyin writes a picture's original size after its URL inside the Markdown
+// destination: ![](https://… width=2340 height=1080). That is not valid
+// Markdown until the size is removed; the pictures are also collected in
+// reading order for the slideshow player, including one inside a quote.
+// Text-only articles fall back to their cover for the player's single slide.
+func TestArticleImagesAreCollectedAndNormalized(t *testing.T) {
+	const first = "https://p3-sign.douyinpic.com/tos-cn-i-0813c000-ce/a~tplv-dy-long-article:0:0.jpeg?lk3s=138a59ce&x-expires=1798941600&x-signature=a%2Bb%3D&from=327834062"
+	const second = "https://p26-sign.douyinpic.com/tos-cn-i-0813c000-ce/b~tplv-dy-long-article:0:0.jpeg?lk3s=138a59ce&x-expires=1798941600&x-signature=c%2Bd%3D&from=327834062"
+	md := "![](" + first + " width=2340 height=1080)\n\n正文\n\n> ![](<" + second + "> width=1280 height=720)\n> 引用"
+	raw, err := json.Marshal(map[string]any{
+		"aweme_id": "42", "aweme_type": 163,
+		"article_info": map[string]any{
+			"article_id": "42", "article_title": "有图的文章",
+			"article_content": mustJSON(t, map[string]any{"markdown": md}),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var a aweme
+	if err := json.Unmarshal(raw, &a); err != nil {
+		t.Fatal(err)
+	}
+	vs := videos([]aweme{a})
+	if len(vs) != 1 || !vs[0].IsArticle() {
+		t.Fatalf("article with pictures not kept: %+v", vs)
+	}
+	art := vs[0].Article
+	if strings.Contains(art.Markdown, "width=") || strings.Contains(art.Markdown, "height=") {
+		t.Fatalf("picture sizes were left in the Markdown destination: %q", art.Markdown)
+	}
+	if !strings.Contains(art.Markdown, "![]("+first+")") || !strings.Contains(art.Markdown, ">\n> ![]("+second+")\n>\n> 引用") {
+		t.Fatalf("normalized Markdown did not make each picture its own paragraph: %q", art.Markdown)
+	}
+	if len(art.Images) != 2 {
+		t.Fatalf("article images = %+v, want 2", art.Images)
+	}
+	if art.Images[0].URL != first || art.Images[0].W != 2340 || art.Images[0].H != 1080 {
+		t.Fatalf("first image = %+v", art.Images[0])
+	}
+	if art.Images[1].URL != second || art.Images[1].W != 1280 || art.Images[1].H != 720 {
+		t.Fatalf("quoted second image = %+v", art.Images[1])
+	}
+	var plain aweme
+	if err := json.Unmarshal([]byte(`{"aweme_id":"43","aweme_type":163,"article_info":{"article_title":"纯文字","article_content":"只有文字"},"video":{"cover":{"url_list":["https://img.example/cover.jpg"],"width":720,"height":1280}}}`), &plain); err != nil {
+		t.Fatal(err)
+	}
+	if pv := videos([]aweme{plain}); len(pv) != 1 || len(pv[0].Article.Images) != 1 || pv[0].Article.Images[0].URL != "https://img.example/cover.jpg" {
+		t.Fatalf("text-only article should fall back to its cover, got %+v", pv)
+	}
+}
+
+func mustJSON(t *testing.T, v any) string {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}

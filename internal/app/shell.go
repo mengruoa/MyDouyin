@@ -337,7 +337,7 @@ func (a *app) shellFits(s *slot) bool {
 	if s == nil || isLocalVideo(s.v) || a.listen || a.pipOn {
 		return false
 	}
-	if s.v.IsAlbum() {
+	if galleryPost(s.v) {
 		return a.mode == modeDouyin
 	}
 	return true
@@ -474,6 +474,9 @@ type shellData struct {
 	// DescFullLabel names that window's button for the mode: B站 calls it
 	// 完整简介, 抖音图文 完整内容; empty is 完整简介.
 	DescFullLabel string
+	// DescFullAlways shows the circled ellipsis even when the caption fits:
+	// a 抖音文章's short preview still has a whole article behind it.
+	DescFullAlways bool
 	// SeekPreview is a seek a finger makes over the picture: how far it went,
 	// and whether it is going on (touch.go).
 	SeekPreview func() (frac float32, on bool)
@@ -797,7 +800,7 @@ func (a *app) shellCaption(c *ui.Context, d shellData, w, alpha float32, active 
 					}
 					// The circled ellipsis beside 展开/收起: the whole
 					// description in a window, as B站's own page has it.
-					if d.OnDescFull != nil && (cut || a.shell.descOpen) {
+					if d.OnDescFull != nil && (cut || a.shell.descOpen || d.DescFullAlways) {
 						fullLabel := d.DescFullLabel
 						if fullLabel == "" {
 							fullLabel = "完整简介"

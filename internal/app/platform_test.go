@@ -778,3 +778,32 @@ func TestTikTokLogoutClearsWebCookiesAndPreventsResurrection(t *testing.T) {
 		t.Fatalf("logged-out TikTok session resurrected on restart: signedIn=%v hasSession=%v", a.signedIn, c2.HasSession())
 	}
 }
+
+// Douyin binds a private post's CDN addresses to the signed-in account and
+// answers 403 without its cookies. The player must send them for a private
+// post only, without changing the shared headers used by public videos.
+func TestDouyinPrivateVideoMediaHeadersCarryLoginCookie(t *testing.T) {
+	c, _ := fakeDouyin(t, func(http.ResponseWriter, *http.Request) {})
+	if err := c.SaveCookies([]dy.Cookie{
+		{Name: "sessionid", Value: "account-session", Domain: ".douyin.com", Path: "/"},
+		{Name: "ttwid", Value: "device-id", Domain: ".douyin.com", Path: "/"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	a := &app{c: c, mode: modeDouyin}
+	private := a.videoOptions(dy.Video{ID: "private", Private: true})
+	if got, want := private.Headers["Cookie"], "sessionid=account-session; ttwid=device-id"; got != want {
+		t.Fatalf("private video Cookie = %q, want %q", got, want)
+	}
+	if private.Headers["Referer"] != "https://www.douyin.com/" || private.Client != nil {
+		t.Fatalf("private video options = %+v", private)
+	}
+	if _, leaked := videoHeaders["Cookie"]; leaked {
+		t.Fatal("adding the private video cookie changed the shared public headers")
+	}
+	for _, v := range []dy.Video{{ID: "public", Public: true}, {ID: "unmarked"}} {
+		if opts := a.videoOptions(v); opts.Headers["Cookie"] != "" {
+			t.Fatalf("%s video sent Cookie = %q", v.ID, opts.Headers["Cookie"])
+		}
+	}
+}

@@ -1167,6 +1167,56 @@ func TestVideosPublicVisibility(t *testing.T) {
 	}
 }
 
+// A private post's signed CDN addresses need the signed-in account's cookies
+// (the CDN answers 403 without them). Its direct address is therefore the
+// play address, not the aweme/v1/play redirector, which drops the cookie
+// when redirecting to the sibling CDN host. Public and unmarked posts keep
+// the redirector and send no cookie.
+func TestPrivateVideoUsesAccountBoundCDNAndCookie(t *testing.T) {
+	const direct = "https://video-web-cn.douyin.com/signed/private.mp4?policy=account"
+	const relay = "https://www.douyin.com/aweme/v1/play/?video_id=private"
+	for _, tc := range []struct {
+		name, status string
+		private      bool
+		want         string
+	}{
+		{"private", `{"private_status":1}`, true, direct},
+		{"restricted", `{"private_status":0,"part_see":1}`, true, direct},
+		{"public", `{"private_status":0}`, false, relay},
+		{"unmarked", `{}`, false, relay},
+	} {
+		var list awemeList
+		raw := fmt.Sprintf(`{"aweme_list":[{"aweme_id":"p","status":%s,"video":{"play_addr":{"url_list":[%q,%q]}}}]}`, tc.status, direct, relay)
+		if err := json.Unmarshal([]byte(raw), &list); err != nil {
+			t.Fatal(err)
+		}
+		vs := videos(list.List)
+		if len(vs) != 1 {
+			t.Fatalf("%s: videos = %+v", tc.name, vs)
+		}
+		v := vs[0]
+		if v.Private != tc.private || v.PlayURL != tc.want {
+			t.Fatalf("%s: private=%v PlayURL=%q, want private=%v URL=%q", tc.name, v.Private, v.PlayURL, tc.private, tc.want)
+		}
+		if tc.private && !slices.Equal(v.PlayBackupURLs, []string{relay}) {
+			t.Fatalf("%s: backups = %v, want the redirector kept as backup", tc.name, v.PlayBackupURLs)
+		}
+		c := &Client{}
+		c.login.Store(&login{cookie: "sessionid=account-secret"})
+		wantCookie := ""
+		if tc.private {
+			wantCookie = "sessionid=account-secret"
+		}
+		if got := c.MediaCookie(v); got != wantCookie {
+			t.Fatalf("%s: MediaCookie = %q, want %q", tc.name, got, wantCookie)
+		}
+	}
+	var nilClient *Client
+	if got := nilClient.MediaCookie(Video{Private: true}); got != "" {
+		t.Fatalf("nil client MediaCookie = %q", got)
+	}
+}
+
 func TestVideosRecommendationStatus(t *testing.T) {
 	const play = `"video":{"play_addr":{"url_list":["https://example.org/aweme/v1/play?id=a"]}}`
 	for _, status := range []int{0, 1, 2} {
@@ -1614,6 +1664,64 @@ func TestNoticesReadMarksFirstPageOnlyAndDecodesID(t *testing.T) {
 	}
 }
 
+// Own works come from two lists: the regular one has public works and only
+// some private ones, while /private/aweme/ has every private work, including
+// the 图文 and articles missing from the regular list. MyPosts merges them
+// newest first, without repeating a private work both lists carry.
+func TestMyPostsMergesDedicatedPrivateWorks(t *testing.T) {
+	const regular = `{"status_code":0,"has_more":0,"aweme_list":[
+		{"aweme_id":"video","create_time":300,"status":{"private_status":1},"video":{"play_addr":{"url_list":["https://x/aweme/v1/play/?id=video"]}}},
+		{"aweme_id":"public-video","create_time":200,"status":{"private_status":0},"video":{"play_addr":{"url_list":["https://x/aweme/v1/play/?id=public"]}}}
+	]}`
+	const private = `{"status_code":0,"has_more":0,"aweme_list":[
+		{"aweme_id":"album","aweme_type":68,"create_time":500,"desc":"私密图文","status":{"private_status":1},"images":[{"url_list":["https://img.example/a.webp"]}]},
+		{"aweme_id":"article","aweme_type":163,"create_time":400,"status":{"private_status":1},"article_info":{"article_id":"article","article_title":"私密文章","article_content":"{\"markdown\":\"私密文章正文\"}"}},
+		{"aweme_id":"video","create_time":300,"status":{"private_status":1},"video":{"play_addr":{"url_list":["https://x/aweme/v1/play/?id=video"]}}}
+	]}`
+	c, asked := fakeDouyin(func(r *http.Request) string {
+		switch r.URL.Path {
+		case videoPostsPath:
+			return regular
+		case privatePostsPath:
+			return private
+		default:
+			return `{"status_code":404}`
+		}
+	})
+	vs, err := c.MyPosts("me")()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, v := range vs {
+		ids = append(ids, v.ID)
+	}
+	if want := []string{"album", "article", "video", "public-video"}; !slices.Equal(ids, want) {
+		t.Fatalf("MyPosts ids = %v, want %v", ids, want)
+	}
+	if !vs[0].IsAlbum() || !vs[0].Private || !vs[1].IsArticle() || !vs[1].Private || vs[1].Article.Markdown != "私密文章正文" {
+		t.Fatalf("private works were not kept as album and article: %+v %+v", vs[0], vs[1])
+	}
+	var sawPosts, sawPrivate bool
+	for _, u := range *asked {
+		switch u.URL.Path {
+		case videoPostsPath:
+			sawPosts = true
+			if got := u.URL.Query().Get("publish_video_strategy_type"); got != "1" {
+				t.Fatalf("own regular posts strategy = %q, want 1", got)
+			}
+		case privatePostsPath:
+			sawPrivate = true
+			if q := u.URL.Query(); q.Get("max_cursor") != "0" || q.Get("min_cursor") != "0" || q.Get("count") != "18" {
+				t.Fatalf("private posts query = %v", q)
+			}
+		}
+	}
+	if !sawPosts || !sawPrivate {
+		t.Fatalf("MyPosts asked posts=%v private=%v, want both", sawPosts, sawPrivate)
+	}
+}
+
 func TestPostsNewer(t *testing.T) {
 	type mockPost struct {
 		id     string
@@ -1746,7 +1854,7 @@ func TestPostsNewer(t *testing.T) {
 		}
 	})
 
-	t.Run("stops at ceilMs without fetching max_cursor=0 and MyPostsNewer drops strategy", func(t *testing.T) {
+	t.Run("stops at ceilMs without fetching max_cursor=0 and MyPostsNewer reads both own lists", func(t *testing.T) {
 		c, reqs := fakeDouyin(servePosts)
 		c.login.Store(&login{cookie: "sessionid=s"})
 		c.nowFunc = func() time.Time { return time.Unix(baseSec+3600, 0) }
@@ -1766,13 +1874,25 @@ func TestPostsNewer(t *testing.T) {
 				break
 			}
 		}
+		var sawPosts, sawPrivate bool
 		for _, r := range *reqs {
 			if r.URL.Query().Get("max_cursor") == "0" {
 				t.Fatalf("unexpected max_cursor=0 request with ceilMs set: %s", r.URL.RawQuery)
 			}
-			if r.URL.Query().Has("publish_video_strategy_type") {
-				t.Fatalf("MyPostsNewer sent publish_video_strategy_type: %s", r.URL.RawQuery)
+			switch r.URL.Path {
+			case videoPostsPath:
+				sawPosts = true
+				if got := r.URL.Query().Get("publish_video_strategy_type"); got != "1" {
+					t.Fatalf("MyPostsNewer sent publish_video_strategy_type=%q, want 1: %s", got, r.URL.RawQuery)
+				}
+			case privatePostsPath:
+				sawPrivate = true
+			default:
+				t.Fatalf("MyPostsNewer asked unexpected %s", r.URL.Path)
 			}
+		}
+		if !sawPosts || !sawPrivate {
+			t.Fatalf("MyPostsNewer asked posts=%v private=%v, want both", sawPosts, sawPrivate)
 		}
 		// Should cover chrono[17..39] inclusive of ceil (chrono[17]) and exclusive of anchor (chrono[40]).
 		var want, gotIDs []string

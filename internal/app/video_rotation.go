@@ -93,7 +93,7 @@ func (a *app) rotationVideo() (rotationTarget, videoPlayer) {
 			return rotationTarget{pl, pl.epIdx}, pl.pl.vp
 		}
 	}
-	if s := a.shownVideo(); s != nil && !s.v.IsAlbum() {
+	if s := a.shownVideo(); s != nil && !galleryPost(s.v) {
 		if a.listen || a.pipOn {
 			return rotationTarget{s, 0}, nil
 		}

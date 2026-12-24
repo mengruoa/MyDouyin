@@ -173,9 +173,10 @@ func TestSheetVideoClickKeepsPanel(t *testing.T) {
 	}
 }
 
-// TA的作品 asks for the logged-in user's own works as theirs (MyPosts), which
-// Douyin gives none of asked for as another's; a series late in its run
-// starts near the episode playing, 查看更早剧集 from its first.
+// TA的作品 asks for the logged-in user's own works as theirs (MyPosts), whose
+// strategy 1 includes their private 图文 and articles, while another's public
+// posts use strategy 2; a series late in its run starts near the episode
+// playing, 查看更早剧集 from its first.
 func TestSheetFeedRequests(t *testing.T) {
 	t.Parallel()
 	c, asked := fakeDouyin(t, func(w http.ResponseWriter, r *http.Request) {
@@ -204,8 +205,17 @@ func TestSheetFeedRequests(t *testing.T) {
 		a.showSheetTab(sh, sheetTabAuthor)
 		drain(t, a, func() bool { return len(sh.author.items) == 2 })
 		q := last("/aweme/v1/web/aweme/post/")
-		if q.Get("sec_user_id") != tc.author || q.Has("publish_video_strategy_type") == tc.ownList {
+		wantStrategy := "2"
+		if tc.ownList {
+			wantStrategy = "1"
+		}
+		if q.Get("sec_user_id") != tc.author || q.Get("publish_video_strategy_type") != wantStrategy {
 			t.Fatalf("works of %s asked as %v", tc.author, q)
+		}
+		if tc.ownList {
+			if got := last("/aweme/v1/web/private/aweme/").Get("max_cursor"); got != "0" {
+				t.Fatalf("own private works asked at cursor %q", got)
+			}
 		}
 	}
 

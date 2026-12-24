@@ -386,7 +386,7 @@ const (
 	dockExpandedW           = float32(124)
 	dockEmbeddedW           = float32(64)
 	dockEmbeddedPad         = float32(7)
-	dockEmbeddedClear       = float32(8) // room under the last entry, as justream keeps
+	dockEmbeddedClear       = float32(8)  // room under the last entry, as justream keeps
 	dockRowH                = float32(42) // a dock entry, its name beside the icon
 	dockStackedH            = float32(52) // a dock entry with its name under the icon (#151)
 	floatingDockContentLeft = dockLeft + dockCollapsedW + 14
@@ -1827,7 +1827,7 @@ func (a *app) orbitCards(c *ui.Context, w, h float32) {
 			}
 			if v.Live != nil {
 				liveBadge(c)
-			} else if v.Duration > 0 || v.IsAlbum() {
+			} else if v.Duration > 0 || galleryPost(v) {
 				ui.Row(c).Absolute().Top(10).Left(10).Height(20).PaddingX(7).Radius(6).
 					AlignItems(ui.Center).Background(ui.RGBA(0, 0, 0, 0.52)).Children(func() {
 					ui.Text(c, tl(lengthLabel(v))).FontSize(11).FontWeight(600).TextColor(ui.RGBA(255, 255, 255, 0.92))
