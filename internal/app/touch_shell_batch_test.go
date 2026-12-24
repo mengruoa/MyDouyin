@@ -162,11 +162,11 @@ func TestTouchShellBiliPGCStatAndRating(t *testing.T) {
 	if d.Likes != 12345 || d.Comments != 678 || d.Shares != 90 || d.Saves != 23456 || d.Coins != 789 {
 		t.Fatalf("shell PGC counts = likes %d comments %d shares %d saves %d coins %d", d.Likes, d.Comments, d.Shares, d.Saves, d.Coins)
 	}
-	if !strings.HasPrefix(d.Desc, "评分 9.7") {
-		t.Fatalf("shell PGC introduction = %q, want the score 评分 9.7", d.Desc)
+	if d.Rating != "9.7" || strings.Contains(d.Desc, "评分") {
+		t.Fatalf("shell PGC score = %q, introduction = %q; want the score as an icon, not words in the introduction", d.Rating, d.Desc)
 	}
 	tt.Frame()
-	if !tt.HasText("评分 9.7") {
+	if !tt.HasText("评分 9.7") || !tt.HasText("9.7") {
 		t.Fatalf("the score is not drawn in the introduction: %q", tt.Texts())
 	}
 }
@@ -205,27 +205,33 @@ func TestTouchShellBiliEpisodesButtonAtBottom(t *testing.T) {
 // TA 的作品 beside Bilibili's touch player marks a supporters-only upload,
 // while the caption's @UP opens the uploader's own space.
 func TestTouchShellBiliWorksBadgeAndAuthorSpace(t *testing.T) {
-	a, tt := newBiliPlayingApp(t, &stubBiliService{})
+	svc := &stubBiliService{}
+	svc.spaceVideosFn = func(context.Context, int64, int, string, string) ([]bili.Video, bool, bool, error) {
+		return []bili.Video{
+			{AID: 1, BVID: "BV1charge0001", Title: "充电专属作品", Duration: time.Minute, PayBadge: "充电专属"},
+			{AID: 2, BVID: "BV1free000002", Title: "普通作品", Duration: time.Minute},
+		}, false, false, nil
+	}
+	a, tt := newBiliPlayingApp(t, svc)
 	a.playerShell = true
 	bp := a.bili.player
 	bp.video.Owner = bili.Author{MID: 9, Name: "讲师甲"}
-	a.shellWorks = biliShellWorks{
-		mid: 9, name: "讲师甲", open: true,
-		items: []bili.Video{
-			{AID: 1, BVID: "BV1charge0001", Title: "充电专属作品", Duration: time.Minute, PayBadge: "充电专属"},
-			{AID: 2, BVID: "BV1free000002", Title: "普通作品", Duration: time.Minute},
-		},
-	}
 	tt.Frame()
+	if err := tt.Click("作者"); err != nil {
+		t.Fatalf("the right rail avatar takes a tap: %v", err)
+	}
+	waitUntil(t, a, tt, "TA 的作品 loaded in the right sidebar", func() bool {
+		return bp.works != nil && len(bp.works.videos.items) >= 2
+	})
+	tt.Frame()
+	tt.Frame()
+	if !a.shell.comments || !bp.drawerOpen || bp.drawerTab != biliDrawerTabWorks {
+		t.Fatalf("the avatar did not open the right sidebar's TA的作品: shell=%v drawer=%v tab=%d", a.shell.comments, bp.drawerOpen, bp.drawerTab)
+	}
 	if !tt.HasText("充电专属") {
-		t.Fatalf("TA 的作品 has no 充电专属 mark: %q", tt.Texts())
+		t.Fatalf("the right sidebar's TA 的作品 has no 充电专属 mark: %q", tt.Texts())
 	}
-	if a.shellWorks.mid != 9 || !a.shellWorks.open {
-		t.Fatal("the works panel closed unexpectedly")
-	}
-	// The caption's @name goes to the uploader's space, not the works panel.
-	a.shellWorks.open = false
-	tt.Frame()
+	// The caption's @name goes to the uploader's space, not TA的作品.
 	if err := tt.Click("@讲师甲"); err != nil {
 		t.Fatalf("the caption's @UP takes a tap: %v", err)
 	}
@@ -234,7 +240,7 @@ func TestTouchShellBiliWorksBadgeAndAuthorSpace(t *testing.T) {
 	if top == nil || top.kind != biliPageSpace || top.space == nil || top.space.mid != 9 {
 		t.Fatalf("tapping @讲师甲 opened %+v, want the UP's space page", top)
 	}
-	if a.shellWorks.open {
-		t.Fatal("@UP opened TA 的作品 instead of the uploader's space")
+	if a.shell.comments {
+		t.Fatal("@UP left the right sidebar open over the uploader's space")
 	}
 }

@@ -99,6 +99,7 @@ func (a *app) douyinShell(p *page, s *slot) shellData {
 		},
 		OnDanmakuSend: func() { a.sendBullet(s) },
 		OnSpeed:       func(v float64) { a.setSpeed(a.mode, v) },
+		Debug:         func() []shellInfoRow { return a.douyinPlaybackInfo(s) },
 	}
 	if s.v.Live != nil {
 		// 抖音直播 in the touch shell: the anchor and the room's introduction

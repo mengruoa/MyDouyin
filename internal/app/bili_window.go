@@ -556,6 +556,10 @@ func (a *app) biliNewWindow() *biliWindow {
 // child window already has v.BVID open, that window is focused instead of
 // creating a duplicate.
 func (a *app) biliOpenVideoInWindow(bw *biliWindow, v bili.Video, resume time.Duration, pl *biliPlaylist, initialPlaylist bool) *biliWindow {
+	return a.biliOpenVideoInWindowKeepDrawer(bw, v, resume, pl, initialPlaylist, false)
+}
+
+func (a *app) biliOpenVideoInWindowKeepDrawer(bw *biliWindow, v bili.Video, resume time.Duration, pl *biliPlaylist, initialPlaylist, keepDrawer bool) *biliWindow {
 	if strings.TrimSpace(v.BVID) == "" {
 		return nil
 	}
@@ -582,6 +586,8 @@ func (a *app) biliOpenVideoInWindow(bw *biliWindow, v bili.Video, resume time.Du
 	}
 	var keepDrawerFrom *biliPlayer
 	if !initialPlaylist && pl != nil && bw.player != nil && bw.player.playlist == pl {
+		keepDrawerFrom = bw.player
+	} else if keepDrawer && bw.player != nil && bw.player.drawerOpen {
 		keepDrawerFrom = bw.player
 	}
 	bw.teardownPlayer()

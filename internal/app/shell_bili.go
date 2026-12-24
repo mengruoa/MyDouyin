@@ -1,7 +1,6 @@
 package app
 
 import (
-	"context"
 	"fmt"
 	"slices"
 	"strconv"
@@ -24,19 +23,27 @@ func (a *app) biliShell(bp *biliPlayer) shellData {
 	if intro == "" && bp.detail.Desc != "" {
 		intro = strings.TrimSpace(bp.detail.Desc)
 	}
-	rating := ""
+	rating, titleTag := "", ""
 	if bp.pgc != nil {
 		if score := strings.TrimSpace(bp.pgc.Score); score != "" && score != "0" && score != "0.0" {
-			rating = "评分 " + score
+			rating = score
 		}
 	}
-	desc := shellTextOf(rating, intro, shellTopics(bp.detail.Tags))
+	if bp.isPGCContent() {
+		if ep, ok := bp.currentPGCEpisode(); ok {
+			titleTag = pgcEpisodeLabel(ep)
+		}
+	}
+	desc := shellTextOf(intro, shellTopics(bp.detail.Tags))
 	d := shellData{
 		Author:     bp.video.Owner.Name,
 		Date:       biliShellDate(bp),
 		Title:      bp.video.Title,
 		Desc:       desc,
 		Avatar:     bp.video.Owner.Avatar,
+		TitleTag:   titleTag,
+		Rating:     rating,
+		HideAvatar: bp.isPGCContent(),
 		Likes:      int(bp.video.Stat.Like),
 		Comments:   int(bp.video.Stat.Reply),
 		Shares:     int(bp.video.Stat.Share),
@@ -60,6 +67,7 @@ func (a *app) biliShell(bp *biliPlayer) shellData {
 		DanmakuSettingsOpen: &bp.dmSettingsOpen,
 		DanmakuPick:         func() (dmPicked, bool) { return bp.dm.pickedInfo(a, bp.dmBandTop) },
 		OnDanmakuDismiss:    bp.dm.unpick,
+		Debug:               func() []shellInfoRow { return a.biliPlaybackInfo(bp) },
 
 		CoverGet: func(u string) *ui.Bitmap {
 			if b := a.bili; b != nil && b.img != nil && u != "" {
@@ -79,7 +87,6 @@ func (a *app) biliShell(bp *biliPlayer) shellData {
 		// 完整简介: the caption over the picture has room for a few lines; the
 		// circled ellipsis beside 展开 opens all of it in a window.
 		OnDescFull: func() { bp.descDialogOpen = true },
-		Panels:     func(c *ui.Context) { a.biliShellWorksPanel(c) },
 		SeekPreview: func() (float32, bool) {
 			if !bp.dragging {
 				return 0, false
@@ -247,10 +254,7 @@ func (a *app) biliShell(bp *biliPlayer) shellData {
 			}
 			ep := eps[i]
 			a.biliBeginSlide(bp, ep.Cover, onOff(i >= d.Current, 1, -1))
-			a.biliOpenVideoAt(bili.Video{
-				AID: ep.AID, BVID: ep.BVID, CID: ep.CID, Title: ep.Title,
-				Cover: ep.Cover, Duration: ep.Duration,
-			}, 0)
+			a.biliPlaySeasonEpisodeFor(bp, ep)
 		}
 	}
 	if len(d.Episodes) > 1 {
@@ -267,8 +271,8 @@ func (a *app) biliShell(bp *biliPlayer) shellData {
 	return d
 }
 
-// biliShellWorks is MyBili's TA的作品 beside the shell's stage: the uploader's
-// videos, a page at a time, as Douyin's sheet lists them (#shell).
+// biliShellWorks is the retired overlay's state, kept so the app's existing
+// field keeps its type; works now live in the player's right sidebar.
 type biliShellWorks struct {
 	mid     int64
 	name    string
@@ -282,116 +286,16 @@ type biliShellWorks struct {
 	list    ui.ListState
 }
 
-// biliShellWorksOpen shows the uploader's works, loading them first time.
+// biliShellWorksOpen shows the uploader's works in the player's own right
+// sidebar, on TA的作品, as tapping the avatar in B站's app does.
 func (a *app) biliShellWorksOpen(bp *biliPlayer) {
-	w := &a.shellWorks
-	mid := bp.video.Owner.MID
-	if mid == 0 {
+	if bp == nil || bp.isPGCContent() || bp.video.Owner.MID == 0 {
 		return
 	}
-	fresh := w.mid != mid
-	w.mid, w.name, w.open = mid, bp.video.Owner.Name, true
 	a.shell.closePanels()
-	a.shell.comments = false
-	if fresh {
-		w.items, w.page, w.hasMore, w.err = nil, 1, true, ""
-		a.biliShellLoadWorks(true)
-	}
-}
-
-// biliShellLoadWorks loads the uploader's videos, a page at a time.
-func (a *app) biliShellLoadWorks(reset bool) {
-	b := a.bili
-	w := &a.shellWorks
-	if b == nil || b.svc == nil || w.mid == 0 {
-		return
-	}
-	if reset {
-		w.gen++
-		w.items, w.page, w.hasMore, w.err = nil, 1, true, ""
-	}
-	if w.loading || (!w.hasMore && !reset) {
-		return
-	}
-	w.loading = true
-	gen, mid, name, svc, page := w.gen, w.mid, w.name, b.svc, max(1, w.page)
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), biliRequestTimeout)
-		items, hasMore, _, err := svc.SpaceVideos(ctx, mid, page, "pubdate", name)
-		cancel()
-		a.post(func() {
-			if a.bili != b || w.gen != gen {
-				return
-			}
-			w.loading = false
-			if err != nil {
-				w.err = err.Error()
-				return
-			}
-			w.items = append(w.items, items...)
-			w.page, w.hasMore = page+1, hasMore
-		})
-	}()
-}
-
-// biliShellWorksPanel is the panel itself: the covers, their titles, and the
-// button that puts it away.
-func (a *app) biliShellWorksPanel(c *ui.Context) {
-	w := &a.shellWorks
-	if !w.open || w.mid == 0 {
-		return
-	}
-	if len(w.items) == 0 && !w.loading && w.err == "" && w.hasMore {
-		a.biliShellLoadWorks(false)
-	}
-	ui.Column(c.Key("shell-works")).Absolute().Right(10).Top(56).Bottom(64).Width(340).
-		Radius(12).Clip().Background(ui.Hex("#1d1e27")).Border(0.5, ui.RGBA(255, 255, 255, 0.14)).
-		Shadow(0, 12, 32, -8, ui.RGBA(0, 0, 0, 0.55)).Children(func() {
-		ui.Row(c).Padding(12, 8, 8, 12).AlignItems(ui.Center).Gap(8).Children(func() {
-			ui.Text(c, tl(w.name)).FontSize(13).FontWeight(700).TextColor(white).Grow(1).SingleLine().MinWidth(0)
-			if iconButton(c.Key("shell-works-close"), iconClose, 14, vid.muted, "关闭 TA 的作品").Clicked() {
-				w.open = false
-			}
-		})
-		switch {
-		case w.err != "":
-			ui.Text(c, tl(w.err)).FontSize(12).TextColor(vid.muted).Padding(10, 0, 10, 12)
-		case len(w.items) == 0 && w.loading:
-			ui.Text(c, tl("载入中…")).FontSize(12).TextColor(vid.muted).Padding(10, 0, 10, 12)
-		case len(w.items) == 0:
-			ui.Text(c, tl("TA 还没有作品")).FontSize(12).TextColor(vid.muted).Padding(10, 0, 10, 12)
-		}
-		ui.Scroll(c.Key("shell-works-list")).Grow(1).Children(func() {
-			for i, v := range w.items {
-				row := ui.ButtonBase(c.Key(fmt.Sprintf("shell-work-%d", i))).Height(64).Padding(6, 10).Gap(8).
-					AlignItems(ui.Center).FocusRing(false).Label(tl(v.Title))
-				if row.Hovered() {
-					row.Background(ui.RGBA(255, 255, 255, 0.08))
-				}
-				row.Children(func() {
-					ui.Box(c).Width(88).Height(50).Radius(6).Clip().Background(vid.press).Children(func() {
-						if b := a.bili; b != nil && b.img != nil && v.Cover != "" {
-							if bmp := b.img.getSized(bili.ResizeImageURL(v.Cover, 176, 100), avatarEdge); bmp != nil {
-								ui.Image(c, bmp).Fill().Fit(ui.Cover)
-							}
-						}
-						if v.PayBadge != "" {
-							ui.Box(c).Absolute().Bottom(4).Left(4).PassThrough().Children(func() { biliPayBadge(c, v.PayBadge) })
-						}
-					})
-					ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(4).Children(func() {
-						ui.Text(c, tl(v.Title)).FontSize(12.5).TextColor(white).MaxLines(2)
-						ui.Text(c, fmt.Sprintf("%s · %s", biliCount(v.Stat.View), clock(v.Duration))).
-							FontSize(11).TextColor(vid.faint).SingleLine()
-					})
-				})
-				if row.Clicked() {
-					w.open = false
-					a.biliOpenVideoAt(v, 0)
-				}
-			}
-		})
-	})
+	a.shell.comments = true
+	bp.drawerOpen = true
+	a.biliSelectDrawerTab(bp, biliDrawerTabWorks)
 }
 
 // biliShellCaption is MyBili's caption as the shell draws it: its words, and

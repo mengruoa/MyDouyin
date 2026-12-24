@@ -148,6 +148,12 @@ func (a *app) sidebarSwipeBlocked() bool {
 // sidebarSwipeInput sees the pointer's presses and lifts in the main window
 // and gives them to whichever sidebar is on screen.
 func (a *app) sidebarSwipeInput(ev ui.InputEvent) {
+	// A finger's synthetic pointer events duplicate the raw touches that
+	// sidebarSwipeTouches follows. Taking both advanced a finger's one swipe
+	// two tabs; the mouse and pen have no raw touches and stay here.
+	if ev.Pointer == ui.PointerTouch {
+		return
+	}
 	switch {
 	case a.mode == modeBili && a.bili != nil:
 		if a.biliLivePlaying() {

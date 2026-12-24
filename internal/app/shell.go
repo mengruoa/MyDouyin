@@ -27,6 +27,7 @@ type shellState struct {
 	speed    bool
 	episodes bool
 	more     bool
+	infoOpen bool
 	volume   bool
 	comments bool
 	descOpen bool
@@ -326,7 +327,7 @@ func (a *app) shellZoomReset(c *ui.Context) {
 // anyPanel tells that one of the shell's popovers is open, which keeps the bar
 // up as the mode's own popovers do.
 func (s shellState) anyPanel() bool {
-	return s.quality || s.subtitle || s.chapters || s.speed || s.episodes || s.more || s.volume || s.drag
+	return s.quality || s.subtitle || s.chapters || s.speed || s.episodes || s.more || s.infoOpen || s.volume || s.drag
 }
 
 // shellFits tells that the shell draws s: a video the shell has the words and
@@ -399,6 +400,13 @@ type shellData struct {
 	Desc   string // the caption, its #话题 in it
 	Avatar string // the author's picture
 	NoAt   bool   // Author is written as it is, not @Author (红果's drama title)
+	// TitleTag is a small card beside the title, as a Bilibili PGC work
+	// shows the episode playing. Rating is a score drawn with a star icon
+	// above the introduction. HideAvatar drops the rail's author picture
+	// for a work without an uploader, as PGC films and series are.
+	TitleTag   string
+	Rating     string
+	HideAvatar bool
 
 	Likes, Comments, Shares, Saves int
 	Liked, Saved                   bool
@@ -450,6 +458,9 @@ type shellData struct {
 	// on again after copying or tapping away.
 	DanmakuPick      func() (dmPicked, bool)
 	OnDanmakuDismiss func()
+	// Debug returns the mode's own playback diagnostics for 视频信息, shown
+	// under the shell's common state rows.
+	Debug func() []shellInfoRow
 
 	// DrawAvatar draws the author's picture, from the mode's own image cache:
 	// B站's pictures are loaded with its requests' headers, Douyin's with its.
@@ -583,6 +594,7 @@ func (a *app) shellStage(c *ui.Context, d shellData, w, h, alpha float32, active
 		d.Panels(c)
 	}
 	a.shellDanmakuCopy(c, d, w, h)
+	a.shellVideoInfo(c, d)
 	a.shellZoomReset(c)
 	return hovered
 }
@@ -705,8 +717,26 @@ func (a *app) shellCaption(c *ui.Context, d shellData, w, alpha float32, active 
 			}
 		})
 		if strings.TrimSpace(d.Title) != "" { // B站's title, between @人名 and the caption
-			ui.Text(c.Key("shell-title"), tl(d.Title)).FontSize(14).FontWeight(600).TextColor(white).
-				TextShadow(0, 1, 2, ui.RGBA(0, 0, 0, 0.4)).MaxLines(2).SingleLine()
+			if tag := strings.TrimSpace(d.TitleTag); tag != "" {
+				ui.Row(c.Key("shell-title-row")).Gap(8).AlignItems(ui.Center).Children(func() {
+					ui.Text(c.Key("shell-title"), tl(d.Title)).FontSize(14).FontWeight(600).TextColor(white).
+						TextShadow(0, 1, 2, ui.RGBA(0, 0, 0, 0.4)).SingleLine().Shrink(1).MinWidth(0)
+					ui.Row(c.Key("shell-title-tag")).Height(24).PaddingX(9).Radius(6).AlignItems(ui.Center).
+						Background(ui.RGBA(255, 255, 255, 0.16)).Border(1, ui.RGBA(255, 255, 255, 0.22)).
+						Label(tl(tag)).Children(func() {
+						ui.Text(c, tl(tag)).FontSize(12).FontWeight(600).TextColor(white).SingleLine().MaxWidth(240)
+					})
+				})
+			} else {
+				ui.Text(c.Key("shell-title"), tl(d.Title)).FontSize(14).FontWeight(600).TextColor(white).
+					TextShadow(0, 1, 2, ui.RGBA(0, 0, 0, 0.4)).MaxLines(2).SingleLine()
+			}
+		}
+		if score := strings.TrimSpace(d.Rating); score != "" {
+			ui.Row(c.Key("shell-rating")).AlignSelf(ui.Start).Gap(4).AlignItems(ui.Center).Label(tl("评分 " + score)).Children(func() {
+				ui.Icon(c, iconStar).Size(13, 13).TextColor(ui.Hex("#ffb020"))
+				ui.Text(c, score).FontSize(13).FontWeight(600).TextColor(ui.Hex("#ffd166")).SingleLine()
+			})
 		}
 		if d.CaptionTop != nil {
 			d.CaptionTop(c)
@@ -864,22 +894,24 @@ func (a *app) shellRail(c *ui.Context, d shellData, h, alpha float32, active boo
 	hovered := false
 	col.Children(func() {
 		size := icon + 16
-		ab := ui.ButtonBase(c.Key("shell-avatar")).Size(size, size).FocusRing(false).Radius(999).Border(2, white).
-			Shadow(0, 1, 3, 0, ui.RGBA(0, 0, 0, 0.24)).
-			Label(tl("作者"))
-		if d.DrawAvatar != nil {
-			ab.Children(func() { d.DrawAvatar(c, size) })
-		} else {
-			ab.Children(func() { a.avatar(c, vid, d.Avatar, d.Author, size) })
-		}
-		if ab.Hovered() {
-			hovered = true
-		}
-		if ab.Clicked() {
-			if d.OnAvatar != nil {
-				d.OnAvatar()
-			} else if d.OnAuthor != nil {
-				d.OnAuthor()
+		if !d.HideAvatar {
+			ab := ui.ButtonBase(c.Key("shell-avatar")).Size(size, size).FocusRing(false).Radius(999).Border(2, white).
+				Shadow(0, 1, 3, 0, ui.RGBA(0, 0, 0, 0.24)).
+				Label(tl("作者"))
+			if d.DrawAvatar != nil {
+				ab.Children(func() { d.DrawAvatar(c, size) })
+			} else {
+				ab.Children(func() { a.avatar(c, vid, d.Avatar, d.Author, size) })
+			}
+			if ab.Hovered() {
+				hovered = true
+			}
+			if ab.Clicked() {
+				if d.OnAvatar != nil {
+					d.OnAvatar()
+				} else if d.OnAuthor != nil {
+					d.OnAuthor()
+				}
 			}
 		}
 		act := func(key string, ic *ui.SVG, label, text string, color ui.Color, on func()) {
@@ -951,6 +983,10 @@ func (a *app) shellRail(c *ui.Context, d shellData, h, alpha float32, active boo
 			}
 			if d.OnShare != nil && d.OnCopyLink == nil && choice(c, "分享", false).Clicked() {
 				d.OnShare()
+			}
+			if d.Debug != nil && choice(c, "视频信息", false).Clicked() {
+				a.shell.more = false
+				a.shell.infoOpen = true
 			}
 		})
 	})

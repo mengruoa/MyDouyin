@@ -329,25 +329,29 @@ func TestTouchShellBiliSeasonEpisodes(t *testing.T) {
 	}
 }
 
-// The avatar shows the uploader's works.
+// The avatar opens the player's own right sidebar on TA的作品.
 func TestTouchShellBiliWorks(t *testing.T) {
 	a, tt := newBiliPlayingApp(t, &stubBiliService{})
 	a.playerShell = true
-	a.bili.player.video.Owner = bili.Author{MID: 9, Name: "讲师甲"}
+	bp := a.bili.player
+	bp.video.Owner = bili.Author{MID: 9, Name: "讲师甲"}
+	tt.SetSize(1622, 1013)
 	tt.Frame()
 	if err := tt.Click("作者"); err != nil {
 		t.Fatalf("the avatar takes a tap: %v", err)
 	}
 	tt.Frame()
-	if !a.shellWorks.open || a.shellWorks.mid != 9 {
-		t.Fatalf("the avatar shows TA 的作品: open=%v mid=%d", a.shellWorks.open, a.shellWorks.mid)
+	if !a.shell.comments || !bp.drawerOpen || bp.drawerTab != biliDrawerTabWorks {
+		t.Fatalf("the avatar should open the right sidebar on TA的作品: shell=%v drawer=%v tab=%d", a.shell.comments, bp.drawerOpen, bp.drawerTab)
 	}
-	if err := tt.Click("关闭 TA 的作品"); err != nil {
-		t.Fatalf("the panel's × takes a tap: %v", err)
+	if _, ok := tt.Find("TA的作品"); !ok {
+		t.Fatalf("the right sidebar has no TA的作品 tab: %q", tt.Texts())
 	}
+	// The drawer's own close puts it away and the shell lets its state go.
+	bp.drawerOpen = false
 	tt.Frame()
-	if a.shellWorks.open {
-		t.Fatal("the × puts the works away")
+	if bp.drawerOpen || a.shell.comments {
+		t.Fatal("closing the right sidebar left the shell showing it")
 	}
 }
 

@@ -64,6 +64,7 @@ func (a *app) hgShell(h *hgApp, hp *hgPlayer) shellData {
 		DanmakuSettingsOpen: &hp.dmSettingsOpen,
 		DanmakuPick:         func() (dmPicked, bool) { return hp.dm.pickedInfo(a, 0) },
 		OnDanmakuDismiss:    hp.dm.unpick,
+		Debug:               func() []shellInfoRow { return a.hgPlaybackInfo(hp) },
 
 		DrawAvatar: func(c *ui.Context, size float32) {
 			a.hgAvatar(c, h, hp.series.CoverURL, hp.series.Title, size)

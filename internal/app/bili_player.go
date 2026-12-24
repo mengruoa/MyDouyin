@@ -363,10 +363,16 @@ func (bp *biliPlayer) hasCollection() bool {
 	if bp == nil {
 		return false
 	}
-	if bp.pgc != nil || bp.pgcSeasonID > 0 || bp.pgcWantEPID > 0 {
+	if bp.isPGCContent() {
 		return true
 	}
 	return len(bp.detail.Pages) > 1 || (bp.detail.Season != nil && len(bp.detail.Season.Episodes) > 1)
+}
+
+// isPGCContent reports that bp plays a film, series, anime or other PGC
+// work: its engagement lives on the season and it has no uploader's works.
+func (bp *biliPlayer) isPGCContent() bool {
+	return bp != nil && (bp.pgc != nil || bp.pgcSeasonID > 0 || bp.pgcWantEPID > 0)
 }
 
 func (bp *biliPlayer) hasPlaylist() bool {
@@ -794,12 +800,22 @@ func (a *app) biliOpenVideoWithPlaylist(v bili.Video, resume time.Duration, pl *
 }
 
 func (a *app) biliOpenVideoInMain(v bili.Video, resume time.Duration, pl *biliPlaylist, initialPlaylist bool) {
+	a.biliOpenVideoInMainKeepDrawer(v, resume, pl, initialPlaylist, false)
+}
+
+// biliOpenVideoInMainKeepDrawer replaces the main player's video. keepDrawer
+// is for a step within the video now playing, as a collection's next episode:
+// the right sidebar stays as the viewer left it. Opening anything else fresh
+// leaves it to the new player's own default.
+func (a *app) biliOpenVideoInMainKeepDrawer(v bili.Video, resume time.Duration, pl *biliPlaylist, initialPlaylist, keepDrawer bool) {
 	if strings.TrimSpace(v.BVID) == "" {
 		return
 	}
 	b := a.ensureBili()
 	var keepDrawerFrom *biliPlayer
 	if !initialPlaylist && pl != nil && b.player != nil && b.player.playlist == pl {
+		keepDrawerFrom = b.player
+	} else if keepDrawer && b.player != nil && a.biliPlaying() && b.player.drawerOpen {
 		keepDrawerFrom = b.player
 	}
 	a.biliReleasePlayer() // records where the video playing stopped, which may be v
@@ -1014,10 +1030,10 @@ func (a *app) biliPlaySeasonEpisodeFor(bp *biliPlayer, ep bili.SeasonEpisode) {
 		Owner:    bp.video.Owner,
 	}
 	if bp.owner != nil {
-		a.biliOpenVideoInWindow(bp.owner, v, 0, nil, false)
+		a.biliOpenVideoInWindowKeepDrawer(bp.owner, v, 0, nil, false, true)
 		return
 	}
-	a.biliOpenVideoInMain(v, 0, nil, false)
+	a.biliOpenVideoInMainKeepDrawer(v, 0, nil, false, true)
 }
 
 func (a *app) biliStepPart(delta int) {
@@ -1443,6 +1459,7 @@ func (a *app) biliHidePlayer() {
 		return
 	}
 	bp := a.bili.player
+	a.shell.comments = false
 	if bp.pl.vp != nil && !bp.finished {
 		bp.resume = bp.currentPos()
 		a.biliReportProgress(bp, bp.resume, true)
@@ -1478,6 +1495,7 @@ func (a *app) biliReleasePlayer() {
 // biliStopPlayer leaves the player: 小窗 closes with it, which
 // biliReleasePlayer, as one video gives way to the next, leaves open (#297).
 func (a *app) biliStopPlayer() {
+	a.shell.comments = false
 	a.biliReleasePlayer()
 	a.setPip(false)
 	if a.theater {
@@ -2008,7 +2026,7 @@ func (a *app) biliRenderPlayer(c *ui.Context, b *biliApp, bp *biliPlayer) {
 	theater := a.biliTheater(bw)
 	winW, winH := a.biliRoomSize(c, bw)
 	if !bp.drawerInit {
-		bp.drawerOpen = bp.drawerFull.start(theater, winW >= biliDrawerDefaultMinW)
+		bp.drawerOpen = bp.drawerFull.start(theater, !a.biliShellFits(bp) && winW >= biliDrawerDefaultMinW)
 		bp.drawerInit = true
 	}
 	bp.drawerFull.follow(theater, &bp.drawerOpen)
@@ -3494,6 +3512,9 @@ func (a *app) biliWorksDrawerBody(c *ui.Context, b *biliApp, bp *biliPlayer) {
 							ui.Image(c, bmp).Fill().Fit(ui.Cover)
 						}
 					}
+					if v.PayBadge != "" {
+						ui.Box(c).Absolute().Bottom(4).Left(4).PassThrough().Children(func() { biliPayBadge(c, v.PayBadge) })
+					}
 				})
 				ui.Column(c).Gap(3).Grow(1).Shrink(1).MinWidth(0).Children(func() {
 					ui.Text(c, tl(v.Title)).FontSize(12.5).FontWeight(600).TextColor(onOff(playing, pal.accent, pal.text)).MaxLines(2)
@@ -3772,6 +3793,9 @@ func (a *app) biliDrawer(c *ui.Context, b *biliApp, bp *biliPlayer, sideW float3
 			bp.drawerTab, bp.drawerTabDir = biliDrawerTabParts, 1
 		}
 	}
+	if bp.isPGCContent() && bp.drawerTab == biliDrawerTabWorks {
+		bp.drawerTab, bp.drawerTabDir = biliDrawerTabComments, -1
+	}
 	if !immersive && (bp.drawerTab == biliDrawerTabDetail || bp.drawerTab == biliDrawerTabWorks) {
 		bp.drawerTab, bp.drawerTabDir = biliDrawerTabComments, -1
 	}
@@ -3809,7 +3833,7 @@ func (a *app) biliDrawer(c *ui.Context, b *biliApp, bp *biliPlayer, sideW float3
 			}
 			// 评论 leads every drawer, as it does on 抖音.
 			tabs := []tabSpec{{idx: biliDrawerTabComments, key: "comments", label: cmLabel}}
-			if immersive {
+			if immersive && !bp.isPGCContent() {
 				tabs = append(tabs, tabSpec{idx: biliDrawerTabWorks, key: "works", label: "TA的作品"})
 			}
 			if bp.hasPlaylist() {
