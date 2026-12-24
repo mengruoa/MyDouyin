@@ -435,6 +435,10 @@ func (a *app) biliLoadPGCDetail(bp *biliPlayer) {
 			}
 			bp.detailLoaded = true
 			bp.pgc = &season
+			// PGC's like / coin / favorite / share / reply counters live on
+			// the season, not on the episode's archive: give them to the
+			// video the players and the touch shell draw their counts from.
+			bp.video.Stat = season.Stat
 			bp.epGridInit = false
 			bp.drawerTab = biliDrawerTabParts
 			bp.video.Title = biliFirstNonEmpty(season.Title, bp.video.Title)

@@ -38,6 +38,8 @@ func (a *app) douyinShell(p *page, s *slot) shellData {
 		DanmakuText:         &a.dmText,
 		DanmakuBox:          &a.dmBox,
 		DanmakuSettingsOpen: &a.dmSettingsOpen,
+		DanmakuPick:         func() (dmPicked, bool) { return s.dm.pickedInfo(a, 0) },
+		OnDanmakuDismiss:    s.dm.unpick,
 
 		// The author's picture from the feed's own cache, and the caption as
 		// Douyin writes it: its #话题 a search away, its @某人 their page's.
@@ -184,10 +186,12 @@ func (a *app) douyinShell(p *page, s *slot) shellData {
 		shown = "智能"
 	}
 	d.Qualities = append(d.Qualities, shellChoice{Label: "智能", On: shown == "智能"})
+	seenQuality := map[string]bool{"智能": true}
 	for _, q := range s.v.Qualities {
-		if q.Name == "" || q.Name == shown {
+		if q.Name == "" || seenQuality[q.Name] {
 			continue
 		}
+		seenQuality[q.Name] = true
 		d.Qualities = append(d.Qualities, shellChoice{Label: q.Name})
 	}
 	for i := range d.Qualities {

@@ -351,6 +351,9 @@ type QualityOption struct {
 	Label     string
 	NeedLogin bool
 	NeedVIP   bool
+	// RequiresVIP marks a membership-only tier even for an account that has
+	// one (or a borrowed VIP stream), so pickers can keep its VIP badge.
+	RequiresVIP bool
 }
 
 // DASHMedia describes one DASH video or audio track from playurl.
@@ -774,6 +777,9 @@ type PGCSeason struct {
 	// 2 电影, 3 纪录片, 4 国创, 5 电视剧, 7 综艺); 0 when the source left it out.
 	Kind     int
 	Episodes []PGCEpisode
+	// Stat is the season's engagement counters. PGC reports them on the
+	// season rather than on each episode's video.
+	Stat Stat
 	// Progress is where the viewer got to, as B站's follow list says it
 	// (看到第3话 10:00); empty elsewhere.
 	Progress string

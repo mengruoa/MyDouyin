@@ -290,6 +290,7 @@ type biliPlayer struct {
 	dmLoaded   bool
 	dmLoading  bool
 	dmGen      int
+	dmBandTop  float32 // the band the comments fly in, from the top of the stage
 	dmList     ui.ListState
 	dmDraft    string
 	dmInputBox ui.Handle
@@ -2535,6 +2536,7 @@ func (a *app) biliStage(c *ui.Context, b *biliApp, bp *biliPlayer, attachFooter 
 
 		if !clear && !pipActive { // 小窗 flies them meanwhile
 			top, height := a.danmakuBand(bp.pl.vp, bounds)
+			bp.dmBandTop = top
 			ui.Box(c.Key("bili-danmaku-band")).Absolute().Top(top).Left(0).Right(0).Height(height).PassThrough().Children(func() {
 				a.danmakuLayer(c, a.biliDanmakuLayerKey(bw), !bp.paused, func(w, h float32, late time.Duration, pt dmPointer) ([]dmFlying, time.Duration) {
 					if overBar || bp.hud.overlayHovered {
@@ -3193,15 +3195,15 @@ func (a *app) biliPickQuality(opt bili.QualityOption) {
 }
 
 func (a *app) biliPickQualityFor(bp *biliPlayer, opt bili.QualityOption) {
+	hasVIP := a.bili != nil && (a.bili.account.IsVIP() || (bp != nil && bp.pb.VIPProviderName != ""))
+	if (opt.NeedVIP || opt.RequiresVIP) && !hasVIP {
+		a.biliNotify(bp, "该清晰度需 B 站大会员账号")
+		return
+	}
 	if opt.NeedLogin && (a.bili == nil || !a.bili.signedIn) {
 		a.biliNotify(bp, "扫码登录后解锁 1080P 高清画质")
 		a.biliFocusMainForBrowse()
 		a.biliOpenLogin()
-		return
-	}
-	hasVIP := a.bili != nil && (a.bili.account.IsVIP() || (bp != nil && bp.pb.VIPProviderName != ""))
-	if opt.NeedVIP && !hasVIP {
-		a.biliNotify(bp, "该清晰度需 B 站大会员账号")
 		return
 	}
 	a.biliSetQualityFor(bp, opt.QN, opt.Label)

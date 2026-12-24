@@ -1188,6 +1188,9 @@ func (c *Client) parsePlayURLPayload(data json.RawMessage, bvid string, cid int6
 			Label:     label,
 			NeedLogin: !loggedIn && aq >= 80 && !available[aq],
 			NeedVIP:   aq >= 112 && !isVIP && !available[aq],
+			// 1080P+ and above are Big VIP tiers even when the signed-in
+			// account has one; pickers still show their VIP mark.
+			RequiresVIP: aq >= 112,
 		})
 	}
 	if !loggedIn && !seenQN[80] {

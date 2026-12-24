@@ -136,7 +136,7 @@ func (a *app) shellSide(c *ui.Context, d shellData, h, alpha float32, active boo
 		} else {
 			if b := a.shellSideButton(c, "shell-brightness", shellSunIcon, "亮度", a.shell.slider == shellSliderBrightness); b {
 				a.keepStageControls(c.Now())
-				a.toggleSlider(shellSliderBrightness, a.brightnessLevel())
+				a.toggleSlider(shellSliderBrightness, a.brightnessSliderValue())
 			}
 			if b := a.shellSideButton(c, "shell-volume-side", iconVolume, "音量", a.shell.slider == shellSliderVolume); b {
 				a.keepStageControls(c.Now())
@@ -166,8 +166,10 @@ func (a *app) shellSide(c *ui.Context, d shellData, h, alpha float32, active boo
 	}
 	switch a.shell.slider {
 	case shellSliderBrightness:
-		a.shellSliderPanel(c, slots[0], "shell-brightness-slider", alpha, a.brightnessLevel(), func(v float64) {
-			a.brightness = v
+		a.shellSliderPanel(c, slots[0], "shell-brightness-slider", alpha, a.brightnessSliderValue(), func(v float64) {
+			// The foot of the slider is the dimmest picture that can still be
+			// seen, not zero: zero means "not set yet" and springs back to 1.
+			a.brightness = shellBrightnessLeast + v*(1-shellBrightnessLeast)
 		})
 	case shellSliderVolume:
 		a.shellSliderPanel(c, slots[1], "shell-volume-side-slider", alpha, d.Volume, func(v float64) {
@@ -345,6 +347,35 @@ func (a *app) shellFits(s *slot) bool {
 type shellChoice struct {
 	Label string
 	On    bool
+	// VIP marks a quality that asks for Bilibili's 大会员. The picker keeps
+	// its badge on the row whether or not the current account has one.
+	VIP bool
+}
+
+// shellVIPIcon is the little crown beside a membership-only quality.
+var shellVIPIcon = fillIcon(`<path d="M3 7.5a1.5 1.5 0 0 1 2.45-1.15L8 8.5l2.9-4.6a1.3 1.3 0 0 1 2.2 0L16 8.5l2.55-2.15A1.5 1.5 0 0 1 21 7.5l-1.6 10.1a1.5 1.5 0 0 1-1.48 1.25H6.08a1.5 1.5 0 0 1-1.48-1.25Z"/>`)
+
+// shellChoiceRow is a menu choice that may carry a trailing badge, as a
+// membership-only quality carries its crown.
+func shellChoiceRow(c *ui.Context, q shellChoice) ui.Element {
+	label := tl(q.Label)
+	b := ui.ButtonBase(c.Key(q.Label)).Role(ui.RoleMenuItemRadio).Checked(q.On).Label(label).Height(30).PaddingX(10).Radius(7).
+		AlignItems(ui.Center).Justify(ui.Center).FocusRing(false)
+	if q.VIP {
+		b.Label(label + " · " + tl("大会员"))
+	}
+	if b.Hovered() || b.FocusVisible() {
+		b.Background(vid.press)
+	}
+	return b.Children(func() {
+		ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, label).FontSize(13).FontWeight(onOff(q.On, 700, 500)).TextColor(onOff(q.On, vid.accent, vid.text)).
+				SingleLine().Shrink(1).MinWidth(0)
+			if q.VIP {
+				ui.Icon(c, shellVIPIcon).Size(13, 13).TextColor(ui.Hex("#ffb020"))
+			}
+		})
+	})
 }
 
 // shellChapter is a chapter the shell lists and jumps to.
@@ -414,6 +445,11 @@ type shellData struct {
 	DanmakuText         *string
 	DanmakuBox          *ui.Handle
 	DanmakuSettingsOpen *bool
+	// DanmakuPick reports the comment a finger paused and where it stands on
+	// the stage, for the 复制 button beside it; OnDanmakuDismiss lets it fly
+	// on again after copying or tapping away.
+	DanmakuPick      func() (dmPicked, bool)
+	OnDanmakuDismiss func()
 
 	// DrawAvatar draws the author's picture, from the mode's own image cache:
 	// B站's pictures are loaded with its requests' headers, Douyin's with its.
@@ -546,6 +582,7 @@ func (a *app) shellStage(c *ui.Context, d shellData, w, h, alpha float32, active
 	if d.Panels != nil {
 		d.Panels(c)
 	}
+	a.shellDanmakuCopy(c, d, w, h)
 	a.shellZoomReset(c)
 	return hovered
 }
@@ -604,14 +641,22 @@ func (a *app) shellVeil(c *ui.Context) {
 		Background(ui.RGBA(0, 0, 0, float32(dim))).PassThrough().Label(tl("亮度遮罩"))
 }
 
+const shellBrightnessLeast = 0.2
+
 // brightnessLevel is the picture's brightness, 1 until the slider says less,
-// and never below brightnessLeast, past which the picture is not seen.
+// and never below shellBrightnessLeast, past which the picture is not seen.
 func (a *app) brightnessLevel() float64 {
-	const brightnessLeast = 0.2
 	if a.brightness <= 0 {
 		return 1
 	}
-	return max(brightnessLeast, min(1, a.brightness))
+	return max(shellBrightnessLeast, min(1, a.brightness))
+}
+
+// brightnessSliderValue is the brightness as the slider shows it: the
+// adjustable range fills the whole track, from shellBrightnessLeast at the
+// bottom to full brightness at the top.
+func (a *app) brightnessSliderValue() float64 {
+	return (a.brightnessLevel() - shellBrightnessLeast) / (1 - shellBrightnessLeast)
 }
 
 // shellCaption is the caption at the stage's foot left: @人名 · 日期, B站's
@@ -997,7 +1042,7 @@ func (a *app) shellBar(c *ui.Context, d shellData, w, alpha float32, active bool
 			if len(d.Qualities) > 0 { // 分辨率
 				menu("shell-quality", shellLabel(d.Qualities, "画质"), false, &a.shell.quality, 190, func() {
 					for i, q := range d.Qualities {
-						if choice(c, q.Label, q.On).Clicked() && d.OnQuality != nil {
+						if shellChoiceRow(c, q).Clicked() && d.OnQuality != nil {
 							a.shell.quality = false
 							d.OnQuality(i)
 						}

@@ -322,6 +322,15 @@ func (c *Client) PGCSeasonDetail(ctx context.Context, seasonID, epID int64) (PGC
 		Rating *struct {
 			Score float64 `json:"score"`
 		} `json:"rating"`
+		Stat struct {
+			Coins    flexInt64 `json:"coins"`
+			Danmakus flexInt64 `json:"danmakus"`
+			Favorite flexInt64 `json:"favorite"`
+			Likes    flexInt64 `json:"likes"`
+			Reply    flexInt64 `json:"reply"`
+			Share    flexInt64 `json:"share"`
+			Views    flexInt64 `json:"views"`
+		} `json:"stat"`
 		Areas []struct {
 			Name string `json:"name"`
 		} `json:"areas"`
@@ -354,6 +363,15 @@ func (c *Client) PGCSeasonDetail(ctx context.Context, seasonID, epID int64) (PGC
 		Score:     score,
 		Areas:     strings.Join(areaNames, " / "),
 		Kind:      int(res.Type),
+		Stat: Stat{
+			View:     int64(res.Stat.Views),
+			Danmaku:  int64(res.Stat.Danmakus),
+			Reply:    int64(res.Stat.Reply),
+			Like:     int64(res.Stat.Likes),
+			Coin:     int64(res.Stat.Coins),
+			Favorite: int64(res.Stat.Favorite),
+			Share:    int64(res.Stat.Share),
+		},
 	}
 	rawEps := res.Episodes
 	if len(rawEps) == 0 {

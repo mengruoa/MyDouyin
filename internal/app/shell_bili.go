@@ -24,7 +24,13 @@ func (a *app) biliShell(bp *biliPlayer) shellData {
 	if intro == "" && bp.detail.Desc != "" {
 		intro = strings.TrimSpace(bp.detail.Desc)
 	}
-	desc := shellTextOf(intro, shellTopics(bp.detail.Tags))
+	rating := ""
+	if bp.pgc != nil {
+		if score := strings.TrimSpace(bp.pgc.Score); score != "" && score != "0" && score != "0.0" {
+			rating = "评分 " + score
+		}
+	}
+	desc := shellTextOf(rating, intro, shellTopics(bp.detail.Tags))
 	d := shellData{
 		Author:     bp.video.Owner.Name,
 		Date:       biliShellDate(bp),
@@ -52,6 +58,8 @@ func (a *app) biliShell(bp *biliPlayer) shellData {
 		DanmakuText:         &bp.dmDraft,
 		DanmakuBox:          &bp.dmInputBox,
 		DanmakuSettingsOpen: &bp.dmSettingsOpen,
+		DanmakuPick:         func() (dmPicked, bool) { return bp.dm.pickedInfo(a, bp.dmBandTop) },
+		OnDanmakuDismiss:    bp.dm.unpick,
 
 		CoverGet: func(u string) *ui.Bitmap {
 			if b := a.bili; b != nil && b.img != nil && u != "" {
@@ -103,7 +111,9 @@ func (a *app) biliShell(bp *biliPlayer) shellData {
 			a.biliCopy("https://www.bilibili.com/video/"+bp.video.BVID, "已复制视频链接")
 		},
 		OnAvatar: func() { a.biliShellWorksOpen(bp) },
-		OnAuthor: func() { a.biliShellWorksOpen(bp) },
+		OnAuthor: func() {
+			a.biliOpenSpace(bp.video.Owner.MID, bp.video.Owner.Name, bp.video.Owner.Avatar)
+		},
 		OnLater: func() {
 			if bp.laterIn {
 				a.biliRemoveWatchLater(bp.video.AID)
@@ -125,22 +135,23 @@ func (a *app) biliShell(bp *biliPlayer) shellData {
 	}
 
 	// 分辨率: B站's definitions, the one playing marked.
+	var qualityOptions []bili.QualityOption
 	for _, q := range bp.pb.AcceptQualities {
 		if q.Label == "" {
 			continue
 		}
-		d.Qualities = append(d.Qualities, shellChoice{Label: q.Label, On: q.QN == bp.pb.Quality})
-	}
-	label := make(map[int]string, len(d.Qualities))
-	for _, q := range bp.pb.AcceptQualities {
-		label[q.QN] = q.Label
+		qualityOptions = append(qualityOptions, q)
+		d.Qualities = append(d.Qualities, shellChoice{
+			Label: q.Label,
+			On:    q.QN == bp.pb.Quality,
+			VIP:   q.RequiresVIP || q.NeedVIP || strings.Contains(q.Label, "大会员"),
+		})
 	}
 	d.OnQuality = func(i int) {
-		if i < 0 || i >= len(bp.pb.AcceptQualities) {
+		if i < 0 || i >= len(qualityOptions) {
 			return
 		}
-		q := bp.pb.AcceptQualities[i]
-		a.biliSetQuality(q.QN, label[q.QN])
+		a.biliPickQualityFor(bp, qualityOptions[i])
 	}
 
 	// 字幕: 关闭, then the tracks B站 gave.
@@ -240,6 +251,17 @@ func (a *app) biliShell(bp *biliPlayer) shellData {
 				AID: ep.AID, BVID: ep.BVID, CID: ep.CID, Title: ep.Title,
 				Cover: ep.Cover, Duration: ep.Duration,
 			}, 0)
+		}
+	}
+	if len(d.Episodes) > 1 {
+		d.BarEpisodes = true
+		d.OnEpisodes = func() {
+			if a.shell.episodes {
+				a.shell.episodes = false
+				return
+			}
+			a.shell.closePanels()
+			a.shell.episodes = true
 		}
 	}
 	return d
@@ -352,6 +374,9 @@ func (a *app) biliShellWorksPanel(c *ui.Context) {
 							if bmp := b.img.getSized(bili.ResizeImageURL(v.Cover, 176, 100), avatarEdge); bmp != nil {
 								ui.Image(c, bmp).Fill().Fit(ui.Cover)
 							}
+						}
+						if v.PayBadge != "" {
+							ui.Box(c).Absolute().Bottom(4).Left(4).PassThrough().Children(func() { biliPayBadge(c, v.PayBadge) })
 						}
 					})
 					ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(4).Children(func() {

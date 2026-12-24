@@ -372,6 +372,8 @@ type dmField struct {
 	repeat        map[dmRepeatKey]*dmGroup // by mode + dmFoldKey: the latest shown, which repeats fold into
 	linger        time.Duration            // how long past its flight a merged comment's pill can be on screen
 	held          map[any]*dmHeld          // those the pointer held still, until they have flown on and gone
+	shown         []dmFlying               // bullets where the last layout put them, for a finger to pick
+	pick          any                      // the bullet a finger paused to read and copy, nil for none
 	hasAt         bool                     // lastAt and highWater have been recorded
 	lastAt        time.Duration            // playback timestamp of the previous layout pass
 	highWater     time.Duration            // highest playback timestamp seen since the last layout reset
@@ -387,6 +389,7 @@ type dmField struct {
 func (f *dmField) resetLayout() {
 	f.lane, f.start, f.group, f.repeat, f.held = nil, nil, nil, nil, nil
 	f.carried, f.lastActive = nil, nil
+	f.shown, f.pick = nil, nil
 	f.tail = [dmLanesMax]laneTail{}
 	f.topPin = [dmLanesMax]pinTail{}
 	f.botPin = [dmLanesMax]pinTail{}
@@ -442,6 +445,7 @@ func (f *dmField) carryOverTo(target time.Duration) {
 		carried = append(carried, c)
 	}
 	f.lane, f.start, f.group, f.repeat, f.held = nil, nil, nil, nil, nil
+	f.shown, f.pick = nil, nil
 	f.linger = 0
 	f.carried = carried
 	f.rebuildCarriedTails()
@@ -463,6 +467,7 @@ func (f *dmField) reanchorCarried(at time.Duration) {
 		f.carried[i].startAt += shift
 	}
 	f.lane, f.start, f.group, f.repeat, f.held = nil, nil, nil, nil, nil
+	f.shown, f.pick = nil, nil
 	f.linger = 0
 	f.rebuildCarriedTails()
 	f.lastActive = append(f.lastActive[:0], f.carried...)
@@ -497,6 +502,9 @@ type dmHeld struct {
 	by    time.Duration
 	since time.Duration
 	still bool
+	// pinned is a comment a finger tapped: it stays where it was for as long
+	// as the reader needs it, rather than only while a pointer is over it.
+	pinned bool
 }
 
 // age is how far into its flight a bullet starting at startAt, held as h, is at at.
@@ -1033,6 +1041,9 @@ func (a *app) dmRescaleFlight(f *dmField, pivot, oldFlight, newFlight time.Durat
 				}
 			}
 			if expired {
+				if f.pick == mk {
+					f.pick = nil
+				}
 				delete(f.held, mk)
 				delete(f.start, mk)
 				delete(f.lane, mk)
@@ -1348,6 +1359,9 @@ func flyDanmakuBulletsByRate[D any](a *app, f *dmField, list []D, key func(D) dm
 				continue
 			}
 			// crossed, or a seek went back before it: on its own time again
+			if f.pick == mk {
+				f.pick = nil
+			}
 			delete(f.held, mk)
 			if b.At <= from || f.hasStart(mk) {
 				delete(f.start, mk)
@@ -1414,7 +1428,90 @@ func flyDanmakuBulletsByRate[D any](a *app, f *dmField, list []D, key func(D) dm
 	if len(f.lane) > dmPruneLaneLimit || len(f.repeat) > dmPruneRepeatLimit {
 		f.prune(at, flightDur)
 	}
+	f.shown = append(f.shown[:0], out...)
 	return out, next
+}
+
+// pickAt pauses the bullet comment under a finger at x, y in the layer's
+// coordinates. Only the comment touched stops: its neighbours keep flying.
+// It reports whether a comment was there to pick.
+func (f *dmField) pickAt(a *app, x, y float32) bool {
+	if a == nil || a.dmOff {
+		return false
+	}
+	laneH := float32(a.dmLaneHeight())
+	hit := -1
+	for i := len(f.shown) - 1; i >= 0; i-- {
+		fl := f.shown[i]
+		if x >= fl.x && x < fl.x+a.danmakuWidth(fl.bullet.Text, fl.n) &&
+			y >= fl.y && y < fl.y+laneH {
+			hit = i
+			break
+		}
+	}
+	if hit < 0 {
+		return false
+	}
+	mk := f.shown[hit].bullet.mapKey()
+	if f.pick == mk {
+		return true
+	}
+	f.unpick()
+	if f.held == nil {
+		f.held = map[any]*dmHeld{}
+	}
+	h := f.held[mk]
+	if h == nil {
+		h = &dmHeld{}
+		f.held[mk] = h
+	}
+	if !h.still {
+		h.still, h.since = true, f.lastAt
+	}
+	h.pinned = true
+	f.pick = mk
+	return true
+}
+
+// unpick lets the finger-paused comment fly on, or puts away the copy action
+// when there is none. The next layout releases a held comment that is no
+// longer pinned behind its time by how long it stood.
+func (f *dmField) unpick() {
+	if f.pick == nil {
+		return
+	}
+	if h := f.held[f.pick]; h != nil && h.pinned {
+		h.pinned = false
+	}
+	f.pick = nil
+}
+
+// dmPicked is a finger-paused comment's text and where it stands in its
+// layer, for the copy button drawn beside it.
+type dmPicked struct {
+	Text string
+	Rect ui.Rect
+}
+
+// pickedInfo reports the paused comment's text and box, moved down by offset
+// for a layer that is not at the top of the picture.
+func (f *dmField) pickedInfo(a *app, offset float32) (dmPicked, bool) {
+	if a == nil || a.dmOff || f.pick == nil {
+		return dmPicked{}, false
+	}
+	for _, fl := range f.shown {
+		if fl.bullet.mapKey() != f.pick {
+			continue
+		}
+		return dmPicked{
+			Text: fl.d.Text,
+			Rect: ui.Rect{
+				X: fl.x, Y: fl.y + offset,
+				W: a.danmakuWidth(fl.d.Text, fl.n), H: float32(a.dmLaneHeight()),
+			},
+		}, true
+	}
+	return dmPicked{}, false
 }
 
 // holdUnder holds still the comment of out under pt, keeping the one held
@@ -1435,7 +1532,7 @@ func (f *dmField) holdUnder(a *app, out []dmFlying, carriedCount int, pt dmPoint
 		}
 	}
 	for mk, h := range f.held {
-		if !h.still || hit >= 0 && mk == out[hit].bullet.mapKey() {
+		if h.pinned || !h.still || hit >= 0 && mk == out[hit].bullet.mapKey() {
 			continue
 		}
 		b := dmBulletFromKey(mk)
@@ -1504,6 +1601,17 @@ func (f *dmField) holdUnder(a *app, out []dmFlying, carriedCount int, pt dmPoint
 			h.still, h.since = true, at
 		}
 		out[hit].held = true
+	}
+	if f.pick != nil {
+		for i := range out {
+			if out[i].bullet.mapKey() != f.pick {
+				continue
+			}
+			if h := f.held[f.pick]; h != nil && h.pinned {
+				out[i].held = true
+			}
+			break
+		}
 	}
 	return out
 }

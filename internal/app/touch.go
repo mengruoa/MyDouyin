@@ -162,6 +162,9 @@ type touchPlayer struct {
 	// swipe moves the player on as a trackpad's swipe does, a feed's next video
 	// or a series' next episode: nil where a swipe moves nothing.
 	swipe func(dx, dy float32)
+	// tap lets a mode take a finger's tap first: a bullet comment under it is
+	// paused to read and copy, instead of toggling the player's bar.
+	tap func(x, y float32) bool
 }
 
 // observeTouch hears the fingers the window saw this frame, which every stage
@@ -386,6 +389,9 @@ func (a *app) touchEnd(now time.Time, p touchPlayer, canceled bool) {
 		}
 	case touchTap:
 		if !canceled {
+			if p.tap != nil && p.tap(g.x0, g.y0) {
+				return
+			}
 			a.touchTap(now, p, g.x0, g.y0)
 		}
 	}
@@ -505,6 +511,7 @@ func (a *app) stageTouchPlayer(picture ui.Element) touchPlayer {
 			}
 		},
 		swipe: a.stageSwipe,
+		tap:   a.tapStageDanmaku,
 	}
 }
 
@@ -537,6 +544,7 @@ func (a *app) hgTouchPlayer(hp *hgPlayer, picture ui.Element) touchPlayer {
 		paused: func() bool { return hp.paused },
 		bar:    func() bool { return hp.hud.visible },
 		setBar: hp.hud.setShown,
+		tap:    func(x, y float32) bool { return a.tapDanmakuField(&hp.dm, x, y) },
 		swipe: func(dx, dy float32) {
 			// As the wheel does: another episode, or in 刷剧 another drama.
 			a.hgSwipe(onOff(dy > 0, 1, -1))
@@ -573,6 +581,9 @@ func (a *app) biliTouchPlayer(bp *biliPlayer, picture ui.Element) touchPlayer {
 		paused: func() bool { return bp.paused },
 		bar:    func() bool { return bp.hud.visible },
 		setBar: bp.hud.setShown,
+		tap: func(x, y float32) bool {
+			return a.tapDanmakuField(&bp.dm, x, y-bp.dmBandTop)
+		},
 	}
 }
 
