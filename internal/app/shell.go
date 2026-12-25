@@ -27,6 +27,7 @@ type shellState struct {
 	speed    bool
 	episodes bool
 	more     bool
+	audio    bool
 	infoOpen bool
 	volume   bool
 	comments bool
@@ -86,8 +87,8 @@ const (
 // closePanels hides every popover of the shell, the sliders beside the column
 // with them: a tap away from them puts them all away, as it does a menu.
 func (s *shellState) closePanels() {
-	s.quality, s.subtitle, s.chapters, s.speed, s.episodes, s.more, s.volume =
-		false, false, false, false, false, false, false
+	s.quality, s.subtitle, s.chapters, s.speed, s.episodes, s.more, s.volume, s.audio =
+		false, false, false, false, false, false, false, false
 	s.slider = shellSliderNone
 }
 
@@ -327,20 +328,14 @@ func (a *app) shellZoomReset(c *ui.Context) {
 // anyPanel tells that one of the shell's popovers is open, which keeps the bar
 // up as the mode's own popovers do.
 func (s shellState) anyPanel() bool {
-	return s.quality || s.subtitle || s.chapters || s.speed || s.episodes || s.more || s.infoOpen || s.volume || s.drag
+	return s.quality || s.subtitle || s.chapters || s.speed || s.episodes || s.more || s.infoOpen || s.volume || s.audio || s.drag
 }
 
 // shellFits tells that the shell draws s: a video the shell has the words and
 // the buttons for, or 抖音's 图文 post with its own slideshow controls, not a
-// local file, 小窗, or the sound alone.
+// local file or the sound alone.
 func (a *app) shellFits(s *slot) bool {
-	if s == nil || isLocalVideo(s.v) || a.listen {
-		return false
-	}
-	if galleryPost(s.v) {
-		return a.mode == modeDouyin
-	}
-	return true
+	return s != nil
 }
 
 // shellChoice is a row of a shell popover: what it is called, and whether it
@@ -383,6 +378,14 @@ func shellChoiceRow(c *ui.Context, q shellChoice) ui.Element {
 type shellChapter struct {
 	At    time.Duration
 	Title string
+}
+
+// shellAction is one entry of the shell's ⋯ menu for a mode's own extra
+// operations (download, external player, browser, and so on).
+type shellAction struct {
+	Label   string
+	On      bool
+	OnClick func()
 }
 
 // shellEpisode is one video of 合集, as the shell lists it.
@@ -435,10 +438,12 @@ type shellData struct {
 	// likes are not implemented yet.
 	LikeReserved bool
 
-	Qualities []shellChoice
-	Subtitles []shellChoice
-	Chapters  []shellChapter
-	Episodes  []shellEpisode
+	Qualities   []shellChoice
+	Subtitles   []shellChoice
+	AudioTracks []shellChoice
+	Actions     []shellAction
+	Chapters    []shellChapter
+	Episodes    []shellEpisode
 	// EpisodesName is what 合集 is called, as "合集 · 某剧", and Current which
 	// of Episodes is playing, -1 for none.
 	EpisodesName string
@@ -497,6 +502,7 @@ type shellData struct {
 	OnAuthor      func()
 	OnQuality     func(i int)
 	OnSubtitle    func(i int)
+	OnAudioTrack  func(i int)
 	OnSpeed       func(v float64)
 	OnLater       func()
 	OnVolume      func(v float64)
@@ -972,6 +978,14 @@ func (a *app) shellRail(c *ui.Context, d shellData, h, alpha float32, active boo
 				}
 				ui.Box(c).Height(1).Margin(2, 3).Background(ui.RGBA(255, 255, 255, 0.12))
 			}
+			for _, act := range d.Actions {
+				if choice(c, act.Label, act.On).Clicked() {
+					a.shell.more = false
+					if act.OnClick != nil {
+						act.OnClick()
+					}
+				}
+			}
 			if d.OnCoin != nil {
 				label := "投币"
 				if d.Coins > 0 {
@@ -1095,6 +1109,16 @@ func (a *app) shellBar(c *ui.Context, d shellData, w, alpha float32, active bool
 						if choice(c, s.Label, s.On).Clicked() && d.OnSubtitle != nil {
 							a.shell.subtitle = false
 							d.OnSubtitle(i)
+						}
+					}
+				})
+			}
+			if len(d.AudioTracks) > 0 { // 音轨
+				menu("shell-audiotrack", "音轨", shellLabel(d.AudioTracks, "") != "", &a.shell.audio, 200, func() {
+					for i, tr := range d.AudioTracks {
+						if choice(c, tr.Label, tr.On).Clicked() && d.OnAudioTrack != nil {
+							a.shell.audio = false
+							d.OnAudioTrack(i)
 						}
 					}
 				})

@@ -20,7 +20,7 @@ func (a *app) tvView(c *ui.Context) {
 	t := a.ensureTV()
 	a.tvEnsureActiveLoaded()
 	if t.loaded != nil {
-		a.tvStartCompanionUI()
+		a.tvStartEngineUI()
 	}
 
 	_, winH := a.roomSize(c)
@@ -31,7 +31,7 @@ func (a *app) tvView(c *ui.Context) {
 			ui.Row(c.Key("tv-theater-row")).Fill().AlignItems(ui.Stretch).Children(func() {
 				a.tvPlayerView(c, t)
 			})
-			a.tvCompanionDialogOverlay(c, t)
+			a.tvEngineDialogOverlay(c, t)
 			a.tvPanLoginOverlay(c, t)
 			return
 		}
@@ -70,15 +70,15 @@ func (a *app) tvView(c *ui.Context) {
 			})
 		})
 		a.renderDockBackToTop(c)
-		a.tvCompanionDialogOverlay(c, t)
+		a.tvEngineDialogOverlay(c, t)
 		a.tvPanLoginOverlay(c, t)
 	})
 }
 
-// tvCompanionDialogOverlay renders the top Android dialog pushed by T3
+// tvEngineDialogOverlay renders the top T3 dialog pushed by T3
 // spiders over /ui/events (e.g. netdisk QR-code login pickers and scannable
 // QR codes); closing it uncovers the one it opened over.
-func (a *app) tvCompanionDialogOverlay(c *ui.Context, t *tvApp) {
+func (a *app) tvEngineDialogOverlay(c *ui.Context, t *tvApp) {
 	if t == nil || t.topDialog() == nil {
 		return
 	}
@@ -101,7 +101,7 @@ func (a *app) tvCompanionDialogOverlay(c *ui.Context, t *tvApp) {
 			ui.Row(c.Key("tv-comp-dlg-hdr")).Justify(ui.SpaceBetween).AlignItems(ui.Center).Shrink(0).Children(func() {
 				ui.Text(c, tl(title)).FontSize(15).FontWeight(600).TextColor(pal.text)
 				if iconButton(c.Key("tv-comp-dlg-x"), iconClose, 14, pal.muted, "关闭").Clicked() {
-					a.tvSendCompanionInput(map[string]any{"dialog": dlgID, "type": "cancel"})
+					a.tvSendEngineInput(map[string]any{"dialog": dlgID, "type": "cancel"})
 				}
 			})
 			if msg := strings.TrimSpace(d.Message); msg != "" {
@@ -129,7 +129,7 @@ func (a *app) tvCompanionDialogOverlay(c *ui.Context, t *tvApp) {
 								}
 							})
 							if row.Clicked() {
-								a.tvSendCompanionInput(map[string]any{"dialog": dlgID, "type": "item", "index": idx})
+								a.tvSendEngineInput(map[string]any{"dialog": dlgID, "type": "item", "index": idx})
 							}
 						}
 					})
@@ -140,7 +140,7 @@ func (a *app) tvCompanionDialogOverlay(c *ui.Context, t *tvApp) {
 						bodyAlign = ui.Center
 					}
 					ui.Column(c.Key("tv-comp-dlg-body")).FillWidth().Gap(8).AlignItems(bodyAlign).Children(func() {
-						a.tvCompanionDialogNode(c, dlg, d.Content)
+						a.tvEngineDialogNode(c, dlg, d.Content)
 					})
 					if dlg.qr() && t.compHint != "" {
 						ui.Text(c, tl("打开"+tvScanApp(t.compHint)+"，扫一扫上面的二维码，在手机上确认登录")).
@@ -152,7 +152,7 @@ func (a *app) tvCompanionDialogOverlay(c *ui.Context, t *tvApp) {
 								FontSize(12).TextColor(pal.muted).LineHeight(1.4).TextAlign(ui.Center)
 							ui.Row(c.Key("tv-comp-webcfg-acts")).Gap(8).AlignItems(ui.Center).Children(func() {
 								if tvPrimaryButton(c, "tv-comp-inapp-pan", "内置配置中心", 30) {
-									a.tvSendCompanionInput(map[string]any{"dialog": dlgID, "type": "cancel"})
+									a.tvSendEngineInput(map[string]any{"dialog": dlgID, "type": "cancel"})
 									a.tvOpenPanLogin("config")
 								}
 								if a.modePill(c, "tv-comp-open-webcfg", "本机浏览器配置", false) {
@@ -172,7 +172,7 @@ func (a *app) tvCompanionDialogOverlay(c *ui.Context, t *tvApp) {
 						}
 						primary := b.Which == -1
 						if a.modePill(c, fmt.Sprintf("tv-comp-btn-%d", i), txt, primary) {
-							a.tvSendCompanionInput(map[string]any{"dialog": dlgID, "type": "button", "which": b.Which})
+							a.tvSendEngineInput(map[string]any{"dialog": dlgID, "type": "button", "which": b.Which})
 						}
 					}
 				})
@@ -180,11 +180,11 @@ func (a *app) tvCompanionDialogOverlay(c *ui.Context, t *tvApp) {
 		})
 	})
 	if !open {
-		a.tvSendCompanionInput(map[string]any{"dialog": dlgID, "type": "cancel"})
+		a.tvSendEngineInput(map[string]any{"dialog": dlgID, "type": "cancel"})
 	}
 }
 
-func tvNodeHasImage(n *tvbox.CompanionUINode) bool {
+func tvNodeHasImage(n *tvbox.EngineUINode) bool {
 	if n == nil {
 		return false
 	}
@@ -199,7 +199,7 @@ func tvNodeHasImage(n *tvbox.CompanionUINode) bool {
 	return false
 }
 
-func tvDialogMentionsWebConfig(n *tvbox.CompanionUINode) bool {
+func tvDialogMentionsWebConfig(n *tvbox.EngineUINode) bool {
 	if n == nil {
 		return false
 	}
@@ -214,7 +214,7 @@ func tvDialogMentionsWebConfig(n *tvbox.CompanionUINode) bool {
 	return false
 }
 
-func (a *app) tvCompanionDialogNode(c *ui.Context, dlg *tvCompDialog, n *tvbox.CompanionUINode) {
+func (a *app) tvEngineDialogNode(c *ui.Context, dlg *tvCompDialog, n *tvbox.EngineUINode) {
 	if n == nil {
 		return
 	}
@@ -233,18 +233,18 @@ func (a *app) tvCompanionDialogNode(c *ui.Context, dlg *tvCompDialog, n *tvbox.C
 			}
 			btn.Children(func() {
 				for _, ch := range n.Children {
-					a.tvCompanionDialogNode(c, dlg, ch)
+					a.tvEngineDialogNode(c, dlg, ch)
 				}
 			})
 			if btn.Clicked() {
-				a.tvSendCompanionInput(map[string]any{"dialog": dlgID, "type": "click", "view": n.ID})
+				a.tvSendEngineInput(map[string]any{"dialog": dlgID, "type": "click", "view": n.ID})
 			}
 			return
 		}
 		if n.Axis == "h" {
 			ui.Row(c.Key(key)).FillWidth().Gap(8).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
 				for _, ch := range n.Children {
-					a.tvCompanionDialogNode(c, dlg, ch)
+					a.tvEngineDialogNode(c, dlg, ch)
 				}
 			})
 		} else {
@@ -254,14 +254,14 @@ func (a *app) tvCompanionDialogNode(c *ui.Context, dlg *tvCompDialog, n *tvbox.C
 			}
 			ui.Column(c.Key(key)).FillWidth().Gap(6).AlignItems(align).Children(func() {
 				for _, ch := range n.Children {
-					a.tvCompanionDialogNode(c, dlg, ch)
+					a.tvEngineDialogNode(c, dlg, ch)
 				}
 			})
 		}
 	case "grid":
 		ui.Row(c.Key(key)).FillWidth().Wrap().Gap(8).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
 			for _, ch := range n.Children {
-				a.tvCompanionDialogNode(c, dlg, ch)
+				a.tvEngineDialogNode(c, dlg, ch)
 			}
 		})
 	case "image":
@@ -275,7 +275,7 @@ func (a *app) tvCompanionDialogNode(c *ui.Context, dlg *tvCompDialog, n *tvbox.C
 				btn := ui.ButtonBase(c.Key(key)).Center().FocusRing(false).Label(tl("二维码"))
 				btn.Children(renderImg)
 				if btn.Clicked() {
-					a.tvSendCompanionInput(map[string]any{"dialog": dlgID, "type": "click", "view": n.ID})
+					a.tvSendEngineInput(map[string]any{"dialog": dlgID, "type": "click", "view": n.ID})
 				}
 			} else {
 				renderImg()
@@ -297,7 +297,7 @@ func (a *app) tvCompanionDialogNode(c *ui.Context, dlg *tvCompDialog, n *tvbox.C
 		_, in := tvFieldOpts(c, key, &val, h, tvFirst(strings.TrimSpace(n.Hint), "请输入内容"), n.Password)
 		dlg.inputs[n.ID] = val
 		if in.Submitted() {
-			a.tvSendCompanionInput(map[string]any{"dialog": dlgID, "type": "submit", "view": n.ID})
+			a.tvSendEngineInput(map[string]any{"dialog": dlgID, "type": "submit", "view": n.ID})
 		}
 	case "select":
 		if len(n.Options) > 0 {
@@ -305,7 +305,7 @@ func (a *app) tvCompanionDialogNode(c *ui.Context, dlg *tvCompDialog, n *tvbox.C
 				for i, opt := range n.Options {
 					idx := i
 					if a.modePill(c, fmt.Sprintf("%s-opt-%d", key, idx), opt, idx == n.Selected) {
-						a.tvSendCompanionInput(map[string]any{"dialog": dlgID, "type": "select", "view": n.ID, "index": idx})
+						a.tvSendEngineInput(map[string]any{"dialog": dlgID, "type": "select", "view": n.ID, "index": idx})
 					}
 				}
 			})
@@ -313,7 +313,7 @@ func (a *app) tvCompanionDialogNode(c *ui.Context, dlg *tvCompDialog, n *tvbox.C
 	case "button":
 		txt := strings.TrimSpace(n.Text)
 		if txt != "" && a.modePill(c, key, txt, true) {
-			a.tvSendCompanionInput(map[string]any{"dialog": dlgID, "type": "click", "view": n.ID})
+			a.tvSendEngineInput(map[string]any{"dialog": dlgID, "type": "click", "view": n.ID})
 		}
 	case "check", "radio", "switch":
 		txt := strings.TrimSpace(n.Text)
@@ -327,7 +327,7 @@ func (a *app) tvCompanionDialogNode(c *ui.Context, dlg *tvCompDialog, n *tvbox.C
 			prefix = "☑ "
 		}
 		if a.modePill(c, key, prefix+txt, n.Checked) {
-			a.tvSendCompanionInput(map[string]any{"dialog": dlgID, "type": "check", "view": n.ID, "checked": !n.Checked})
+			a.tvSendEngineInput(map[string]any{"dialog": dlgID, "type": "check", "view": n.ID, "checked": !n.Checked})
 		}
 	case "progress":
 		label := "加载中…"
@@ -339,7 +339,7 @@ func (a *app) tvCompanionDialogNode(c *ui.Context, dlg *tvCompDialog, n *tvbox.C
 		if txt := strings.TrimSpace(n.Text); txt != "" {
 			if n.Clickable {
 				if a.modePill(c, key, txt, false) {
-					a.tvSendCompanionInput(map[string]any{"dialog": dlgID, "type": "click", "view": n.ID})
+					a.tvSendEngineInput(map[string]any{"dialog": dlgID, "type": "click", "view": n.ID})
 				}
 			} else if txt == "›" || txt == ">" {
 				ui.Text(c, tl(txt)).FontSize(14).TextColor(pal.faint)
@@ -353,7 +353,7 @@ func (a *app) tvCompanionDialogNode(c *ui.Context, dlg *tvCompDialog, n *tvbox.C
 		}
 	default:
 		for _, ch := range n.Children {
-			a.tvCompanionDialogNode(c, dlg, ch)
+			a.tvEngineDialogNode(c, dlg, ch)
 		}
 	}
 }
@@ -644,8 +644,8 @@ func (a *app) tvFormats(c *ui.Context, t *tvApp, key string) {
 			}
 		})
 		for _, s := range []string{
-			"安卓 JAR / 脚本站点（type 3）要先在「设置 → MyTV」装好安卓源引擎",
-			"PG 订阅（/sub/pg）大多是安卓站点，装好安卓源引擎就能用；alist-tvbox 用户也可以用后台「系统配置 → T4 接口」里的 /t4/{token} 地址，不用装引擎",
+			"T3 JAR / 脚本站点（type 3）要先在「设置 → MyTV」装好T3 源引擎",
+			"PG 订阅（/sub/pg）大多是T3 站点，装好T3 源引擎就能用；alist-tvbox 用户也可以用后台「系统配置 → T4 接口」里的 /t4/{token} 地址，不用装引擎",
 		} {
 			ui.Text(c, tl("· "+s)).FontSize(11.5).LineHeight(1.5).TextColor(pal.faint)
 		}
@@ -747,7 +747,7 @@ func (a *app) tvDiagBanner(c *ui.Context, t *tvApp) {
 	}
 	msg := d.Hint
 	if msg == "" {
-		msg = fmt.Sprintf("有 %d 个安卓站点（JAR / 脚本，type 3）暂时用不了，装好安卓源引擎就能用", d.SkippedType3)
+		msg = fmt.Sprintf("有 %d 个T3 站点（JAR / 脚本，type 3）暂时用不了，装好T3 源引擎就能用", d.SkippedType3)
 	}
 	winW, _ := a.roomSize(c)
 	inset := pageMargin(winW - a.pageLeft())
@@ -755,9 +755,9 @@ func (a *app) tvDiagBanner(c *ui.Context, t *tvApp) {
 		Background(pal.accent.Alpha(0.08)).Border(1, pal.accent.Alpha(0.24)).Children(func() {
 		ui.Icon(c, iconInfo).Size(15, 15).TextColor(pal.accent)
 		ui.Text(c, tl(msg)).FontSize(12.5).TextColor(pal.text).MaxLines(3).Grow(1).Shrink(1).MinWidth(0)
-		if cs := t.companion(); d.SkippedType3 > 0 && cs != nil && a.modePill(c, "tv-diag-t3", "安装安卓源引擎", false) {
-			if !compReady(cs.CompanionStatus()) {
-				a.tvInstallCompanion("")
+		if cs := t.engine(); d.SkippedType3 > 0 && cs != nil && a.modePill(c, "tv-diag-t3", "安装T3 源引擎", false) {
+			if !compReady(cs.EngineStatus()) {
+				a.tvInstallEngine("")
 			}
 			a.openTVEngineSettings()
 		}
@@ -1639,7 +1639,7 @@ func (a *app) tvChannelRows(c *ui.Context, row func(string, string, func())) {
 	})
 }
 
-// tvAdvancedSettings renders MyTV's TMDB key & Android engine inside the
+// tvAdvancedSettings renders MyTV's TMDB key & T3 engine inside the
 // collapsible 高级 · 红果签名与 MyTV 引擎 panel.
 func (a *app) tvAdvancedSettings(c *ui.Context, rows *int) {
 	t := a.tv
@@ -1654,7 +1654,7 @@ func (a *app) tvAdvancedSettings(c *ui.Context, rows *int) {
 	}
 	*rows++
 	a.tvTMDBSetting(c, t)
-	if t.companion() != nil {
+	if t.engine() != nil {
 		ui.Box(c).Height(1).Margin(0, 16, 0, 16).Background(pal.hairline)
 		*rows++
 		a.tvEngineSetting(c, t)
@@ -1710,8 +1710,8 @@ var (
 	tvErrColor  = ui.Hex("#ff453a")
 )
 
-// tvCompanionLine is the 安卓源引擎 status: dot color, one line, capability tags.
-func tvCompanionLine(t *tvApp) (ui.Color, string, []string) {
+// tvEngineLine is the T3 源引擎 status: dot color, one line, capability tags.
+func tvEngineLine(t *tvApp) (ui.Color, string, []string) {
 	st := t.compStatus
 	var tags []string
 	if st.PackageVersion != "" {
@@ -1726,7 +1726,7 @@ func tvCompanionLine(t *tvApp) (ui.Color, string, []string) {
 	switch {
 	case st.Running:
 		addr := fmt.Sprintf("127.0.0.1:%d", st.Port)
-		if t.state.CompanionURL != "" || st.Port == 0 {
+		if t.state.EngineURL != "" || st.Port == 0 {
 			addr = st.BaseURL
 		}
 		if st.JavaVersion != "" {
@@ -1742,25 +1742,25 @@ func tvCompanionLine(t *tvApp) (ui.Color, string, []string) {
 	}
 }
 
-// tvEngineSetting shows Android engine status, download and install actions,
+// tvEngineSetting shows T3 engine status, download and install actions,
 // and optional custom engine paths.
 func (a *app) tvEngineSetting(c *ui.Context, t *tvApp) {
-	cs := t.companion()
+	cs := t.engine()
 	// The engine starts itself when a T3 site is first opened; poll the cheap
 	// status snapshot so the line does not stay at 已就绪 once it runs.
 	if !t.compBusy && !t.compInstallBusy && time.Since(t.compPolled) > 2*time.Second {
-		t.compStatus, t.compPolled = cs.CompanionStatus(), time.Now()
+		t.compStatus, t.compPolled = cs.EngineStatus(), time.Now()
 	}
 	if c.Focused(t.compDirBox) || c.Focused(t.compJavaBox) || c.Focused(t.compURLBox) {
 		t.compEdited = true
 	} else if !t.compEdited {
-		t.compDirDraft, t.compJavaDraft, t.compURLDraft = t.state.CompanionDir, t.state.CompanionJavaPath, t.state.CompanionURL
+		t.compDirDraft, t.compJavaDraft, t.compURLDraft = t.state.EngineDir, t.state.EngineJavaPath, t.state.EngineURL
 	}
 	st := t.compStatus
 	if compReady(st) && st.EngineDir != "" && st.PackageVersion != "" {
-		a.tvCheckCompanionUpdate(t)
+		a.tvCheckEngineUpdate(t)
 	}
-	dot, line, tags := tvCompanionLine(t)
+	dot, line, tags := tvEngineLine(t)
 	revealDownload := false
 	ui.Column(c.Key("tv-set-engine")).Gap(10).Padding(12, 16, 14, 16).AlignItems(ui.Stretch).Children(func() {
 		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
@@ -1772,24 +1772,24 @@ func (a *app) tvEngineSetting(c *ui.Context, t *tvApp) {
 						tvProtoBadge(c, tag)
 					}
 				})
-				ui.Text(c, tl(onOff(compReady(st), "只有订阅里的安卓 JAR / 脚本站点（type 3）需要它，普通订阅和网盘用不到",
-					"只有订阅里的安卓 JAR / 脚本站点（type 3）需要它，普通订阅和网盘用不到。安装包自带 Java，不用另装"))).FontSize(12).TextColor(pal.faint)
+				ui.Text(c, tl(onOff(compReady(st), "只有订阅里的T3 JAR / 脚本站点（type 3）需要它，普通订阅和网盘用不到",
+					"只有订阅里的T3 JAR / 脚本站点（type 3）需要它，普通订阅和网盘用不到。安装包自带 Java，不用另装"))).FontSize(12).TextColor(pal.faint)
 			})
 			switch {
 			case st.Running:
 				if a.modePill(c, "tv-set-engine-reset", "重载爬虫", false) {
-					a.tvResetCompanion()
+					a.tvResetEngine()
 				}
 				if a.modePill(c, "tv-set-engine-stop", "停止", false) {
-					a.tvStopCompanion()
+					a.tvStopEngine()
 				}
 			case compReady(st):
 				if tvPrimaryButton(c, "tv-set-engine-start", onOff(t.compBusy, "启动中…", "启动引擎"), 30) {
-					a.tvStartCompanion()
+					a.tvStartEngine()
 				}
 			default:
 				if tvPrimaryButton(c, "tv-set-engine-oneclick", tvFirst(t.compInstallProg, "一键安装"), 30) {
-					a.tvInstallCompanion("")
+					a.tvInstallEngine("")
 				}
 			}
 		})
@@ -1798,18 +1798,18 @@ func (a *app) tvEngineSetting(c *ui.Context, t *tvApp) {
 				t.compDownloadOpen = !t.compDownloadOpen
 				revealDownload = t.compDownloadOpen
 				if t.compDownloadOpen && t.compDownloadURL == "" {
-					a.tvLoadCompanionDownload(t)
+					a.tvLoadEngineDownload(t)
 				}
 			}
 			if a.modePill(c, "tv-set-engine-import", "从文件安装", false) {
-				a.tvPickCompanionPackage()
+				a.tvPickEnginePackage()
 			}
 			if a.modePill(c, "tv-set-engine-cfg", "手动配置", t.compConfigOpen) {
 				t.compConfigOpen = !t.compConfigOpen
 			}
 			if compReady(st) && st.EngineDir != "" {
 				if a.modePill(c, "tv-set-engine-update", tvFirst(t.compInstallProg, "更新引擎"), false) {
-					a.tvInstallCompanion("")
+					a.tvInstallEngine("")
 				}
 			}
 			if t.compBusy && st.Running {
@@ -1832,7 +1832,7 @@ func (a *app) tvEngineSetting(c *ui.Context, t *tvApp) {
 			labeled("引擎包", func() {
 				tvField(c, "tv-set-engine-pkg", &t.compPkgDraft, &t.compPkgBox, "本地 .zip 路径或下载地址，留空安装官方包").Grow(1)
 				if tvPrimaryButton(c, "tv-set-engine-install", tvFirst(t.compInstallProg, "安装"), 34) {
-					a.tvInstallCompanion(t.compPkgDraft)
+					a.tvInstallEngine(t.compPkgDraft)
 				}
 			})
 			labeled("引擎目录", func() {
@@ -1846,16 +1846,16 @@ func (a *app) tvEngineSetting(c *ui.Context, t *tvApp) {
 			})
 			ui.Row(c).Gap(8).Justify(ui.End).AlignItems(ui.Center).Children(func() {
 				if a.modePill(c, "tv-set-engine-detect", "重新探测", false) {
-					a.tvRefreshCompanion()
+					a.tvRefreshEngine()
 				}
 				if tvPrimaryButton(c, "tv-set-engine-save", "保存配置", 34) {
-					a.tvSaveCompanionConfig(t.compDirDraft, t.compJavaDraft, t.compURLDraft)
+					a.tvSaveEngineConfig(t.compDirDraft, t.compJavaDraft, t.compURLDraft)
 				}
 			})
 		}
 		if compReady(st) && st.EngineDir != "" && st.PackageVersion != "" &&
 			t.compLatestVer != "" && tvbox.CompareEngineVersion(t.compLatestVer, st.PackageVersion) > 0 {
-			ui.Text(c, tl(fmt.Sprintf("发现新版安卓源引擎（v%s），请点击「更新引擎」升级", t.compLatestVer))).
+			ui.Text(c, tl(fmt.Sprintf("发现新版T3 源引擎（v%s），请点击「更新引擎」升级", t.compLatestVer))).
 				FontSize(12).FontWeight(600).TextColor(tvWarnColor).MaxLines(2)
 		}
 		msg, ok := t.compMsg, t.compOK
@@ -1894,7 +1894,7 @@ func (a *app) tvEngineDownload(c *ui.Context, t *tvApp) ui.Element {
 					c.OpenURL(u)
 				}
 			} else if t.compDownloadErr != "" && a.modePill(c, "tv-engine-link-retry", "重试", false) {
-				a.tvLoadCompanionDownload(t)
+				a.tvLoadEngineDownload(t)
 			}
 			if a.modePill(c, "tv-engine-mirror", "GitHub 备用下载", false) {
 				c.OpenURL(mirrorURL)
@@ -2181,7 +2181,7 @@ func (a *app) tvSubsPanel(c *ui.Context, t *tvApp) {
 						ui.Text(c, tl(summary)).FontSize(12.5).TextColor(pal.muted).Grow(1).Shrink(1).MinWidth(0)
 						a.tvProbeButton(c, t, "tv-subs-probe")
 					})
-					if _, ok := tvConfigCenterSite(t); ok && t.companionUI() != nil {
+					if _, ok := tvConfigCenterSite(t); ok && t.engineUI() != nil {
 						ui.Row(c.Key("tv-subs-netdisk-login")).Gap(10).Padding(10, 12).Radius(12).AlignItems(ui.Center).
 							Background(pal.accent.Alpha(0.08)).Border(1, pal.accent.Alpha(0.28)).Children(func() {
 							ui.Column(c).Gap(2).Grow(1).Shrink(1).MinWidth(0).Children(func() {
@@ -2238,7 +2238,7 @@ func (a *app) tvSubsPanel(c *ui.Context, t *tvApp) {
 				}, nil)
 				ui.Row(c.Key("tv-subs-prefs")).Gap(8).AlignItems(ui.Center).Margin(4, 0, 0, 0).Children(func() {
 					ui.Icon(c, iconSettings).Size(14, 14).TextColor(pal.faint)
-					ui.Text(c, tl("去广告、TMDB 和安卓源引擎都在「设置 → 各模式专属 → 影视剧集」")).FontSize(12).TextColor(pal.faint).Grow(1).Shrink(1).MinWidth(0)
+					ui.Text(c, tl("去广告、TMDB 和T3 源引擎都在「设置 → 各模式专属 → 影视剧集」")).FontSize(12).TextColor(pal.faint).Grow(1).Shrink(1).MinWidth(0)
 					if a.modePill(c, "tv-subs-open-prefs", "打开设置", false) {
 						t.subDialogOpen = false
 						a.openModeSettings(modeTVBox)

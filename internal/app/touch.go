@@ -33,7 +33,7 @@ import (
 
 const (
 	// touchSlop is how far a finger moves, in DIPs, before it pans rather
-	// than taps: about a millimeter, as UIKit's and Android's.
+	// than taps: about a millimeter, as UIKit's and other touch platforms'.
 	touchSlop = 8
 	// touchHold is how long a finger stays still before it plays at
 	// boostRate, as UIKit's long press recognizer does.
@@ -415,14 +415,6 @@ func (a *app) touchTap(now time.Time, p touchPlayer, x, y float32) {
 
 // touchSound turns the sound to v, from 0 to 1, showing it, as the wheel
 // turns it.
-func (a *app) touchSound(v float64) {
-	v = math.Round(math.Max(0, math.Min(1, v))*100) / 100
-	if v == a.loudness() {
-		return
-	}
-	a.setVolume(v, false)
-	a.indicate("音量", fmt.Sprintf("%d%%", int(math.Round(v*100))))
-}
 
 // setTouchBoost plays the video showing at boostRate while on, as a finger
 // held still asks, and back as it lifts.

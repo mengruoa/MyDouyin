@@ -311,7 +311,7 @@ func (a *app) albumPlaying(s *slot) bool {
 // touch player, where each picture counts as five seconds of playback, else
 // the slideshow's own dwell.
 func (a *app) albumDwellFor(s *slot, ph dy.Photo) time.Duration {
-	if a.playerShell && a.mode == modeDouyin && a.shellFits(s) {
+	if a.mode == modeDouyin && a.shellFits(s) {
 		return touchAlbumDwell
 	}
 	return photoDwell(ph)
@@ -732,45 +732,11 @@ func (a *app) livePhotoBadge(c *ui.Context, s *slot) {
 // albumNav is the presses to s's picture before and after, beside the
 // picture h tall, which takes the presses on it to pause. It reports whether
 // either button is hovered so the stage HUD stays pinned under the pointer.
-func (a *app) albumNav(c *ui.Context, s *slot, h, alpha float32, active bool) bool {
-	if len(s.photos()) < 2 || a.clear || alpha <= 0.01 && !active {
-		return false
-	}
-	hovered := false
-	for _, it := range []struct {
-		key   string
-		icon  *ui.SVG
-		label string
-		d     int
-	}{{"photo-prev", iconBack, "上一张", -1}, {"photo-next", iconNext, "下一张", 1}} {
-		b := ui.ButtonBase(c.Key(it.key)).Absolute().Top(max(0, h/2-20)).Size(40, 40).Radius(20).Center().FocusRing(false).Label(tl(it.label)).Opacity(alpha)
-		if !active {
-			b.PassThrough()
-		}
-		if it.d < 0 {
-			b.Left(16)
-		} else {
-			b.Right(84) // clear of the rail
-		}
-		if b.Hovered() {
-			hovered = true
-		}
-		b.Background(onOff(b.Hovered(), ui.RGBA(0, 0, 0, 0.55), ui.RGBA(0, 0, 0, 0.35)))
-		b.Children(func() { ui.Icon(c, it.icon).Size(18, 18).TextColor(white) })
-		if b.Clicked() {
-			a.stepPhoto(s, it.d)
-		}
-	}
-	return hovered
-}
 
 // albumProgress is a slideshow's progress over its bar: a bar for each
 // picture, the one shown filling over its dwell, for up to albumSegmentMax
 // pictures; for more, one line to press or drag to a picture. Either takes
 // a press to its picture.
-func (a *app) albumProgress(c *ui.Context, s *slot) {
-	a.albumProgressBars(c, s, false)
-}
 
 // albumProgressBars draws the slideshow's progress as discrete bars. every
 // gives every picture a bar however many there are, as 抖音's touch player
@@ -846,94 +812,6 @@ func (a *app) albumProgressBars(c *ui.Context, s *slot, every bool) {
 	})
 }
 
-// albumControls is a 图文 post's bar: its progress over play, the picture's
-// number and the music's name, 连播, 清屏, the pictures whole, 小窗, the
-// volume and the fills. A slideshow has no definition, speed, bullet
-// comments or captions.
-func (a *app) albumControls(c *ui.Context, s *slot, w, alpha float32, active bool) {
-	ph, _ := s.photoAt()
-	const base = 20 + 32 + 120 + 33 + 32 + 32 + 4*6 + 24
-	fit := a.fitSize(c, ph.W, ph.H, w, base, a.commentsPanel(c))
-	room := w - base - fit.width()
-	fits := func(need float32) bool {
-		if w > 0 && room < need {
-			return false
-		}
-		room -= need
-		return true
-	}
-	col := ui.Column(c.Key("controls")).Absolute().Left(0).Right(0).Bottom(0).
-		Opacity(alpha).Translate(0, (1-alpha)*8).
-		Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.5), 180)
-	if !active {
-		col.PassThrough()
-	}
-	col.Children(func() {
-		a.albumProgress(c, s)
-		ui.Row(c).Height(44).PaddingX(10).Gap(6).AlignItems(ui.Center).Children(func() {
-			if iconButton(c.Key("toggle"), onOff(a.paused, iconPlay, iconPause), 16, white, onOff(a.paused, "播放", "暂停")).Clicked() {
-				if !a.blurClick.consumeClick(a.clockNow()) {
-					a.toggle()
-				}
-			}
-			ui.Text(c, tl(albumCount(s))).FontSize(12).FontWeight(500).TextColor(ui.RGBA(255, 255, 255, 0.85)).Margin(0, 6, 0, 2).
-				SingleLine().Shrink(1).MinWidth(0)
-			ui.Box(c).Grow(1)
-			if fits(75) && toggleChip(c.Key("next"), "连播", a.autoNext).Clicked() {
-				a.autoNext = !a.autoNext
-			}
-			if a.cur().ordered() && fits(75) && toggleChip(c.Key("reverse"), "倒序", a.reverseNext).Clicked() {
-				a.reverseNext = !a.reverseNext
-			}
-			if fits(75) && toggleChip(c.Key("clear"), "清屏", a.clear).Clicked() {
-				a.setClear(!a.clear)
-			}
-			if fits(39) && iconButton(c.Key("photo-full"), iconZoomIn, 17, white, "查看原图").Clicked() {
-				a.openPhotoViewer(s)
-			}
-			a.volumeButton(c)
-			a.fitButton(c, "fit", fit)
-			if iconButton(c.Key("theater"), onOff(a.theater && !a.fullScreen(), iconUnfill, iconFillWindow), 16, white, onOff(a.theater && !a.fullScreen(), "退出网页全屏", "网页全屏")).Clicked() {
-				a.toggleTheater()
-			}
-			full := a.fullScreen()
-			if iconButton(c.Key("full"), onOff(full, iconShrink, iconExpand), 16, white, onOff(full, "退出全屏", "全屏")).Clicked() {
-				a.toggleFullScreen()
-			}
-		})
-	})
-}
-
-// albumCount is the bar's 3 / 9, with the music's name after it.
-func albumCount(s *slot) string {
-	_, i := s.photoAt()
-	text := fmt.Sprintf("%d / %d", i+1, len(s.photos()))
-	if al := s.v.Album; al != nil && al.MusicTitle != "" && al.MusicURL != "" {
-		text += "  ♪ " + al.MusicTitle
-	}
-	return text
-}
-
-// openPhotoViewer shows s's pictures whole in the picture viewer, the one
-// shown first, to zoom, copy and save; the slideshow waits meanwhile.
-func (a *app) openPhotoViewer(s *slot) {
-	ps := s.photos()
-	pics := make([]dy.CommentPic, len(ps))
-	for i, ph := range ps {
-		// No Thumb: the viewer would keep it at 256 px under the key the stage reads.
-		pics[i] = dy.CommentPic{Origin: firstNonEmptyURL(ph.FallbackURL, ph.URL)}
-	}
-	_, i := s.photoAt()
-	if !a.paused {
-		a.toggle()
-	}
-	a.openPicViewer(a.photos, pics, i)
-	a.picViewer.label = "查看原图"
-	a.picViewer.saveTitle = "保存图片"
-	a.picViewer.saveBase = "photo"
-	a.picViewer.fullEdge = photoEdge
-}
-
 func firstNonEmptyURL(us ...string) string {
 	for _, u := range us {
 		if u != "" {
@@ -965,35 +843,6 @@ func photoName(n, i int, ext string) string {
 
 // saveShownPhoto downloads the picture of s shown to its post's folder in
 // Downloads, Downloads/抖音-<author>-<id>/, where save puts them all.
-func (a *app) saveShownPhoto(s *slot) {
-	if s.saved == "保存中…" || !galleryPost(s.v) {
-		return
-	}
-	downloads, err := downloadsDir()
-	if err != nil {
-		s.saved = "下载失败：" + err.Error()
-		return
-	}
-	dir := filepath.Join(downloads, albumDir(onOff(a.isTikTok(), platformTikTok, platformDouyin), s.v))
-	ps := s.photos()
-	_, from := s.photoAt()
-	n := len(ps)
-	ps = ps[from : from+1]
-	fetch := a.fetchImage
-	s.saved = "保存中…"
-	go func() {
-		saved, err := savePhotoFiles(context.Background(), fetch, dir, ps, n, from, nil)
-		a.post(func() {
-			if err != nil {
-				log.Printf("douyin: saved %d of %d pictures of %s: %v", saved, len(ps), s.v.ID, err)
-				s.saved = "下载失败：" + err.Error()
-			} else {
-				s.saved = fmt.Sprintf("已存到 下载/%s（%d 张）", filepath.Base(dir), saved)
-			}
-			a.toast = s.saved
-		})
-	}()
-}
 
 // savePhotoFiles writes ps, pictures from+0… of a post of n, to dir, each
 // from the first of its sources that answers, until ctx is done. done hears
@@ -1034,30 +883,3 @@ func savePhotoFiles(ctx context.Context, fetch func(string) ([]byte, error), dir
 // saveLiveClip downloads the 实况 clip of s's picture shown to its post's
 // folder in Downloads, beside the picture as save names it: 02.mp4
 // by 02.jpeg.
-func (a *app) saveLiveClip(s *slot) {
-	ph, i := s.photoAt()
-	if s.saved == "保存中…" || !ph.IsLive() || a.c == nil {
-		return
-	}
-	downloads, err := downloadsDir()
-	if err != nil {
-		s.saved = "下载失败：" + err.Error()
-		return
-	}
-	dir := filepath.Join(downloads, albumDir("抖音", s.v))
-	dst := filepath.Join(dir, photoName(len(s.photos()), i, ".mp4"))
-	download := a.c.Download
-	s.saved = "保存中…"
-	go func() {
-		err := download(ph.LiveVideoURL, dst, nil) // a few hundred KB
-		a.post(func() {
-			if err != nil {
-				log.Printf("douyin: 实况 clip %d of %s: %v", i+1, s.v.ID, err)
-				s.saved = "下载失败：" + err.Error()
-			} else {
-				s.saved = "已存到 下载/" + filepath.Base(dir) + "/" + filepath.Base(dst)
-			}
-			a.toast = s.saved
-		})
-	}()
-}

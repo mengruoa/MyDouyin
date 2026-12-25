@@ -42,11 +42,8 @@ tool github.com/egoist/mygo/cmd/mygo
 // them.
 replace github.com/beilunyang/openhongguo => github.com/margbug01/openhongguo v0.4.2-0.20261203031615-37a904767800
 
-// A patched MyGo, the same as margbug01/mygo
-// v0.11.2-0.20261210074536-c84a77fc3f44 with one addition: a precise scroll,
-// as a touch screen's fingers and a trackpad's swipes make, goes on after it
-// stops, which Windows' own touch handling never did. See
-// third_party/mygo/PATCH.md.
+// 经过触屏适配的 MyGo：精确滚动在松手后继续惯性滚动，适配 Windows 触屏与触控板。
+// 该目录仅保留 Windows 编译依赖闭包内的代码与资源。
 replace github.com/egoist/mygo => ./third_party/mygo
 
 replace github.com/margbug01/opendy => ./opendy

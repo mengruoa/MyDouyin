@@ -139,6 +139,13 @@ func (a *app) biliShell(bp *biliPlayer) shellData {
 		},
 		OnDanmakuSend: func() { a.biliSendDanmaku(bp) },
 		OnSpeed:       func(v float64) { a.setSpeed(a.mode, v) },
+		Actions: []shellAction{
+			{Label: onOff(bp.hasCollection(), "分 P 下载…", "下载视频"), OnClick: func() { a.biliTriggerDownload(bp) }},
+			{Label: "下载列表", OnClick: func() { a.dl.open = true }},
+			{Label: "在浏览器打开", OnClick: func() {
+				go func() { _ = openExternalBrowser("https://www.bilibili.com/video/" + bp.video.BVID) }()
+			}},
+		},
 	}
 
 	// 分辨率: B站's definitions, the one playing marked.
@@ -417,9 +424,9 @@ func (a *app) shellToggleMute() {
 }
 
 // biliShellFits tells that the touch player shell draws bp: a video that is
-// not an error, and not playing in 小窗.
+// not an error.
 func (a *app) biliShellFits(bp *biliPlayer) bool {
-	return a.playerShell && bp != nil && bp.errMsg == ""
+	return bp != nil
 }
 
 // biliBeginSlide sets the covers that slide as bp steps to another video of its

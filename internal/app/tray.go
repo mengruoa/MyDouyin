@@ -367,8 +367,8 @@ func (a *app) mainPlayControl() (toggle func(), playing bool) {
 	case a.mode == modeLive && a.livePlaying():
 		playing := false
 		if a.ml != nil {
-			if idx := a.ml.focusedPlaySlot(); idx >= 0 && idx < len(a.ml.cells) {
-				playing = !a.ml.cells[idx].paused
+			if a.ml.cell != nil {
+				playing = !a.ml.cell.paused
 			}
 		}
 		return a.liveToggleFocusedPlay, playing
@@ -635,9 +635,8 @@ func (a *app) trayIsPlaying() bool {
 		return true
 	}
 	if a.mode == modeLive && a.livePlaying() && a.ml != nil {
-		slotIdx := a.ml.focusedPlaySlot()
-		if slotIdx >= 0 && slotIdx < len(a.ml.cells) {
-			return !a.ml.cells[slotIdx].paused
+		if a.ml.cell != nil {
+			return !a.ml.cell.paused
 		}
 	}
 	return false
@@ -645,9 +644,8 @@ func (a *app) trayIsPlaying() bool {
 
 func (a *app) trayIsMuted() bool {
 	if a.mode == modeLive && a.livePlaying() && a.ml != nil {
-		slotIdx := a.ml.focusedPlaySlot()
-		if slotIdx >= 0 && slotIdx < len(a.ml.cells) {
-			return a.liveEffectiveCellMuted(a.ml, slotIdx)
+		if a.ml.cell != nil {
+			return a.liveEffectiveCellMuted(a.ml, 0)
 		}
 	}
 	return a.muted

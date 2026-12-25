@@ -84,7 +84,7 @@ func (a *app) syncLiveRoom(p *page) {
 	}
 	p.list[p.idx].clearDanmaku()
 	ctx, cancel := context.WithCancel(context.Background())
-	chat := &liveRoomView{room: room, cancel: cancel, started: time.Now(), signedIn: a.signedIn, status: "正在连接直播消息…", hidden: a.playerShell}
+	chat := &liveRoomView{room: room, cancel: cancel, started: time.Now(), signedIn: a.signedIn, status: "正在连接直播消息…", hidden: false}
 	a.liveChat = chat
 	if chat.signedIn {
 		chat.send = func(text string) (dy.LiveMessage, error) {

@@ -74,7 +74,7 @@ func (a *app) stopDMWatch() {
 	}
 }
 
-// As in bili_window.go, defer binding until after keyActions is built.
+// Defer binding until after keyActions is built.
 // Shortcuts can prompt a login, and the tray menu reaches playerKeys.
 var dmLoginChanged func(*app)
 

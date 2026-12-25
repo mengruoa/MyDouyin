@@ -25,7 +25,7 @@ func NewFileSecretStore(path string) *FileSecretStore {
 }
 
 // EncodeFileSecret encodes a single key/value pair in FileSecretStore's on-disk
-// JSON format so desktop companion exports match what TV reads.
+// JSON format shared by desktop import and export.
 func EncodeFileSecret(key, val string) ([]byte, error) {
 	if strings.TrimSpace(key) == "" {
 		return nil, errors.New("fq: empty secret key")

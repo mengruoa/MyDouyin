@@ -260,7 +260,7 @@ func (a *app) biliSwipeAllowed(bp *biliPlayer) bool {
 	}
 	// The main window's player shows only while its page is on top; a child
 	// window's own view draws it alone.
-	return bp.owner != nil || a.biliPlaying()
+	return a.biliPlaying()
 }
 
 func (a *app) biliSwipePointer(bp *biliPlayer, ev ui.InputEvent) {
@@ -547,14 +547,10 @@ func (a *app) biliLiveSwipeSettle(c *ui.Context, root ui.Element, lp *biliLivePl
 // MyLive's multi-room hub has the same interaction drawer beside its stage:
 // a right swipe in it puts it away too.
 func (a *app) liveHubChatCell(l *liveApp) *liveCell {
-	if l == nil || !l.chatOpen || len(l.cells) == 0 {
+	if l == nil || !l.chatOpen {
 		return nil
 	}
-	idx := l.focusedPlaySlot()
-	if idx < 0 || idx >= len(l.cells) || l.cells[idx] == nil {
-		return nil
-	}
-	return l.cells[idx]
+	return l.cell
 }
 
 func (a *app) liveHubSwipeAllowed(l *liveApp) bool {

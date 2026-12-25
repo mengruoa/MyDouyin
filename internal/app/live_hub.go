@@ -141,41 +141,6 @@ func livePlatformBadge(c *ui.Context, p livepkg.Platform, size float32) ui.Eleme
 	return box
 }
 
-// liveChanDrag carries a channel dragged from the left shelf or search results
-// onto a spatial drop partition over the video stage.
-type liveChanDrag struct {
-	Platform livepkg.Platform
-	RoomID   string
-	Name     string
-	Title    string
-	Cover    string
-	ChanID   string
-}
-
-type liveChanDragTrack struct {
-	on   bool
-	cur  liveChanDrag
-	seen bool
-	next liveChanDrag
-}
-
-func (t *liveChanDragTrack) see(v liveChanDrag, over bool) {
-	if over {
-		t.seen, t.next = true, v
-	}
-}
-
-func (t *liveChanDragTrack) watch(el ui.Element) {
-	t.see(ui.DragOver[liveChanDrag](el))
-	ui.Drop[liveChanDrag](el)
-}
-
-func (t *liveChanDragTrack) settle() bool {
-	changed := t.on != t.seen || t.cur != t.next
-	t.on, t.cur, t.seen, t.next = t.seen, t.next, false, liveChanDrag{}
-	return changed
-}
-
 func livePlatformColor(p livepkg.Platform) ui.Color {
 	switch p {
 	case livepkg.PlatformHuya:
@@ -242,23 +207,12 @@ type liveApp struct {
 	huyaLoggedIn   bool
 	douyuLoggedIn  bool
 
-	windows   []*liveWindow
-	nextWinID uint64
-
-	// Multi-pane stage state
-	layout                 liveGridLayout
-	colPct                 float32 // 20..80 (percent for SplitPercent; 50 = 0.5 ratio)
-	rowPct                 float32 // 20..80 (percent for SplitVerticalPercent; 50 = 0.5 ratio)
-	focusedSlot            int     // 0..3
-	maximizedSlot          int     // -1 = none, 0..3 = temporarily maximized cell
-	fullscreenRestoresGrid bool    // entering fullscreen from multi-cell grid temporarily set maximizedSlot
-	soloSlot               int     // -1 = off, 0..3 = solo audio slot
-	globalMuted            bool
-	autoHighest            bool
-	danmakuOn              bool
-	dmSettingsOpen         bool
-	chatOpen               bool
-	cells                  [4]*liveCell // Moving a room keeps its player and in-flight callbacks together.
+	// 单直播间触屏舞台：只保留一个活动播放单元，由触屏外壳绘制控件。
+	autoHighest    bool
+	danmakuOn      bool
+	dmSettingsOpen bool
+	chatOpen       bool
+	cell           *liveCell
 
 	// A delete asked once: its button's key and when (liveConfirmBtn).
 	confirmKey string
@@ -309,9 +263,6 @@ type liveApp struct {
 	discoverResults    []livepkg.SearchRoom
 	discoverList       ui.ListState
 
-	// Drag-to-partition state
-	drag liveChanDragTrack
-
 	// Live status polling
 	statuses      map[string]livepkg.RoomStatus
 	checking      bool
@@ -326,21 +277,13 @@ type liveApp struct {
 
 func newLiveApp() *liveApp {
 	l := &liveApp{
-		layout:        liveLayout1x1,
-		colPct:        50,
-		rowPct:        50,
-		focusedSlot:   0,
-		maximizedSlot: -1,
-		soloSlot:      -1,
-		autoHighest:   true,
-		danmakuOn:     true,
-		inputGroup:    liveAutoGroupValue,
-		groupFilter:   "全部",
-		statuses:      map[string]livepkg.RoomStatus{},
+		autoHighest: true,
+		danmakuOn:   true,
+		inputGroup:  liveAutoGroupValue,
+		groupFilter: "全部",
+		statuses:    map[string]livepkg.RoomStatus{},
 	}
-	for i := range l.cells {
-		l.cells[i] = newLiveCell(i)
-	}
+	l.cell = newLiveCell(0)
 	return l
 }
 
@@ -595,22 +538,10 @@ func (a *app) liveEnsureActiveLoaded() {
 		}
 	}
 	if wasSuspended {
-		for i, cell := range l.cells {
-			if cell.hasRoom() && cell.occludedSuspended && !a.liveCellIsOccluded(l, i) {
-				a.liveResumeOccludedCell(cell)
-			}
+		cell := l.cell
+		if cell.hasRoom() && cell.occludedSuspended && !a.liveCellIsOccluded(l, 0) {
+			a.liveResumeOccludedCell(cell)
 		}
-	}
-}
-
-func (a *app) liveDetachCellSurfaces() {
-	if a.ml == nil {
-		return
-	}
-	for _, cell := range a.ml.cells {
-		cell.menuOpen = ""
-		cell.surface.hide()
-		cell.surface.player = nil
 	}
 }
 
@@ -620,17 +551,15 @@ func (a *app) liveSuspend() {
 		a.liveCloseAuthDialog()
 		l.modeSuspended = true
 		l.dmSettingsOpen = false
-		l.fullscreenRestoresGrid = false
-		for _, cell := range l.cells {
-			cell.menuOpen = ""
-			cell.surface.hide()
-			cell.surface.player = nil
-			if cell.hasRoom() && (cell.pl.vp != nil || cell.loading || cell.wsCancel != nil) {
-				cell.suspendForOcclusion()
-				cell.stopDanmaku()
-			}
+		cell := l.cell
+		cell.menuOpen = ""
+		cell.surface.hide()
+		cell.surface.player = nil
+		if cell.hasRoom() && (cell.pl.vp != nil || cell.loading || cell.wsCancel != nil) {
+			cell.suspendForOcclusion()
+			cell.stopDanmaku()
 		}
-		if l.img != nil && len(l.windows) == 0 {
+		if l.img != nil {
 			l.img.clear()
 		}
 	}
@@ -638,12 +567,9 @@ func (a *app) liveSuspend() {
 }
 
 func (a *app) liveClose() {
-	a.liveCloseAllWindows()
 	a.liveSuspend()
 	if a.ml != nil {
-		for i := range a.ml.cells {
-			a.ml.cells[i].clearRoom()
-		}
+		a.ml.cell.clearRoom()
 		if a.ml.follows != nil {
 			_ = a.ml.follows.Save()
 		}
@@ -664,12 +590,7 @@ func (l *liveApp) inputFocused(c *ui.Context) bool {
 		c.Focused(l.auth.cookieBox) {
 		return true
 	}
-	for i := range l.cells {
-		if c.Focused(l.cells[i].chatBox) {
-			return true
-		}
-	}
-	return false
+	return l.cell != nil && c.Focused(l.cell.chatBox)
 }
 
 func (a *app) liveEscape() {
@@ -681,11 +602,9 @@ func (a *app) liveEscape() {
 		a.liveCloseAuthDialog()
 		return
 	}
-	for i := range l.cells {
-		if l.cells[i].menuOpen != "" {
-			l.cells[i].menuOpen = ""
-			return
-		}
+	if l.cell != nil && l.cell.menuOpen != "" {
+		l.cell.menuOpen = ""
+		return
 	}
 	if l.addingGroup || l.renamingGroup != "" || l.editingChanID != "" || l.confirmKey != "" && a.clockNow().Sub(l.confirmAt) < liveConfirmFor {
 		l.addingGroup = false
@@ -702,26 +621,12 @@ func (a *app) liveEscape() {
 		a.liveExitFullScreen()
 		return
 	}
-	if l.maximizedSlot >= 0 {
-		l.maximizedSlot = -1
-		l.fullscreenRestoresGrid = false
-		return
-	}
 }
 
 func (a *app) liveKeys(c *ui.Context) {
 	l := a.ml
 	if l == nil || l.inputFocused(c) {
 		return
-	}
-	soloKeys := [4]ui.Key{ui.Key1, ui.Key2, ui.Key3, ui.Key4}
-	for idx, k := range soloKeys {
-		slotIdx := idx
-		c.OnShortcut(0, k, func() {
-			if !c.ShortcutRepeated() {
-				a.liveToggleSolo(slotIdx)
-			}
-		})
 	}
 	c.OnShortcut(0, ui.KeyM, func() {
 		if !c.ShortcutRepeated() && a.livePlaying() {
@@ -730,15 +635,7 @@ func (a *app) liveKeys(c *ui.Context) {
 	})
 	c.OnShortcut(0, ui.KeyR, func() {
 		if !c.ShortcutRepeated() {
-			a.liveReloadCell(l.focusedSlot)
-		}
-	})
-	c.OnShortcut(0, ui.KeyTab, func() {
-		if !c.ShortcutRepeated() {
-			vis := l.layout.visibleCount()
-			if vis > 1 && l.maximizedSlot < 0 {
-				l.focusedSlot = (l.focusedSlot + 1) % vis
-			}
+			a.liveReloadForCell(l.cell)
 		}
 	})
 	c.OnShortcut(0, ui.KeyF5, func() {
@@ -749,8 +646,6 @@ func (a *app) liveKeys(c *ui.Context) {
 	if !a.livePlaying() {
 		return
 	}
-	// X opens or closes 互动 as MyBili's and 红果's side panels do; Enter
-	// opens it on the focused cell with the cursor in its 弹幕 box.
 	c.OnShortcut(0, ui.KeyX, func() {
 		if !c.ShortcutRepeated() {
 			l.chatOpen = !l.chatOpen
@@ -761,26 +656,26 @@ func (a *app) liveKeys(c *ui.Context) {
 			return
 		}
 		l.chatOpen = true
-		l.cells[l.focusedPlaySlot()].chatBox.RequestFocus(c)
+		l.cell.chatBox.RequestFocus(c)
 	})
 	c.OnShortcut(0, ui.KeyB, func() {
 		if !c.ShortcutRepeated() {
-			a.liveToggleCellDanmaku(l.focusedPlaySlot())
+			a.liveToggleDanmakuForCell(l.cell)
 		}
 	})
 	c.OnShortcut(0, ui.KeyF, func() {
 		if !c.ShortcutRepeated() {
-			a.liveToggleFullScreen(l.focusedPlaySlot())
+			a.liveToggleFullScreen()
 		}
 	})
 	for _, k := range a.bound(actFullscreen).combos {
 		c.OnShortcut(k.mods, k.key, func() {
 			if !c.ShortcutRepeated() {
-				a.liveToggleFullScreen(l.focusedPlaySlot())
+				a.liveToggleFullScreen()
 			}
 		})
 	}
-	a.volumeKeys(c, false, func(d float64) { a.liveNudgeCellVolume(l.focusedPlaySlot(), d) })
+	a.volumeKeys(c, false, func(d float64) { a.liveNudgeCellVolume(0, d) })
 }
 
 // leaveDiscover goes from 全网搜索's results back to the subscriptions, the
@@ -1207,60 +1102,7 @@ func (a *app) liveEnrichSingleChannel(ch livepkg.Channel) {
 // targetPlaySlot is the cell a room picked in the list or the search opens
 // in: the focused one, unless it plays and another on the stage is empty,
 // which takes it rather than the stream watched being replaced.
-func (l *liveApp) targetPlaySlot() int {
-	vis := l.layout.visibleCount()
-	if l.focusedSlot < 0 || l.focusedSlot >= vis {
-		return 0
-	}
-	if l.cells[l.focusedSlot].hasRoom() {
-		for i := range vis {
-			if !l.cells[i].hasRoom() {
-				return i
-			}
-		}
-	}
-	return l.focusedSlot
-}
-
-func (a *app) liveSubscribeCell(slotIdx int) {
-	l := a.ensureLive()
-	if slotIdx < 0 || slotIdx >= len(l.cells) || l.follows == nil {
-		return
-	}
-	cell := l.cells[slotIdx]
-	if !cell.hasRoom() {
-		return
-	}
-	groups := l.follows.Groups()
-	var selectable []string
-	for _, g := range groups {
-		if g != "全部" {
-			selectable = append(selectable, g)
-		}
-	}
-	grp := livepkg.MatchGroup(cell.category, cell.title, cell.anchor, groups)
-	if grp == "" {
-		grp = livepkg.FallbackGroup(selectable)
-	}
-	name := firstNonEmptyStr(cell.anchor, cell.title, livePlatformLabel(cell.platform)+" "+cell.roomID)
-	saved, added, err := l.follows.Add(livepkg.Channel{
-		Platform: cell.platform,
-		RoomID:   cell.roomID,
-		Name:     name,
-		Group:    grp,
-		URL:      livepkg.CanonicalURL(cell.platform, cell.roomID),
-	})
-	if err != nil {
-		a.toast = "订阅失败：" + err.Error()
-		return
-	}
-	cell.channelID = saved.ID
-	if added {
-		a.toast = "已加入直播订阅"
-	} else {
-		a.toast = "该主播已在订阅列表中"
-	}
-}
+func (l *liveApp) targetPlaySlot() int { return 0 }
 
 func (l *liveApp) isChannelSubscribed(p livepkg.Platform, roomID string) (livepkg.Channel, bool) {
 	if l == nil || l.follows == nil {
@@ -1510,17 +1352,8 @@ func (l *liveApp) liveCounts() (liveNow, total int) {
 }
 
 func (l *liveApp) isChannelPlaying(ch livepkg.Channel) bool {
-	if l.findRoomWindow(ch.Platform, ch.RoomID) != nil {
-		return true
-	}
-	vis := l.layout.visibleCount()
-	for i := range vis {
-		c := l.cells[i]
-		if c.hasRoom() && c.platform == ch.Platform && strings.EqualFold(c.roomID, ch.RoomID) {
-			return true
-		}
-	}
-	return false
+	c := l.cell
+	return c != nil && c.hasRoom() && c.platform == ch.Platform && strings.EqualFold(c.roomID, ch.RoomID)
 }
 
 func (a *app) liveSidebar(c *ui.Context, l *liveApp) {
@@ -1909,15 +1742,6 @@ func (a *app) liveDiscoverRow(c *ui.Context, l *liveApp, rm livepkg.SearchRoom) 
 	subChan, subbed := l.isChannelSubscribed(rm.Platform, rm.RoomID)
 	key := "disc:" + string(rm.Platform) + ":" + rm.RoomID
 
-	dragPayload := liveChanDrag{
-		Platform: rm.Platform,
-		RoomID:   rm.RoomID,
-		Name:     firstNonEmptyStr(rm.Anchor, rm.Title),
-		Title:    rm.Title,
-		Cover:    rm.Cover,
-		ChanID:   subChan.ID,
-	}
-
 	row := ui.Row(c.Key(key)).Height(54).Margin(2, 0).Padding(0, 8).Gap(8).Radius(9).AlignItems(ui.Center).
 		Border(1, onOff(playing, pal.cardBorder, pal.hairline))
 	hovered := row.Hovered()
@@ -1934,8 +1758,7 @@ func (a *app) liveDiscoverRow(c *ui.Context, l *liveApp, rm livepkg.SearchRoom) 
 		openBtn := ui.ButtonBase(c.Key(key + ":open")).Row().Grow(1).MinWidth(0).Height(46).Gap(9).
 			AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).
 			Label(rawStr(firstNonEmptyStr(rm.Anchor, rm.Title))).
-			Tooltip(tl("点击观看，或直接拖入右侧画面分区")).
-			Drag(dragPayload)
+			Tooltip(tl("点击观看"))
 		openBtn.Children(func() {
 			livePlatformIconTile(c, rm.Platform, isLive)
 
@@ -2042,15 +1865,6 @@ func (a *app) liveChannelRow(c *ui.Context, l *liveApp, ch livepkg.Channel) {
 		return
 	}
 
-	dragPayload := liveChanDrag{
-		Platform: ch.Platform,
-		RoomID:   ch.RoomID,
-		Name:     firstNonEmptyStr(ch.Name, st.Anchor),
-		Title:    st.Title,
-		Cover:    st.Cover,
-		ChanID:   ch.ID,
-	}
-
 	// Strictly fixed 52px single-row geometry: zero height change on hover eliminates vertical list jitter.
 	wrap := ui.Row(c.Key("chan-card:"+ch.ID)).Height(52).Margin(2, 0).Padding(0, 8).Gap(6).Radius(9).
 		AlignItems(ui.Center).Border(1, onOff(playing, pal.cardBorder, pal.hairline))
@@ -2068,8 +1882,7 @@ func (a *app) liveChannelRow(c *ui.Context, l *liveApp, ch livepkg.Channel) {
 		mainBtn := ui.ButtonBase(c.Key("chan-open:" + ch.ID)).Row().Grow(1).MinWidth(0).Height(46).Gap(9).
 			AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).
 			Label(rawStr(ch.Name)).
-			Tooltip(tl("点击切换，或拖动到右侧画面自动多宫格")).
-			Drag(dragPayload)
+			Tooltip(tl("点击切换"))
 		mainBtn.Children(func() {
 			livePlatformIconTile(c, ch.Platform, isLive)
 

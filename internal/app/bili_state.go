@@ -271,11 +271,8 @@ type biliApp struct {
 	hotLoading    bool
 	hotFailed     bool // waits for a root re-click, not the next frame
 
-	// Active 16:9 video / PGC player controller in the main window, plus
-	// independent video player windows opened in multi-window mode (#541).
-	player    *biliPlayer
-	windows   []*biliWindow
-	nextWinID uint64
+	// Active 16:9 video / PGC player controller in the single main window.
+	player *biliPlayer
 
 	// Authentication & QR login state
 	authChecked    bool

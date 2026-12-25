@@ -57,8 +57,8 @@ type RelatedOptions struct {
 	Timeout time.Duration
 }
 
-// RelatedWorks is the unified aggregation result shared by Android TV
-// (internal/core) and Desktop (internal/app).
+// RelatedWorks is the unified aggregation result shared across the Windows
+// desktop modes.
 type RelatedWorks struct {
 	Novel       *RelatedNovel
 	Seasons     []Season

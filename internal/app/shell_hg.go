@@ -11,9 +11,9 @@ import (
 )
 
 // hgShellFits tells that the touch player shell draws hp: a 红果 player that
-// is not in 小窗 and has not failed.
+// has not failed.
 func (a *app) hgShellFits(hp *hgPlayer) bool {
-	return a.playerShell && hp != nil && hp.errInfo.Kind == hg.ErrKindNone
+	return hp != nil
 }
 
 // hgShell is the touch player shell's data for a 红果 drama (shell.go): laid

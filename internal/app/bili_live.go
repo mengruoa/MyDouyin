@@ -77,13 +77,8 @@ type biliLivePlayer struct {
 	watchedShow string
 
 	hud            hgStageHUD
-	qualityOpen    bool
-	volumeOpen     bool
-	subtitleOpen   bool
 	dmSettingsOpen bool
 	drawerOpen     bool
-	drawerInit     bool
-	drawerFull     theaterDrawer
 	drawerBody     ui.Rect // the chat panel's area, where a right swipe puts it away
 	drawerSwipe    sidebarSwipe
 
@@ -845,63 +840,122 @@ func (a *app) biliLivePlayerView(c *ui.Context, b *biliApp, p *biliPage) {
 		lp = &biliLivePlayer{room: p.live, startedAt: time.Now()}
 		b.live = lp
 	}
-	winW, _ := a.roomSize(c)
-	if !lp.drawerInit {
-		lp.drawerOpen = lp.drawerFull.start(a.theater, winW >= biliDrawerDefaultMinW)
-		lp.drawerInit = true
-	}
-	lp.drawerFull.follow(a.theater, &lp.drawerOpen)
 	lp.drawerBody = ui.Rect{}
+	ui.Row(c.Key("bili-live-shell-row")).Grow(1).AlignItems(ui.Stretch).Children(func() {
+		a.biliLiveStage(c, b, lp, false)
+		switch {
+		case a.shell.comments && lp.drawerOpen:
+			a.biliLiveDrawer(c, b, lp, true)
+		case !lp.drawerOpen:
+			a.shell.comments = false
+		}
+	})
+}
 
-	if a.biliLiveShellFits(lp) {
-		ui.Row(c.Key("bili-live-shell-row")).Grow(1).AlignItems(ui.Stretch).Children(func() {
-			a.biliLiveStage(c, b, lp, false)
-			switch {
-			case a.shell.comments && lp.drawerOpen:
-				a.biliLiveDrawer(c, b, lp, true)
-			case !lp.drawerOpen:
-				a.shell.comments = false
-			}
-		})
-		return
+func (a *app) biliLiveStage(c *ui.Context, b *biliApp, lp *biliLivePlayer, attachHeader bool) {
+	// Media Foundation can reject a live stream after open has succeeded.
+	if lp.pl.vp != nil && lp.pl.stream+1 < len(lp.pb.URLs) {
+		if err := lp.pl.vp.Err(); err != nil && !errors.Is(err, io.EOF) {
+			a.biliOpenLiveLine(lp, lp.pl.stream+1)
+		}
 	}
-
-	below := a.commentsBelow && lp.drawerOpen // 互动面板位置 下方: the chat under the video (#325)
-	if a.theater && below {
-		a.theaterBelow(c, "bili-live-theater-below", func() { a.biliLiveStage(c, b, lp, false) }, func() { a.biliLiveDrawer(c, b, lp, true) })
-		return
-	}
+	radius := float32(8)
 	if a.theater {
-		row := ui.Row(c.Key("bili-live-row")).Grow(1).AlignItems(ui.Stretch)
-		row.Children(func() {
-			a.biliLiveStage(c, b, lp, false)
-			if lp.drawerOpen {
-				panel := a.theaterSide(c, "bili-live-theater-drawer", 332, func() { a.biliLiveDrawer(c, b, lp, true) })
-				panel.Transition(videoSheetMotion)
+		radius = 0
+	}
+	box := ui.Box(c.Key("bili-live-stage")).Grow(1).MinHeight(240).Clip().Radius(radius).Background(ui.RGB(0, 0, 0))
+	box.Transition(sheetWidthMotion)
+	if nativePlayer(lp.pl.vp) {
+		box.Background(ui.Color{})
+	}
+	box.Children(func() {
+		picture := ui.Box(c.Key("bili-live-pic")).Absolute().Top(0).Left(0).Right(0).Bottom(0)
+		picture.HandleInput(a.videoInput(a.biliToggleLivePlay))
+		a.touchUpdate(c, a.biliLiveTouchPlayer(lp, picture))
+
+		bounds := box.Bounds()
+		now := c.Now()
+		px, py, over := box.PointerPosition()
+		if px != a.shell.lastPx || py != a.shell.lastPy {
+			if !a.touch.on {
+				a.shell.barHidden = false
+			}
+			a.shell.lastPx, a.shell.lastPy = px, py
+		}
+		overBar := over && bounds.H > 0 && py >= bounds.H-64
+		pinned := lp.paused || lp.errMsg != "" || lp.loading || overBar ||
+			a.shell.anyPanel() || a.shell.sliderDragging || !a.clear && a.shell.descOpen ||
+			c.Focused(lp.chatBox) || c.Focused(lp.shellChatBox) || lp.chatSending
+		engaged := a.shell.anyPanel() || a.shell.sliderDragging || !a.clear && a.shell.descOpen
+		wantControls, hideIn := lp.hud.want(now, px, py, over, pinned, engaged)
+		if a.shell.barHidden {
+			wantControls, hideIn = false, 0
+		}
+		a.clearStage = true
+		lp.hud.visible = wantControls
+		if hideIn > 0 {
+			c.After(hideIn)
+		}
+		alpha := box.AnimateTo("bili-live-ctrl-alpha", onOff(wantControls, float32(1), float32(0)), ui.Animation{Duration: 200 * time.Millisecond})
+		if !wantControls {
+			box.Cursor(ui.CursorNone)
+			picture.Cursor(ui.CursorNone)
+		}
+
+		picture.Children(func() {
+			if lp.pl.vp != nil {
+				a.mainVideo.video(c, lp.pl.vp, false, ui.Element{}, radius).Fill().Fit(ui.Contain)
+			}
+			if !videoPictureReady(lp.pl.vp) && b != nil && b.img != nil && lp.room.Cover != "" {
+				ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Background(ui.RGB(0, 0, 0)).PassThrough().Children(func() {
+					if bmp := b.img.get(bili.ResizeImageURL(lp.room.Cover, 960, 540)); bmp != nil {
+						ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Contain).PassThrough()
+					}
+				})
 			}
 		})
-		return
-	}
 
-	inset := pageMargin(winW - a.pageLeft())
-	// Main Column: Anchor Header Card directly above 16:9 Live Video Stage
-	liveMain := func() {
-		ui.Column(c.Key("bili-live-main")).Grow(1).MinWidth(0).MinHeight(0).AlignItems(ui.Stretch).Transition(sheetWidthMotion).Children(func() {
-			a.biliLiveHeaderBar(c, b, lp)
-			a.biliLiveStage(c, b, lp, true)
-		})
-	}
-	if below {
-		ui.Column(c.Key("bili-live-below")).Grow(1).MinHeight(0).Padding(6, inset, 16, inset).Children(func() {
-			a.belowSplit(c, "bili-live-below", 320, liveMain, func() { a.biliLiveDrawer(c, b, lp, false) })
-		})
-		return
-	}
-	ui.Row(c.Key("bili-live-row")).Grow(1).MinHeight(0).Padding(6, inset, 16, inset).Gap(16).AlignItems(ui.Stretch).Children(func() {
-		liveMain()
-		// Right Chat Sidebar: 直播互动
-		if lp.drawerOpen {
-			a.biliLiveDrawer(c, b, lp, false)
+		if !a.clear {
+			a.danmakuLayer(c, "bili-live-dm-layer", !lp.paused, func(w, h float32, late time.Duration, pt dmPointer) ([]dmFlying, time.Duration) {
+				if overBar || lp.hud.overlayHovered {
+					pt = dmPointer{}
+				}
+				return a.biliLiveFly(lp, w, h, late, pt)
+			})
+		}
+		if lp.pl.vp != nil && !lp.paused {
+			c.After(500 * time.Millisecond)
+		}
+
+		errMsg := lp.errMsg
+		if errMsg == "" && lp.pl.vp != nil && lp.pl.vp.Err() != nil && !errors.Is(lp.pl.vp.Err(), io.EOF) {
+			errMsg = lp.pl.vp.Err().Error()
+		}
+		if errMsg != "" {
+			ui.Column(c.Key("bili-live-err")).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().Padding(24).Children(func() {
+				a.biliErrorBanner(c, "live-player", errMsg, func() { a.biliLoadLiveStream(lp) })
+			})
+		} else if lp.loading {
+			ui.Column(c.Key("bili-live-loading")).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().PassThrough().Children(func() {
+				ui.Row(c).Padding(10, 16).Radius(10).Background(ui.RGBA(0, 0, 0, 0.62)).PassThrough().Children(func() {
+					ui.Text(c, tl("正在连接 B 站直播流…")).FontSize(13).TextColor(white).PassThrough()
+				})
+			})
+		}
+
+		if a.theater && !a.fullScreen() {
+			ui.Box(c.Key("bili-live-theater-drag")).Absolute().Top(0).Left(0).Right(0).Height(theaterDragH).DragWindow()
+		}
+		a.stageIndicator(c)
+		subBottom := onOff(wantControls, float32(64), 24)
+		subAt := time.Since(lp.startedAt)
+		if lp.pl.live != nil {
+			subAt = lp.pl.live.Position()
+		}
+		a.syncAndDrawAISubtitle(c, "blive", lp.aiSubSource(), subAt, lp.paused, false, subBottom, bounds.H)
+		// 触屏播放器外壳是 B 站直播唯一的播放器界面。
+		if a.shellStage(c, a.biliLiveShell(lp), bounds.W, bounds.H, alpha, wantControls) {
+			lp.hud.overlayHovered = true
 		}
 	})
 }
@@ -956,267 +1010,6 @@ func (a *app) biliToggleLiveFollow(lp *biliLivePlayer) {
 	}()
 }
 
-func (a *app) biliLiveHeaderBar(c *ui.Context, b *biliApp, lp *biliLivePlayer) {
-	ui.Row(c.Key("bili-live-head-bar")).Padding(12, 16).Gap(12).Radius(8, 8, 0, 0).AlignItems(ui.Center).
-		Background(pal.raised).Border(1, pal.cardBorder).Children(func() {
-		avBtn := ui.ButtonBase(c.Key("blive-head-avatar")).FocusRing(false).Label(tl(biliFirstNonEmpty(lp.room.UName, "主播")))
-		avBtn.Children(func() {
-			a.biliAvatar(c, b, lp.room.Face, lp.room.UName, 44)
-		})
-		if avBtn.Clicked() && lp.room.UID > 0 {
-			a.biliOpenSpace(lp.room.UID, lp.room.UName, lp.room.Face)
-		}
-
-		ui.Column(c).Gap(4).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Row(c).Height(20).PaddingX(7).Gap(4).Radius(4).AlignItems(ui.Center).Background(pal.accent).Children(func() {
-					ui.Box(c).Size(5, 5).Radius(3).Background(white)
-					ui.Text(c, tl("直播中")).FontSize(10.5).FontWeight(700).TextColor(white).SingleLine()
-				})
-				ui.Text(c, tl(biliFirstNonEmpty(lp.room.Title, fmt.Sprintf("直播间 %d", lp.room.RoomID)))).FontSize(16.5).FontWeight(700).
-					TextColor(pal.strong).SingleLine().Grow(1).Shrink(1).MinWidth(0)
-			})
-			ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-				upBtn := ui.ButtonBase(c.Key("blive-open-space")).Row().Gap(4).AlignItems(ui.Center).FocusRing(false).Label(tl(biliFirstNonEmpty(lp.room.UName, "主播")))
-				upBtn.Children(func() {
-					ui.Text(c, tl(biliFirstNonEmpty(lp.room.UName, fmt.Sprintf("房间 %d", lp.room.RoomID)))).FontSize(12.5).FontWeight(500).
-						TextColor(onOff(upBtn.Hovered(), pal.accent, pal.text)).SingleLine()
-				})
-				if upBtn.Clicked() && lp.room.UID > 0 {
-					a.biliOpenSpace(lp.room.UID, lp.room.UName, lp.room.Face)
-				}
-				if lp.room.AreaName != "" {
-					ui.Row(c).Height(19).PaddingX(6).Radius(4).AlignItems(ui.Center).Background(pal.pillBg).Children(func() {
-						ui.Text(c, tl(lp.room.AreaName)).FontSize(11).TextColor(pal.muted).SingleLine()
-					})
-				}
-				ui.Text(c, tl("人气 "+biliCount(lp.room.Online))).FontSize(12).TextColor(pal.faint).SingleLine()
-			})
-		})
-
-		if iconButton(c.Key("blive-share"), iconShare, 16, pal.muted, "复制直播间链接").Clicked() { // #309
-			a.biliCopy(fmt.Sprintf("https://live.bilibili.com/%d", lp.room.RoomID), "已复制直播间链接")
-		}
-		a.biliLiveFollowButton(c, b, lp)
-		if !lp.drawerOpen {
-			sb := ui.ButtonBase(c.Key("blive-open-chat")).Height(30).PaddingX(10).Radius(6).Center().FocusRing(false).Label(tl("展开互动"))
-			sb.Background(onOff(sb.Hovered(), pal.pillHoverBg, pal.pillBg)).Border(1, pal.pillBorder).Children(func() {
-				ui.Text(c, tl("展开互动")).FontSize(12).FontWeight(500).TextColor(pal.text).SingleLine()
-			})
-			if sb.Clicked() {
-				lp.drawerOpen = true
-			}
-		}
-	})
-}
-
-func (a *app) biliLiveStage(c *ui.Context, b *biliApp, lp *biliLivePlayer, attachHeader bool) {
-	// Media Foundation can reject a live stream after open has succeeded.
-	if lp.pl.vp != nil && lp.pl.stream+1 < len(lp.pb.URLs) {
-		if err := lp.pl.vp.Err(); err != nil && !errors.Is(err, io.EOF) {
-			a.biliOpenLiveLine(lp, lp.pl.stream+1)
-		}
-	}
-	radius := float32(8)
-	if a.theater && !lp.drawerOpen {
-		radius = 0
-	}
-	box := ui.Box(c.Key("bili-live-stage")).Grow(1).MinHeight(240).Clip().Background(ui.RGB(0, 0, 0))
-	if a.theater || a.biliLiveShellFits(lp) {
-		// Beside the chat the live stage narrows with it; the normal layout
-		// animates bili-live-main instead.
-		box.Transition(sheetWidthMotion)
-	}
-	if attachHeader && !a.theater {
-		box.Radius(0, 0, 8, 8)
-	} else {
-		box.Radius(radius)
-	}
-	if nativePlayer(lp.pl.vp) {
-		box.Background(ui.Color{})
-	}
-	shelled := a.biliLiveShellFits(lp)
-	box.Children(func() {
-		picture := ui.Box(c.Key("bili-live-pic")).Absolute().Top(0).Left(0).Right(0).Bottom(0)
-		picture.HandleInput(a.videoInput(a.biliToggleLivePlay))
-		a.touchUpdate(c, a.biliLiveTouchPlayer(lp, picture))
-
-		bounds := box.Bounds()
-		now := c.Now()
-		px, py, over := box.PointerPosition()
-		overBar := over && bounds.H > 0 && py >= bounds.H-64
-		pinned := lp.paused || lp.errMsg != "" || lp.qualityOpen || lp.volumeOpen || lp.subtitleOpen || lp.dmSettingsOpen || overBar ||
-			a.shell.anyPanel() || c.Focused(lp.chatBox) || c.Focused(lp.shellChatBox) || lp.chatSending
-		wantControls, hideIn := lp.hud.want(now, px, py, over, pinned)
-		a.clearStage = true
-		lp.hud.visible = wantControls // what a tap toggles (touch.go)
-		if hideIn > 0 {
-			c.After(hideIn)
-		}
-		alpha := box.AnimateTo("bili-live-ctrl-alpha", onOff(wantControls, float32(1), float32(0)), ui.Animation{Duration: 200 * time.Millisecond})
-
-		picture.Children(func() {
-			if lp.pl.vp != nil {
-				a.mainVideo.video(c, lp.pl.vp, false, ui.Element{}, radius).Fill().Fit(ui.Contain)
-			}
-			if !videoPictureReady(lp.pl.vp) && b != nil && b.img != nil && lp.room.Cover != "" {
-				ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Background(ui.RGB(0, 0, 0)).PassThrough().Children(func() {
-					if bmp := b.img.get(bili.ResizeImageURL(lp.room.Cover, 960, 540)); bmp != nil {
-						ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Contain).PassThrough()
-					}
-				})
-			}
-		})
-
-		// Real-time GPU flying danmaku overlay from live WebSocket.
-		if !a.clear {
-			a.danmakuLayer(c, "bili-live-dm-layer", !lp.paused, func(w, h float32, late time.Duration, pt dmPointer) ([]dmFlying, time.Duration) {
-				if overBar {
-					pt = dmPointer{}
-				}
-				return a.biliLiveFly(lp, w, h, late, pt)
-			})
-		}
-		if lp.pl.vp != nil && !lp.paused {
-			c.After(500 * time.Millisecond)
-		}
-
-		// Error / loading overlay
-		errMsg := lp.errMsg
-		if errMsg == "" && lp.pl.vp != nil && lp.pl.vp.Err() != nil && !errors.Is(lp.pl.vp.Err(), io.EOF) {
-			errMsg = lp.pl.vp.Err().Error()
-		}
-		if errMsg != "" {
-			ui.Column(c.Key("bili-live-err")).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().Padding(24).Children(func() {
-				a.biliErrorBanner(c, "live-player", errMsg, func() { a.biliLoadLiveStream(lp) })
-			})
-		} else if lp.loading {
-			ui.Column(c.Key("bili-live-loading")).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().PassThrough().Children(func() {
-				ui.Row(c).Padding(10, 16).Radius(10).Background(ui.RGBA(0, 0, 0, 0.62)).PassThrough().Children(func() {
-					ui.Text(c, tl("正在连接 B 站直播流…")).FontSize(13).TextColor(white).PassThrough()
-				})
-			})
-		}
-
-		// 网页全屏 draws no top bar: the stage's top edge moves the window,
-		// over an error too, as the top HUD does when it shows (#31).
-		if a.theater && !a.fullScreen() {
-			ui.Box(c.Key("bili-live-theater-drag")).Absolute().Top(0).Left(0).Right(0).Height(theaterDragH).DragWindow()
-		}
-
-		// Top HUD (only in theater / fullscreen; normal mode shows Anchor Header Bar above video)
-		if !shelled && !a.clear && (a.theater || a.fullScreen()) && (alpha > 0.01 || wantControls) {
-			padL, padR := a.windowButtonsInset(c, 16)
-			topHUD := ui.Row(c.Key("bili-live-top")).Absolute().Top(0).Left(0).Right(0).Padding(14, padR, 28, padL).Gap(10).
-				AlignItems(ui.Center).Opacity(alpha).Gradient(ui.RGBA(0, 0, 0, 0.56), ui.RGBA(0, 0, 0, 0), 180)
-			if !wantControls {
-				topHUD.PassThrough()
-			} else if a.theater && !a.fullScreen() {
-				topHUD.DragWindow()
-			}
-			topHUD.Children(func() {
-				ui.Row(c).Height(22).PaddingX(7).Gap(5).Radius(11).AlignItems(ui.Center).Background(pal.accent).Children(func() {
-					ui.Box(c).Size(6, 6).Radius(3).Background(white)
-					ui.Text(c, tl("直播中")).FontSize(11).FontWeight(700).TextColor(white).SingleLine()
-				})
-				ui.Text(c, tl(lp.room.Title)).FontSize(15).FontWeight(700).TextColor(white).SingleLine().Shrink(1).MinWidth(0)
-				if lp.room.AreaName != "" {
-					ui.Text(c, tl(lp.room.AreaName)).FontSize(12).TextColor(ui.RGBA(255, 255, 255, 0.78)).SingleLine()
-				}
-			})
-		}
-
-		// Bottom live control bar
-		if !shelled && (alpha > 0.01 || wantControls) {
-			bar := ui.Row(c.Key("bili-live-controls")).Absolute().Left(0).Right(0).Bottom(0).Height(48).PaddingX(12).Gap(6).
-				AlignItems(ui.Center).Opacity(alpha).Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.68), 180)
-			if !wantControls {
-				bar.PassThrough()
-			}
-			fit := a.fitFor(c, lp.pl.vp, bounds.W, biliLiveBarBase, a.drawerPanel(&lp.drawerOpen, 332))
-			// 收起栏 / 展开栏 only in 网页全屏 and 全屏, as the video's (#296): elsewhere the
-			// chat's × closes it and 展开互动 over the video opens it again.
-			show := fitBar(bounds.W-fit.width(), biliLiveBarBase, []float32{
-				biliLiveBarDrawer: onOff(a.theater, float32(63), 0), biliLiveBarSplit: 38, biliLiveBarPip: 38, biliLiveBarExt: 38, biliLiveBarDanmaku: 38, biliLiveBarQuality: 82, biliLiveBarSubtitle: 49, biliLiveBarReload: 37, biliLiveBarDanmakuSet: 36, biliLiveBarClear: 75, biliLiveBarRotate: onOff(a.canShowRotateButton(), float32(rotationButtonSize+6), 0),
-			})
-			bar.Children(func() {
-				if iconButton(c.Key("blive-toggle"), onOff(lp.paused, iconPlay, iconPause), 16, white, onOff(lp.paused, "继续", "暂停")).Clicked() {
-					if !a.blurClick.consumeClick(a.clockNow()) {
-						a.biliToggleLivePlay()
-					}
-				}
-				if show[biliLiveBarReload] && refreshIconButton(c.Key("blive-reload"), 15, white, "刷新直播流").Clicked() {
-					a.biliLoadLiveStream(lp)
-				}
-				if show[biliLiveBarDanmaku] && chip(c.Key("blive-dm"), "弹", !a.dmOff).Clicked() {
-					a.dmOff = !a.dmOff
-				}
-				if show[biliLiveBarDanmakuSet] {
-					a.danmakuSettingsButton(c, "blive-dm-set", &lp.dmSettingsOpen, func() {
-						lp.qualityOpen, lp.volumeOpen, lp.subtitleOpen = false, false, false
-					})
-				}
-				ui.Box(c).Grow(1)
-				if show[biliLiveBarClear] && toggleChip(c.Key("blive-clear"), "清屏", a.clear).Clicked() {
-					a.setClear(!a.clear)
-				}
-				if show[biliLiveBarSubtitle] {
-					a.biliLiveSubtitleMenu(c, lp)
-				}
-				if show[biliLiveBarQuality] { // Live quality selector
-					qLabel := biliFirstNonEmpty(lp.pb.QualityLabel, "画质")
-					qBtn := chip(c.Key("blive-q"), qLabel, lp.pb.Quality > 0)
-					if qBtn.Clicked() {
-						lp.qualityOpen = !lp.qualityOpen
-						if lp.qualityOpen {
-							lp.volumeOpen, lp.subtitleOpen, lp.dmSettingsOpen = false, false, false
-						}
-					}
-					barMenu(c, "blive-q-menu", qBtn, &lp.qualityOpen, 112, func() {
-						for _, opt := range lp.pb.AcceptQualities {
-							if choice(c, opt.Label, opt.QN == lp.pb.Quality).Clicked() {
-								lp.qualityOpen = false
-								a.biliLiveSetQuality(lp, opt)
-							}
-						}
-					})
-				}
-				// Volume slider popover (consistent with VOD player)
-				a.biliLiveVolumeButton(c, lp)
-				a.fitButton(c, "blive-fit", fit)
-				if show[biliLiveBarExt] {
-					a.extPlayerButton(c, "blive-ext", a.biliLiveHandoff)
-				}
-				if iconButton(c.Key("blive-theater"), onOff(a.theater && !a.fullScreen(), iconUnfill, iconFillWindow), 16, white, "网页全屏").Clicked() {
-					a.toggleTheater()
-				}
-				full := a.fullScreen()
-				if show[biliLiveBarRotate] {
-					a.rotateVideoButton(c)
-				}
-				if iconButton(c.Key("blive-full"), onOff(full, iconShrink, iconExpand), 16, white, "全屏").Clicked() {
-					a.toggleFullScreen()
-				}
-				if a.theater && show[biliLiveBarDrawer] && chip(c.Key("blive-drawer-toggle"), onOff(lp.drawerOpen, "收起栏", "展开栏"), lp.drawerOpen).Label(tl("切换侧栏")).Clicked() {
-					lp.drawerOpen = !lp.drawerOpen
-				}
-			})
-		}
-		a.stageIndicator(c)
-		subBottom := onOff(wantControls, float32(64), 24)
-		subAt := time.Since(lp.startedAt)
-		if lp.pl.live != nil {
-			subAt = lp.pl.live.Position()
-		}
-		a.syncAndDrawAISubtitle(c, "blive", lp.aiSubSource(), subAt, lp.paused, false, subBottom, bounds.H)
-		if shelled {
-			if a.shellStage(c, a.biliLiveShell(lp), bounds.W, bounds.H, alpha, wantControls) {
-				lp.hud.overlayHovered = true
-			}
-		}
-	})
-}
-
 func (lp *biliLivePlayer) aiSubKey() string {
 	if lp == nil || lp.room.RoomID == 0 {
 		return ""
@@ -1239,92 +1032,6 @@ func (lp *biliLivePlayer) aiSubSource() aisub.StreamSource {
 		Live:    true,
 		Media:   lp.pl.live,
 	}
-}
-
-func (a *app) biliLiveSubtitleMenu(c *ui.Context, lp *biliLivePlayer) {
-	label := onOff(a.aiSub.on, "AI 字幕", "字幕")
-	btn := chip(c.Key("blive-subtitle"), label, a.aiSub.on)
-	btn.Label(tl("字幕：" + label))
-	if btn.Clicked() {
-		lp.subtitleOpen = !lp.subtitleOpen
-		if lp.subtitleOpen {
-			lp.qualityOpen, lp.volumeOpen, lp.dmSettingsOpen = false, false, false
-		}
-	}
-	barMenu(c, "blive-subtitle-menu", btn, &lp.subtitleOpen, 184, func() {
-		if choice(c, "关闭字幕", !a.aiSub.on).Clicked() {
-			lp.subtitleOpen = false
-			a.setAISubEnabled(false)
-		}
-		a.aiSubMenuItems(c, "blive-sub", func() { lp.subtitleOpen = false }, nil)
-		a.subtitleSizeRow(c, "blive-sub-size")
-	})
-}
-
-// The items of the live bar that give way when it is too narrow, as
-// biliBarNav's: in this order, the first kept longest. Play, the volume,
-// 网页全屏 and 全屏 always show.
-const (
-	biliLiveBarDrawer = iota
-	biliLiveBarSplit  // 分屏 (#166)
-	biliLiveBarPip    // 小窗 (#297)
-	biliLiveBarExt    // 外部播放 (#201)
-	biliLiveBarDanmaku
-	biliLiveBarQuality
-	biliLiveBarSubtitle
-	biliLiveBarReload
-	biliLiveBarDanmakuSet
-	biliLiveBarClear
-	biliLiveBarRotate
-)
-
-// biliLiveBarBase is what the live bar always shows: padding, play, volume,
-// the two fills, gaps, the least room between.
-const biliLiveBarBase = 24 + 32 + 33 + 32 + 32 + 4*6 + 8
-
-func (a *app) biliLiveVolumeButton(c *ui.Context, lp *biliLivePlayer) {
-	icon := iconVolume
-	if a.muted || a.volume == 0 {
-		icon = iconMuted
-	}
-	btn := iconButton(c.Key("blive-volume"), icon, 17, white, "音量").HandleInput(volumeWheel(a.nudgeVolume))
-	if btn.Clicked() {
-		lp.volumeOpen = !lp.volumeOpen
-		if lp.volumeOpen {
-			lp.qualityOpen, lp.dmSettingsOpen = false, false
-		}
-	}
-	barMenu(c, "blive-volume-menu", btn, &lp.volumeOpen, 48, func() {
-		ui.Text(c, tl(fmt.Sprint(int(math.Round(a.loudness()*100))))).FontSize(12).TextColor(vid.text).AlignSelf(ui.Center).Margin(4, 0)
-		const knob, track = 14, 4
-		v := a.volume
-		if a.muted {
-			v = 0
-		}
-		sl := ui.SliderBase(c.Key("blive-volume-slider"), &v, 0, 1).Vertical().Size(knob+12, 110).PaddingY(knob / 2).Step(0.01).
-			AlignSelf(ui.Center).FocusRing(false).Label(tl("音量大小"))
-		if sl.Changed() {
-			a.setVolume(v, false)
-			lp.applyVolume(a.sound(modeBili))
-		}
-		accent := pal.accent
-		sl.Draw(func(p *ui.Painter, r ui.Rect) {
-			top, foot := r.Y+knob/2, r.Y+r.H-knob/2
-			x := r.X + (r.W-track)/2
-			y := foot - (foot-top)*float32(v)
-			p.Fill(ui.Rect{X: x, Y: top - track/2, W: track, H: foot - top + track}, ui.RGBA(255, 255, 255, 0.2), track/2)
-			p.Fill(ui.Rect{X: x, Y: y, W: track, H: foot - y + track/2}, accent, track/2)
-			p.Fill(ui.Rect{X: r.X + (r.W-knob)/2, Y: y - knob/2, W: knob, H: knob}, white, knob/2)
-		})
-		m := iconButton(c.Key("blive-mute"), onOff(a.muted, iconMuted, iconVolume), 15, vid.text, onOff(a.muted, "取消静音", "静音")).AlignSelf(ui.Center)
-		if m.Clicked() {
-			if a.volume == 0 {
-				a.volume = 0.5
-			}
-			a.setVolume(a.volume, !a.muted)
-			lp.applyVolume(a.sound(modeBili))
-		}
-	})
 }
 
 func (a *app) biliLiveDrawer(c *ui.Context, b *biliApp, lp *biliLivePlayer, showAnchor bool) {

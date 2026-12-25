@@ -18,7 +18,7 @@ const (
 
 var (
 	ErrEmptySubscription = errors.New("tvbox: no subscription configured")
-	ErrUnsupportedType3  = errors.New("tvbox: type 3 Android JAR/script spiders are not supported locally")
+	ErrUnsupportedType3  = errors.New("tvbox: type 3 T3 JAR/script spiders are not supported locally")
 	ErrNoPlayableURL     = errors.New("tvbox: no playable stream url returned")
 	ErrNeedWebSniff      = errors.New("tvbox: stream requires web sniffing or external parse")
 	ErrNoExternalPlayer  = errors.New("tvbox: no external player available")
@@ -352,21 +352,21 @@ type CastDevice struct {
 
 // State is the persisted TVBox user configuration in ProfileDir.
 type State struct {
-	Subscriptions     []Subscription      `json:"subscriptions"`
-	ActiveSubID       string              `json:"activeSubId,omitempty"`
-	ActiveDepotURL    string              `json:"activeDepotUrl,omitempty"`
-	ActiveSiteKey     string              `json:"activeSiteKey,omitempty"`
-	ExternalPlayerID  string              `json:"externalPlayerId,omitempty"`
-	CustomPlayerPath  string              `json:"customPlayerPath,omitempty"`
-	Libraries         []RemoteLibrary     `json:"libraries,omitempty"`
-	TMDBKey           string              `json:"tmdbKey,omitempty"`
-	FilterAds         *bool               `json:"filterAds,omitempty"`
-	SearchHistory     []string            `json:"searchHistory,omitempty"`
-	SkipRules         map[string]SkipRule `json:"skipRules,omitempty"`
-	CompanionDir      string              `json:"companionDir,omitempty"`
-	CompanionJavaPath string              `json:"companionJavaPath,omitempty"`
-	CompanionURL      string              `json:"companionUrl,omitempty"`
-	PanCookies        map[string]string   `json:"panCookies,omitempty"`
+	Subscriptions    []Subscription      `json:"subscriptions"`
+	ActiveSubID      string              `json:"activeSubId,omitempty"`
+	ActiveDepotURL   string              `json:"activeDepotUrl,omitempty"`
+	ActiveSiteKey    string              `json:"activeSiteKey,omitempty"`
+	ExternalPlayerID string              `json:"externalPlayerId,omitempty"`
+	CustomPlayerPath string              `json:"customPlayerPath,omitempty"`
+	Libraries        []RemoteLibrary     `json:"libraries,omitempty"`
+	TMDBKey          string              `json:"tmdbKey,omitempty"`
+	FilterAds        *bool               `json:"filterAds,omitempty"`
+	SearchHistory    []string            `json:"searchHistory,omitempty"`
+	SkipRules        map[string]SkipRule `json:"skipRules,omitempty"`
+	EngineDir        string              `json:"engineDir,omitempty"`
+	EngineJavaPath   string              `json:"engineJavaPath,omitempty"`
+	EngineURL        string              `json:"engineUrl,omitempty"`
+	PanCookies       map[string]string   `json:"panCookies,omitempty"`
 
 	// DefaultExternalPlayer hands every VOD episode straight to the external
 	// player instead of the built-in one. Live channels stay built in.
@@ -548,38 +548,38 @@ type ExtraCineService interface {
 	TestTMDBKey(ctx context.Context, key string) (string, error)
 }
 
-// CompanionStatus describes the standalone local Android T3 spider engine.
-type CompanionStatus struct {
-	Installed      bool   // companion-service.jar found on disk or external URL configured
-	Running        bool   // companion HTTP server is currently alive and healthy
-	EngineDir      string // resolved directory containing companion-service.jar
-	JarPath        string // resolved companion-service.jar path
+// EngineStatus describes the standalone local T3 spider engine.
+type EngineStatus struct {
+	Installed      bool   // engine-service.jar found on disk or external URL configured
+	Running        bool   // engine HTTP server is currently alive and healthy
+	EngineDir      string // resolved directory containing engine-service.jar
+	JarPath        string // resolved engine-service.jar path
 	JavaPath       string // resolved java executable path (empty when missing)
 	JavaVersion    string // java version reported by /health when running
 	BaseURL        string // active http://127.0.0.1:<port> or configured external URL
 	Port           int    // bound local port when running
-	Version        string // companion server version from /health
+	Version        string // engine server version from /health
 	PackageVersion string // official engine release parsed from SOURCE.txt (e.g. "1.3.3")
 	HasUnidbg      bool   // lib-unidbg/ present for hardened .dex/.so decryption
 	HasPyShell     bool   // pyshell/ present for Python T3 spiders
 	Err            string // human-readable last detection or startup error
 }
 
-// CompanionService extends Service with standalone local Android T3 spider
+// EngineService extends Service with standalone local T3 spider
 // engine lifecycle management, configuration, and archive installation.
-type CompanionService interface {
-	CompanionStatus() CompanionStatus
-	ConfigureCompanion(engineDir, javaPath, externalURL string) CompanionStatus
-	StartCompanion(ctx context.Context) (CompanionStatus, error)
-	StopCompanion() error
-	ResetCompanion(ctx context.Context) error
-	CompanionDownloadURL(ctx context.Context) (string, error)
-	InstallCompanion(ctx context.Context, source string, onProgress func(done, total int64)) (CompanionStatus, error)
+type EngineService interface {
+	EngineStatus() EngineStatus
+	ConfigureEngine(engineDir, javaPath, externalURL string) EngineStatus
+	StartEngine(ctx context.Context) (EngineStatus, error)
+	StopEngine() error
+	ResetEngine(ctx context.Context) error
+	EngineDownloadURL(ctx context.Context) (string, error)
+	InstallEngine(ctx context.Context, source string, onProgress func(done, total int64)) (EngineStatus, error)
 	Close() error
 }
 
-// CompanionVersionChecker reports the latest official Android T3 engine
+// EngineVersionChecker reports the latest official T3 engine
 // package version published in the release manifest.
-type CompanionVersionChecker interface {
-	CompanionLatestVersion(ctx context.Context) (string, error)
+type EngineVersionChecker interface {
+	EngineLatestVersion(ctx context.Context) (string, error)
 }

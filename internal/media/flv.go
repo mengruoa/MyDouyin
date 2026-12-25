@@ -32,11 +32,11 @@ const (
 	flvTagVideo  = 9
 	flvTagScript = 18
 
-	flvLiveTarget = 2000 // ms: a live segment ends at the first keyframe past it
-	flvVODTarget  = 4000 // ms: as flvLiveTarget, for a file
-	flvLiveWindow = 8    // segments a live stream keeps
-	flvMaxTag     = 16 << 20
-	flvVODCache   = 3 // segments of a file kept muxed, for a player asking twice
+	flvLiveTarget   = 2000 // ms: a live segment ends at the first keyframe past it
+	flvVODTarget    = 4000 // ms: as flvLiveTarget, for a file
+	flvLiveSegments = 8    // segments a live stream keeps
+	flvMaxTag       = 16 << 20
+	flvVODCache     = 3 // segments of a file kept muxed, for a player asking twice
 )
 
 // isFLVURL reports whether rawURL names an FLV, for AVFoundation, which
@@ -977,7 +977,7 @@ func (p *flvPlan) addLiveSeg(ch *flvChunk, disc bool) error {
 		seg.data = avcRecoveryFragment(ch, seg.seq)
 	}
 	p.segs = append(p.segs, seg)
-	p.dropLocked(len(p.segs) - flvLiveWindow)
+	p.dropLocked(len(p.segs) - flvLiveSegments)
 	p.grewLocked()
 	return nil
 }

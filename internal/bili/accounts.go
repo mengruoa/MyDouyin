@@ -228,7 +228,7 @@ func (c *Client) loadSavedAccounts() {
 
 	// Every change to the active session rewrites bilibili-session.json, so a
 	// valid one that differs was written from outside: a legacy profile, an
-	// import or a companion sync (#741). It is the newer login.
+	// import (#741). It is the newer login.
 	if s, ok := c.readSessionFile(); ok && s.SESSDATA != c.session.SESSDATA {
 		c.session, c.activeMID = s, ""
 		if sessionMID(s) != "" {

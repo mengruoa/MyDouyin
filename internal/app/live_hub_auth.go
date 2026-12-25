@@ -500,7 +500,7 @@ func hasLiveAuthCookies(p livepkg.Platform, cs []dy.Cookie) bool {
 }
 
 // huyaAuthCookieWait bounds how long the WebView login waits after auth cookies
-// appear for Huya's UDB/page scripts to finish writing companion risk cookies.
+// appear for Huya's UDB/page scripts to finish writing engine risk cookies.
 const huyaAuthCookieWait = 3 * time.Second
 
 func liveAuthCookiesReady(p livepkg.Platform, cs []dy.Cookie) bool {
@@ -858,17 +858,9 @@ func (a *app) liveReloadPlatformCells(p livepkg.Platform) {
 	if l == nil {
 		return
 	}
-	for i := range l.cells {
-		if l.cells[i].hasRoom() && l.cells[i].platform == p && !l.cells[i].paused && !l.cells[i].occludedSuspended {
-			a.liveLoadCellStream(i, true)
-			a.liveConnectCellDanmaku(i)
-		}
-	}
-	for _, lw := range l.windows {
-		if !lw.closed && lw.cell != nil && lw.cell.hasRoom() && lw.cell.platform == p && !lw.cell.paused {
-			a.liveLoadStreamForCell(lw.cell, true)
-			a.liveConnectDanmakuForCell(lw.cell)
-		}
+	if cell := l.cell; cell != nil && cell.hasRoom() && cell.platform == p && !cell.paused && !cell.occludedSuspended {
+		a.liveLoadStreamForCell(cell, true)
+		a.liveConnectDanmakuForCell(cell)
 	}
 }
 

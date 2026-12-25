@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -15,7 +14,6 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"douyin/internal/bili"
-	"douyin/internal/dy"
 	"douyin/internal/hg"
 	"douyin/internal/media"
 	"douyin/internal/tvbox"
@@ -366,91 +364,9 @@ func (a *app) extHandoff(s extStream, pause func()) {
 	}()
 }
 
-func dyHandoffTitle(v dy.Video) string {
-	if isLocalVideo(v) {
-		if name := strings.TrimSpace(filepath.Base(localVideoPath(v))); name != "" {
-			return name
-		}
-	}
-	if v.Live != nil {
-		if name := strings.TrimSpace(v.Author); name != "" {
-			return name + " 直播"
-		}
-	}
-	if desc := strings.TrimSpace(v.Desc); desc != "" {
-		if i := strings.IndexAny(desc, "\r\n"); i >= 0 {
-			desc = strings.TrimSpace(desc[:i])
-		}
-		if desc != "" {
-			return desc
-		}
-	}
-	if author := strings.TrimSpace(v.Author); author != "" {
-		return "@" + author
-	}
-	return v.ID
-}
-
 // dyHandoff hands the current Douyin / TikTok short video, local video, or
 // live room stream over to the configured external player (#546), pausing the
 // built-in player at the current timestamp.
-func (a *app) dyHandoff() {
-	if len(a.pages) == 0 {
-		return
-	}
-	p := a.cur()
-	if !p.plays() || p.idx >= len(p.list) {
-		return
-	}
-	s := p.list[p.idx]
-	if galleryPost(s.v) {
-		return
-	}
-	if s.vp == nil {
-		if s.v.Live != nil {
-			a.toast = "直播还没开始播放，等它开始播放后再试"
-		} else {
-			a.toast = "视频还没开始播放，等它开始播放后再试"
-		}
-		return
-	}
-	title := dyHandoffTitle(s.v)
-	var st extStream
-	switch {
-	case isLocalVideo(s.v):
-		localURL := strings.TrimSpace(s.v.PlayURL)
-		if localURL == "" {
-			a.toast = "视频还没开始播放，等它开始播放后再试"
-			return
-		}
-		st = extStream{url: localURL, direct: true, title: title, at: s.at()}
-	case s.v.Live != nil:
-		cands := liveCandidates(s.v, a.liveQuality, media.PreferH264)
-		if len(cands) == 0 {
-			a.toast = "直播还没开始播放，等它开始播放后再试"
-			return
-		}
-		idx := s.liveFrom
-		if idx < 0 || idx >= len(cands) {
-			idx = 0
-		}
-		st = extStream{url: cands[idx], opts: a.liveOptions(), live: true, title: title}
-	default:
-		vq := videoQuality(s.v, a.quality)
-		if strings.TrimSpace(vq.URL) == "" {
-			a.toast = "视频还没开始播放，等它开始播放后再试"
-			return
-		}
-		opts := a.videoOptions(s.v)
-		opts.FallbackSources = vq.BackupURLs
-		st = extStream{url: vq.URL, opts: opts, title: title, at: s.at()}
-	}
-	a.extHandoff(st, func() {
-		if !a.paused {
-			a.toggle()
-		}
-	})
-}
 
 func hgExternalStream(pb hg.Playback, quality string, client *http.Client) (extStream, error) {
 	var key []byte
@@ -529,122 +445,16 @@ const biliHDRTimeout = 5 * time.Second
 
 // biliExtSource is pb as 外部播放 hands it over: its DASH tracks, else its
 // single file.
-func biliExtSource(pb bili.Playback, client *http.Client) (string, media.StreamOptions) {
-	u, opts := pb.URL, media.StreamOptions{Headers: pb.MediaHeaders, Client: client}
-	if ds := toMediaDASH(pb.DASH); ds != nil {
-		ds.Duration = pb.Duration
-		u, opts.DASH = ds.Video.URLs[0], ds
-	}
-	return u, opts
-}
 
 // biliHandoff hands the B 站 video over in the quality it plays: its DASH
 // tracks, else the single file it fell back to. Where the built-in player
 // shows SDR only (#334), a 大会员 on 自动 or 4K gets 真彩 HDR instead
 // when the video has it; a lower quality picked by hand stays as picked.
-func (a *app) biliHandoff() {
-	b := a.bili
-	if b == nil || b.svc == nil || b.player == nil {
-		return
-	}
-	bp := b.player
-	if bp.pl.vp == nil {
-		a.toast = "视频还没开始播放，等它开始播放后再试"
-		return
-	}
-	pb, client := bp.pb, b.svc.MediaClient()
-	s := extStream{title: bp.video.Title, at: bp.at()}
-	s.url, s.opts = biliExtSource(pb, client)
-	var epID int64
-	if ep, ok := bp.currentPGCEpisode(); ok {
-		epID = ep.EPID
-		s.title = strings.TrimSpace(biliFirstNonEmpty(bp.pgc.Title, bp.video.Title) + " " + biliFirstNonEmpty(ep.LongTitle, ep.Title))
-	} else if pg, ok := bp.currentPart(); ok && len(bp.detail.Pages) > 1 {
-		s.title += " " + pg.Part
-	}
-	src, ok := b.svc.(biliHDRSource)
-	if ok && src.SDROnly() && b.svc.LoggedIn() && b.svc.CurrentAccount().IsVIP() &&
-		(bp.wantQN == 0 || bp.wantQN == 120) && pb.Quality != 125 && pb.Quality != 126 {
-		bvid, cid := bp.video.BVID, pb.CID
-		s.upgrade = func(ctx context.Context) (string, media.StreamOptions, bool) {
-			ctx, cancel := context.WithTimeout(ctx, biliHDRTimeout)
-			defer cancel()
-			hdr, err := src.HDRPlayURL(ctx, bvid, epID, cid)
-			if err != nil {
-				log.Printf("bilibili: %s hands over qn=%d, no HDR: %v", bvid, pb.Quality, err)
-				return "", media.StreamOptions{}, false
-			}
-			log.Printf("bilibili: %s hands over qn=%d %s", bvid, hdr.Quality, hdr.DASH.Video.Codecs)
-			u, opts := biliExtSource(hdr, client)
-			return u, opts, true
-		}
-	}
-	a.extHandoff(s, func() {
-		if !bp.paused {
-			a.biliTogglePlay()
-		}
-	})
-}
 
 // biliLiveHandoff hands the B 站 live room over at the address it plays.
-func (a *app) biliLiveHandoff() {
-	b := a.bili
-	if b == nil || b.svc == nil || b.live == nil {
-		return
-	}
-	lp := b.live
-	if lp.pl.vp == nil || lp.pl.stream >= len(lp.pb.URLs) {
-		a.toast = "直播还没开始播放，等它开始播放后再试"
-		return
-	}
-	s := extStream{
-		url:   lp.pb.URLs[lp.pl.stream],
-		opts:  media.StreamOptions{Headers: lp.pb.MediaHeaders, Client: b.svc.MediaClient()},
-		live:  true,
-		title: strings.TrimSpace(lp.room.Title + " - " + lp.room.UName),
-	}
-	a.extHandoff(s, func() {
-		if !lp.paused {
-			a.biliToggleLivePlay()
-		}
-	})
-}
 
 // ytHandoff hands the YouTube video over as the built-in player streams it:
 // the SABR stream, signed and with its PO token, or a live stream's HLS.
-func (a *app) ytHandoff() {
-	y := a.yt
-	if y == nil || y.player == nil {
-		return
-	}
-	yp := y.player
-	if yp.pl.vp == nil || (yp.stream.url == "" && yp.stream.opts.SABR == nil) {
-		a.toast = "视频还没开始播放，等它开始播放后再试"
-		return
-	}
-	s := yp.stream
-	if s.opts.SABR != nil {
-		sabr := *s.opts.SABR
-		sabr.OnBackoff = nil // the built-in player's countdown, not this one's
-		s.opts.SABR = &sabr
-	}
-	s.title, s.at = ytFirstNonEmpty(yp.video.Title, yp.video.ID), yp.at()
-	a.extHandoff(s, func() {
-		if !yp.paused {
-			a.ytTogglePlay()
-		}
-	})
-}
-
-func (a *app) extPlayerButton(c *ui.Context, key string, handoff func()) {
-	label := "外部播放"
-	if p, ok := a.extPlayer(); ok {
-		label = "用 " + p.Name + " 打开"
-	}
-	if iconButton(c.Key(key), iconSpark, 16, white, label).Tooltip(tl(label + "（超分、插帧在 设置 → 通用）")).Clicked() {
-		handoff()
-	}
-}
 
 // extPlayerRow is the unified 外部播放器 row in 设置 → 通用, shared by 抖音, TikTok,
 // 红果, B 站, YouTube and MyTV. 清空 drops a program picked by hand (#332),

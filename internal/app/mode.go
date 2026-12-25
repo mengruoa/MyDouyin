@@ -393,16 +393,13 @@ func (a *app) biliSuspend() {
 		if a.bili.live != nil {
 			a.bili.live.closeAll()
 		}
-		if !a.biliHasWindows() {
-			a.bili.img.clear()
-		}
+		a.bili.img.clear()
 	}
 	a.dropPicture(modeBili)
 }
 
 // biliClose cleans up Bilibili resources on window close.
 func (a *app) biliClose() {
-	a.biliCloseAllWindows()
 	a.biliSuspend()
 	a.bili = nil
 }
@@ -544,7 +541,7 @@ func (a *app) tvClose() {
 		if a.tv.store != nil {
 			_ = a.tv.store.Flush()
 		}
-		if cs := a.tv.companion(); cs != nil {
+		if cs := a.tv.engine(); cs != nil {
 			_ = cs.Close() // reaps the local Java T3 engine
 		}
 	}

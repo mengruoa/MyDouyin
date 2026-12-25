@@ -143,7 +143,7 @@ var keyActions = [actCount]keyAction{
 	actClear: {"clear", scopePlayer, "清屏", key1(ui.KeyJ), func(a *app, _ *slot) {
 		a.setClear(!a.clear)
 		if a.clear {
-			a.biliCloseChapters()
+			a.shell.closePanels()
 		}
 	}},
 	actFullscreen: {"fullscreen", scopePlayer, "全屏", key1(ui.KeyH), func(a *app, _ *slot) { a.toggleFullScreen() }},

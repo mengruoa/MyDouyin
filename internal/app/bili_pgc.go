@@ -234,64 +234,12 @@ func (a *app) biliSelectPGCFollowList(list int) {
 }
 
 // pgcFollowLabel is the season page's 追番 button, 追剧 for a film or a show.
-func pgcFollowLabel(kind int, following bool) string {
-	if bili.PGCFollowListOf(kind) == bili.PGCFollowAnime {
-		return onOff(following, "已追番", "+ 追番")
-	}
-	return onOff(following, "已追剧", "+ 追剧")
-}
 
 // biliPGCFollowButton follows the season playing, once B站 has said whether
 // it already is.
-func (a *app) biliPGCFollowButton(c *ui.Context, bp *biliPlayer) {
-	if bp == nil || bp.pgc == nil || bp.pgc.SeasonID <= 0 || !bp.pgcStatusIn {
-		return
-	}
-	if followPill(c, "bili-pgc-follow", pgcFollowLabel(bp.pgc.Kind, bp.pgcStatus.Follow), bp.pgcStatus.Follow, bp.pgcFollowBusy) {
-		a.biliToggleFollowPGC(bp)
-	}
-}
 
 // biliToggleFollowPGC follows or unfollows the season playing at once, and
 // takes it back if B站 says no. Done, 我的追番 loads afresh.
-func (a *app) biliToggleFollowPGC(bp *biliPlayer) {
-	if !a.biliRequireLogin("请先扫码登录 B 站账号") || bp == nil || bp.pgc == nil || bp.pgc.SeasonID <= 0 || bp.pgcFollowBusy {
-		return
-	}
-	b := a.bili
-	target := !bp.pgcStatus.Follow
-	bp.pgcStatus.Follow, bp.pgcFollowBusy = target, true
-	sid, svc := bp.pgc.SeasonID, b.svc
-	anime := bili.PGCFollowListOf(bp.pgc.Kind) == bili.PGCFollowAnime
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), biliRequestTimeout)
-		err := svc.FollowPGC(ctx, sid, target)
-		cancel()
-		a.post(func() {
-			if a.bili != b {
-				return
-			}
-			if b.ownsPlayer(bp) {
-				bp.pgcFollowBusy = false
-				if err != nil {
-					bp.pgcStatus.Follow = !target
-				}
-			}
-			switch {
-			case err != nil:
-				a.biliNotify(bp, fmt.Sprintf(onOff(anime, "追番操作失败：%s", "追剧操作失败：%s"), err.Error()))
-				return
-			case target:
-				a.biliNotify(bp, onOff(anime, "追番成功，可在「我的追番」找到", "追剧成功，可在「我的追番」找到"))
-			default:
-				a.biliNotify(bp, onOff(anime, "已取消追番", "已取消追剧"))
-			}
-			for _, l := range b.pgcFollows {
-				l.reset()
-			}
-		})
-	}()
-}
 
 func (a *app) biliLoadPGCIndex(seasonType int, reset bool) {
 	b := a.bili
@@ -352,14 +300,13 @@ func (a *app) biliOpenPGC(seasonID, epID int64, title, cover string) {
 	a.biliOpenPGCAt(seasonID, epID, title, cover, 0)
 }
 
-func (a *app) biliNewPGCPlayer(owner *biliWindow, seasonID, epID int64, title, cover string, resume time.Duration) *biliPlayer {
+func (a *app) biliNewPGCPlayer(seasonID, epID int64, title, cover string, resume time.Duration) *biliPlayer {
 	v := bili.Video{
 		BVID:  fmt.Sprintf("ss%d", seasonID),
 		Title: biliFirstNonEmpty(title, fmt.Sprintf("番剧 ss%d", seasonID)),
 		Cover: cover,
 	}
 	return &biliPlayer{
-		owner:         owner,
 		video:         v,
 		detail:        bili.VideoDetail{Video: v},
 		drawerTab:     biliDrawerTabComments,
@@ -378,10 +325,6 @@ func (a *app) biliOpenPGCAt(seasonID, epID int64, title, cover string, resume ti
 	if seasonID <= 0 && epID <= 0 {
 		return
 	}
-	if a.biliShouldOpenInWindow() {
-		a.biliOpenPGCInWindow(nil, seasonID, epID, title, cover, resume)
-		return
-	}
 	a.biliOpenPGCInMain(seasonID, epID, title, cover, resume)
 }
 
@@ -390,7 +333,7 @@ func (a *app) biliOpenPGCInMain(seasonID, epID int64, title, cover string, resum
 	a.biliReleasePlayer()
 	a.biliReleaseLive()
 
-	bp := a.biliNewPGCPlayer(nil, seasonID, epID, title, cover, resume)
+	bp := a.biliNewPGCPlayer(seasonID, epID, title, cover, resume)
 	p := &biliPage{
 		kind:  biliPagePlayer,
 		title: bp.video.Title,
@@ -444,9 +387,7 @@ func (a *app) biliLoadPGCDetail(bp *biliPlayer) {
 			bp.video.Title = biliFirstNonEmpty(season.Title, bp.video.Title)
 			bp.video.Cover = biliFirstNonEmpty(season.Cover, bp.video.Cover)
 			bp.video.Desc = season.Evaluate
-			if bp.owner != nil {
-				bp.owner.syncTitle()
-			} else if top := b.top(); top != nil && top.kind == biliPagePlayer {
+			if top := b.top(); top != nil && top.kind == biliPagePlayer {
 				top.title = bp.video.Title
 			}
 			if len(season.Episodes) == 0 {
@@ -708,9 +649,6 @@ func (a *app) biliPlayPGCEpisodeFor(bp *biliPlayer, idx int, resume time.Duratio
 	}
 	if ep.Duration > 0 {
 		bp.video.Duration = ep.Duration
-	}
-	if bp.owner != nil {
-		bp.owner.syncTitle()
 	}
 	bp.pb = bili.Playback{}
 	bp.errMsg = ""

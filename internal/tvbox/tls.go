@@ -13,7 +13,7 @@ import (
 // as Go does, except that one whose only fault is having expired gets
 // through: some CDNs behind these sources rotate nodes that still serve a
 // lapsed certificate (猫眼资源's play.maoyanplay.top, two of three nodes
-// expired on 2026-11-16), which TVBox on Android plays as it does not check
+// expired on 2026-11-16), which TVBox plays as it does not check
 // certificates at all. The chain and the host name dialled still have to
 // be right, so a forged certificate fails. roots nil means the system's.
 func tolerantDialTLS(roots *x509.CertPool) func(ctx context.Context, network, addr string) (net.Conn, error) {

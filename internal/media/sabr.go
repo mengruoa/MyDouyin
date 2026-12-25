@@ -34,9 +34,9 @@ const (
 	// sabrLiveEdgeMs is the playerTimeMs that asks for the live head
 	// (JavaScript's Number.MAX_SAFE_INTEGER, as YouTube's player sends it).
 	sabrLiveEdgeMs = 1<<53 - 1
-	// sabrLiveWindow is how many of the newest segments a live playlist lists.
-	sabrLiveWindow = 8
-	sabrLiveGrace  = 60 * time.Second
+	// sabrLiveSegments is how many of the newest segments a live playlist lists.
+	sabrLiveSegments = 8
+	sabrLiveGrace    = 60 * time.Second
 )
 
 // ErrSABRLiveUnsupported: the MPEG-TS bridge (Windows) cuts a VOD on its sidx
@@ -694,7 +694,7 @@ func (p *sabrPlan) followLive(ctx context.Context) {
 // the player reloads it and finds the segments followLive added since.
 func buildSABRLivePlaylist(ts *sabrTrackState, initURI, segPrefix string) string {
 	ts.mu.Lock()
-	run := ts.liveRunLocked(sabrLiveWindow)
+	run := ts.liveRunLocked(sabrLiveSegments)
 	expires := time.Now().Add(sabrLiveGrace)
 	for _, n := range run {
 		ts.liveUntil[n] = expires

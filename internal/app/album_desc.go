@@ -25,7 +25,7 @@ func (a *app) albumDescDialog(c *ui.Context) {
 	}
 	s := a.albumDescSlot
 	p := a.cur()
-	if s == nil || p == nil || a.mode != modeDouyin || !a.playerShell || !a.shellFits(s) ||
+	if s == nil || p == nil || a.mode != modeDouyin || !a.shellFits(s) ||
 		p.idx < 0 || p.idx >= len(p.list) || p.list[p.idx] != s || !s.v.IsAlbum() || strings.TrimSpace(s.v.Desc) == "" {
 		a.closeAlbumDescDialog()
 		return

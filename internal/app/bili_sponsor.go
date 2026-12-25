@@ -423,124 +423,13 @@ type biliSponsorMark struct {
 	name     string
 }
 
-func (a *app) biliSponsorMarks(bp *biliPlayer, dur time.Duration) []biliSponsorMark {
-	if !a.sponsor.ready() || dur <= 0 {
-		return nil
-	}
-	var out []biliSponsorMark
-	for _, sg := range bp.sponsorPart() {
-		cat, ok := sponsorCategoryOf(sg.Category)
-		if !ok || sg.Action == "full" || a.sponsor.policyOf(sg.Category) == sponsorOff {
-			continue
-		}
-		out = append(out, biliSponsorMark{
-			from:  min(1, float32(sg.Start)/float32(dur)),
-			to:    min(1, float32(sg.End)/float32(dur)),
-			color: cat.color,
-			poi:   sg.Action == "poi",
-			name:  cat.name,
-		})
-	}
-	return out
-}
-
 // sponsorMarkAt is the name of the mark under the pointer at frac, a
 // highlight within a few pixels of it on a bar w wide.
-func sponsorMarkAt(marks []biliSponsorMark, frac, w float32) string {
-	for _, m := range marks {
-		if m.poi && w > 0 && (m.from-frac)*w <= 6 && (frac-m.from)*w <= 6 {
-			return m.name
-		}
-	}
-	for _, m := range marks {
-		if !m.poi && frac >= m.from && frac < m.to {
-			return m.name
-		}
-	}
-	return ""
-}
-
-func drawSponsorMarks(p *ui.Painter, r ui.Rect, y, h float32, marks []biliSponsorMark) {
-	for _, m := range marks {
-		if m.poi {
-			p.Fill(ui.Rect{X: r.X + r.W*m.from - 2, Y: y - 2, W: 4, H: h + 4}, m.color, 2)
-			continue
-		}
-		p.Fill(ui.Rect{X: r.X + r.W*m.from, Y: y, W: max(2, r.W*(m.to-m.from)), H: h}, m.color.Alpha(0.9), 0)
-	}
-}
 
 // biliSponsorBadges name in the watch header what a whole video is marked.
-func (a *app) biliSponsorBadges(c *ui.Context, bp *biliPlayer) {
-	if !a.sponsor.ready() {
-		return
-	}
-	for _, sg := range bp.sponsorPart() {
-		cat, ok := sponsorCategoryOf(sg.Category)
-		if !ok || sg.Action != "full" || a.sponsor.policyOf(sg.Category) == sponsorOff {
-			continue
-		}
-		ui.Row(c.Key("bili-sponsor-full:" + sg.UUID)).Height(22).PaddingX(8).Gap(5).Radius(6).AlignItems(ui.Center).Shrink(0).
-			Background(cat.color.Alpha(0.14)).Tooltip(tl("空降助手：整个视频都是这一类")).Children(func() {
-			ui.Box(c).Size(6, 6).Radius(3).Background(cat.color)
-			ui.Text(c, tl(fmt.Sprintf("整片 · %s", tl(cat.name)))).FontSize(11.5).FontWeight(600).TextColor(pal.text).SingleLine()
-		})
-	}
-}
 
 // biliSponsorMenu is the bar's 空降: switch it, see the part's segments and
 // jump to one, or go to its settings.
-func (a *app) biliSponsorMenu(c *ui.Context, bp *biliPlayer) {
-	sp := &bp.sponsor
-	btn := chip(c.Key("bili-sponsor"), "空降", a.sponsor.ready())
-	btn.Label(tl("空降助手"))
-	if btn.Clicked() {
-		sp.menuOpen = !sp.menuOpen
-		if sp.menuOpen {
-			bp.qualityOpen, bp.speedOpen, bp.volumeOpen, bp.dmSettingsOpen, bp.subtitleOpen, bp.coinOpen = false, false, false, false, false, false
-		}
-	}
-	barMenu(c, "bili-sponsor-menu", btn, &sp.menuOpen, 240, func() {
-		if choice(c, onOff(a.sponsor.on, "关闭空降助手", "开启空降助手"), false).Clicked() {
-			a.sponsor.on = !a.sponsor.on
-			a.biliLoadSponsor(bp)
-			a.biliSponsorTick(bp, bp.currentPos(), bp.duration())
-		}
-		if a.sponsor.on {
-			n := 0
-			for _, sg := range bp.sponsorPart() {
-				if sg.Action == "full" || a.sponsor.policyOf(sg.Category) == sponsorOff {
-					continue
-				}
-				n++
-				span := biliClock(sg.Start)
-				if sg.Action != "poi" {
-					span += "–" + biliClock(sg.End)
-				}
-				if choice(c, span+"  "+tl(sponsorName(sg.Category)), false).Clicked() {
-					sp.menuOpen = false
-					a.biliSeek(bp, sg.Start)
-				}
-			}
-			status := ""
-			switch {
-			case sp.loading:
-				status = "载入中…"
-			case sp.err != "":
-				status = "连不上空降助手服务器"
-			case n == 0:
-				status = "这一 P 没有空降标注"
-			}
-			if status != "" {
-				ui.Text(c, tl(status)).FontSize(12).TextColor(vid.faint).Padding(6, 12)
-			}
-		}
-		if choice(c, "空降设置…", false).Clicked() {
-			sp.menuOpen = false
-			a.openSponsorSettings()
-		}
-	})
-}
 
 // openSponsorSettings opens 各模式专属 → 哔哩哔哩 with 空降助手 expanded.
 func (a *app) openSponsorSettings() {

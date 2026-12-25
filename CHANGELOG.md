@@ -2,26 +2,32 @@
 
 ## 0.1.0
 
-> 精简重发的首个版本（仅简体中文、单窗口桌面客户端）。在保留核心播放与平台客户端的基础上，彻底移除人人视频、分屏 / 副屏 / 多窗口 / 小窗（PiP）、客厅电视伴侣、插件系统、英文界面与上游历史台账。
+> 精简重发的首个版本（仅简体中文、仅 Windows、单窗口触屏客户端）。所有保留模式统一到触屏播放器外壳；原桌面播放器界面、独立窗口宿主、非 Windows 平台源码、残留旧功能命名与文档已彻底删除。
 
-### 保留与修复
+### 统一触屏播放器
 
-- **Windows 播放与音频**：保留 HEVC 无硬解 / 零帧停滞后自动软件回退、解码与转色流水线并行、拆轨音频、MP4 预取、Media Foundation 后台释放与退出清理等修复；保留直播 AAC 响度与音量均衡修复。
-- **抖音登录与风控**：保留 status 8、搜索未登录确认、blocked 风控响应、写操作等待签名就绪、作者作品分页拒绝识别、身份验证重载、QR 最后页面超时等待等修复；保留抖音 App 推荐取流接口、评论回复分批展开、好友备注名优先显示等能力。
-- **平台修复**：保留 B 站搜索 / 播放 / 弹幕、红果合集 / 追剧 / HEVC、抖音私信 / 评论 / 分享、MyTV 冷启动与矮窗口选集、YouTube / TikTok / 斗鱼 / 虎牙部分播放与认证修复。
-- **保留模式**：抖音（MyDouyin）、红果短剧（MyHongguo）、TikTok（MyTikTok）、哔哩哔哩（MyBili）、YouTube（MyYouTube）、影视（MyTV / TVBox）、番茄小说（MyFanqie）、聚合直播（MyLive）、喜马拉雅（MyXimalaya）。
+- **外壳成为唯一播放器界面**：抖音、TikTok、红果、哔哩哔哩（含直播）强制使用触屏外壳，原桌面播放器底栏、进度条、右键/悬浮菜单、侧边抽屉回退分支和「触屏播放器外壳」开关已删除；不再保留旧播放器作为回退。
+- **YouTube 触屏适配**：新增 `shell_youtube.go`，由外壳提供播放/暂停、点按控件、双击暂停、拖动进度、双指缩放、长按倍速、亮度、音量、锁定；底栏/简介可切换清晰度、字幕（含 AI 字幕）、音轨、章节、倍速、合辑选集、稍后再看；右侧栏可点赞、打开评论面板、复制链接、订阅、下载与浏览器打开。
+- **MyTV（TVBox）触屏适配**：新增 `shell_tv.go`，支持 VOD 与直播；播放/暂停、拖动进度、倍速、音量、全屏、亮度、锁定、清晰度（直播线路）、多音轨、外挂/内嵌/AI 字幕、选集；⋯ 菜单提供线路切换、同片多片源、4K 海外源、在线搜索字幕、收藏与外部播放。
+- **MyLive（聚合直播）触屏适配**：移除多宫格 / 分屏桌面网格，改为单直播间触屏舞台；支持播放/暂停、复位、实时弹幕开关与输入、互动抽屉、清晰度与线路选择、音量、全屏、亮度、锁定及直播信息。
+- **共用组件**：外壳新增可选音轨菜单与「⋯」模式扩展动作；抖音、红果、B 站的弹幕、选集、评论、清晰度、字幕、章节、倍速、稍后再看、投币等保持可用。
 
-### 删除与精简
+### 删除旧播放器与残留脚手架
 
-- **人人视频**：删除 `internal/rr`、桌面 `rr_*` 状态 / 播放 / 登录 / 界面 / 图标、模式注册、入口、设置账号行、CLI 别名、Hub 来源与文档；`internal/core` 不再提供 Renren 模式。
-- **分屏 / 副屏 / 多窗口 / 小窗（PiP）**：删除 `split.go`、`split_window.go`、分屏控件 / 选择器 / 拖拽、全部 PiP 实现与状态；移除品牌菜单、播放栏按钮、快捷键 `T` / `P`、托盘与设置项、自动小窗、B 站多窗口入口、MyLive 独立窗口与悬浮小窗入口、相关 CLI；保留单窗口主流程。
-- **客厅电视伴侣**：删除 `internal/companion`、`internal/companiond`、`cmd/mydouyin-companion`、桌面伴侣服务端 / 客户端 / 同步 / 设置 / 菜单 / 投屏交接、独立伴侣构建与 Docker 部署、GitHub Actions 伴侣工作流；`internal/core` 切断伴侣状态、路由与回退。
-- **插件系统**：删除 `internal/plugin`（含内置懂片帝、网络电台插件）、桌面插件加载 / 市场 / 管理 / 状态 / 播放 / 界面 / 设置 / CLI / Hub 集成；`internal/core` 移除插件注册、路由与模式支持。
-- **上游日志与旧历史**：删除 `docs/upstream-sync`、上游更新日志与本 fork 之前的全部版本历史条目；仅保留本 0.1.0 说明。
-- **英文与双语**：删除英文翻译表、英文文档与语言切换设置；`tl()` 仅返回中文原文，界面与帮助仅简体中文。
-- **仓库精简**：删除全部 `*_test.go`、Android 单元测试、测试夹具与测试脚本，以及仅用于测试的辅助包；不再随版本发布旧版本产物。
+- **旧桌面播放器 UI**：删除抖音旧标题/侧栏/底栏/图文控制条、B 站旧控制栏/进度/菜单/经典抽屉头/详情抽屉、红果旧控制栏/进度/菜单、B 站直播旧顶栏与底栏、YouTube 旧舞台/控制栏/菜单/抽屉、MyTV 旧舞台/控制栏/菜单/选集抽屉/投屏菜单、MyLive 旧多宫格舞台与窗口宿主。
+- **独立窗口宿主**：删除 `internal/app/bili_window.go`、`internal/app/live_window.go` 及其引用；B 站与 MyLive 不再有独立窗口、多窗口管理、窗口尺寸设置、分屏或小窗代码路径。
+- **旧功能**：彻底删除人人视频、懂片帝 / 插件系统、客厅伴侣、分屏 / 副屏 / 多窗口 / 小窗（PiP）、英文翻译表与英文文档；相关菜单、快捷键、设置与文案不再残留。
+- **旧上游日志与不实文档**：删除 `ROADMAP.md`、`PROGRESS.md`、`PERFORMANCE.md`、`CONTRIBUTING.md` 等旧记录与英文说明，指南重写为 Windows 触屏版实际能力。
 
-### 已知边界
+### 删除非 Windows 平台
 
-- 本版本不提供任何已删除功能的隐藏入口或构建标签开关。
-- Android / TV 与无头伴侣不在本版交付范围内；历史 `v0.5.0-alpha.6` 仅作本地归档，不包含在本版功能中。
+- **Android / TV**：删除整个 `tv/android`（Gradle、Kotlin、Android 资源与旧模式图标）、`internal/core`（Android TV 无头 HTTP/WebSocket 核心）、`cmd/tvcore`、`internal/tvbox/android_spider.go` 及 Android 原生桥接回退；清理 `internal/drama` 等未被 Windows 产品调用的代码。
+- **其他平台**：删除 `cmd/nativevideo`（Darwin）、`internal/app/heic_darwin.go`、`internal/media` 的 Darwin / Linux / GStreamer / AVFoundation 后端、Darwin/Linux 系统代理、响度、音乐、字幕、图层与平台文件；删除 `internal/fq/tts` 的 Darwin/Linux 后端、`internal/tiktok/dpapi_other.go` 等非 Windows 文件。
+- **构建与部署**：删除 `.dockerignore`、Android TV 构建脚本、跨平台发布脚本、站点 / 配置 / 引擎发布脚本与旧构建脚本；仅保留 Windows 构建脚本与安装器片段。
+- **third_party/mygo 精简**：仅保留 Windows 下 `go build ./...` 与 `go tool mygo build` 编译依赖闭包中的 Go 文件、嵌入式运行资源、`LICENSE`、`go.mod`、`go.sum`；删除 728 个非 Windows 后端、移动端 / Web 运行时、文档、脚本与测试文件。
+
+### 兼容性说明
+
+- 仅支持 Windows；界面、帮助与文档仅简体中文。
+- 不再提供 Android / TV、iOS、macOS、Linux、Web、Docker、客厅伴侣、插件、分屏、多窗口、小窗或旧桌面播放器入口；不存在隐藏开关。
+- MyTV 的 T3 源引擎仅作为 Windows 可选的本地 JVM 引擎保留，不再使用旧伴侣命名或 Android 原生桥接；纯 Go 的 CMS / T4 源、网盘与直播无需该引擎。

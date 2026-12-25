@@ -331,11 +331,7 @@ func (a *app) biliCommentPictures(c *ui.Context, b *biliApp, bp *biliPlayer, cm 
 				for j, q := range cm.Pictures {
 					pics[j] = dy.CommentPic{Thumb: bili.ResizeImageURL(q.URL, 300, 300), Origin: q.URL}
 				}
-				viewer := &a.picViewer
-				if bp != nil && bp.owner != nil {
-					viewer = &bp.owner.picViewer
-				}
-				viewer.show(b.img, pics, i)
+				a.picViewer.show(b.img, pics, i)
 			}
 		}
 	})

@@ -326,35 +326,16 @@ func (a *app) biliOpenPlaylist(pl *biliPlaylist) {
 	}
 }
 
-func (a *app) biliPlayPlaylistAt(pl *biliPlaylist, qIdx int) bool {
-	var bp *biliPlayer
-	if a.bili != nil {
-		bp = a.bili.player
-	}
-	return a.biliPlayPlaylistAtFor(bp, pl, qIdx)
-}
-
 func (a *app) biliPlayPlaylistAtFor(bp *biliPlayer, pl *biliPlaylist, qIdx int) bool {
 	v, ok := pl.jump(qIdx)
 	if !ok {
 		return false
 	}
-	if bp != nil && bp.owner != nil {
-		a.biliOpenVideoInWindow(bp.owner, v, 0, pl, false)
-	} else {
-		a.biliOpenVideoInMain(v, 0, pl, false)
-	}
+	a.biliOpenVideoInMain(v, 0, pl, false)
 	if pl.hasMore && len(pl.queue)-1-pl.pos <= 3 {
 		a.biliLoadPlaylistMore(pl)
 	}
 	return true
-}
-
-func (a *app) biliStepPlaylist(delta int) bool {
-	if a.bili == nil {
-		return false
-	}
-	return a.biliStepPlaylistFor(a.bili.player, delta)
 }
 
 func (a *app) biliStepPlaylistFor(bp *biliPlayer, delta int) bool {

@@ -237,14 +237,14 @@ func (s *Store) SetFilterAds(on bool) (State, error) {
 	return cloneState(s.state), s.write(stateFile, s.state)
 }
 
-// SetCompanionConfig persists the optional custom engine directory, Java
-// executable path, and external companion HTTP URL.
-func (s *Store) SetCompanionConfig(engineDir, javaPath, externalURL string) (State, error) {
+// SetEngineConfig persists the optional custom engine directory, Java
+// executable path, and external engine HTTP URL.
+func (s *Store) SetEngineConfig(engineDir, javaPath, externalURL string) (State, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.state.CompanionDir = strings.TrimSpace(engineDir)
-	s.state.CompanionJavaPath = strings.TrimSpace(javaPath)
-	s.state.CompanionURL = strings.TrimSpace(externalURL)
+	s.state.EngineDir = strings.TrimSpace(engineDir)
+	s.state.EngineJavaPath = strings.TrimSpace(javaPath)
+	s.state.EngineURL = strings.TrimSpace(externalURL)
 	return cloneState(s.state), s.write(stateFile, s.state)
 }
 

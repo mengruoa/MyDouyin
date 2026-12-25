@@ -1,57 +1,52 @@
-# MyDouyin（精简分支）
+# MyDouyin（Windows 触屏版）
 
-基于 Go 与 [MyGo](https://github.com/egoist/mygo) 的原生桌面客户端，当前版本 **0.1.0**。界面与文档仅提供简体中文。
+基于 Go 与 [MyGo](https://github.com/egoist/mygo) 的 Windows 原生客户端，当前版本 **0.1.0**。界面与文档仅提供简体中文；产品只保留 Windows 桌面端和统一触屏播放器外壳，不再包含 Android / TV、iOS、macOS、Linux、Web、Docker 等平台源码或构建资源。
 
 ## 保留的模式
-
-桌面端在单窗口内提供以下内置模式：
 
 | 模式 | 说明 |
 | --- | --- |
 | **抖音（MyDouyin）** | 推荐 / 精选、搜索、直播、评论、私信、下载与账号管理 |
-| **红果短剧（MyHongguo）** | 短剧与漫剧、追剧、历史、搜索与播放 |
-| **TikTok（MyTikTok）** | For You、关注、搜索、字幕译中等 |
-| **哔哩哔哩（MyBili）** | 推荐、动态、搜索、视频 / 番剧 / 直播播放、下载、弹幕与账号 |
-| **YouTube（MyYouTube）** | 搜索、播放、字幕、音轨、登录与下载 |
-| **影视（MyTV / TVBox）** | TVBox 订阅、网盘、直播、搜索与外部播放器 |
+| **TikTok（MyTikTok）** | For You、关注、搜索、字幕译中等，与抖音共用触屏舞台 |
+| **红果短剧（MyHongguo）** | 短剧与漫剧、追剧、历史、搜索、弹幕与选集 |
+| **哔哩哔哩（MyBili）** | 推荐、动态、搜索、视频 / 番剧 / 直播、弹幕、字幕、清晰度、倍速、合集与评论 |
+| **YouTube（MyYouTube）** | 搜索、播放、字幕、音轨、清晰度、倍速、章节、合辑与评论 |
+| **影视（MyTV / TVBox）** | TVBox 订阅、网盘、直播、搜索；播放、选集、线路、清晰度、音轨、字幕、倍速与外部播放 |
+| **聚合直播（MyLive）** | 虎牙 / 斗鱼 / B 站 / 抖音直播订阅、搜索、单直播间播放、清晰度 / 线路与实时弹幕 |
 | **番茄小说（MyFanqie）** | 免费章节阅读、书架、评论、听书与自定义书源 |
-| **聚合直播（MyLive）** | 虎牙 / 斗鱼 / B 站 / 抖音直播与多宫格同看 |
 | **喜马拉雅（MyXimalaya）** | 有声书、播客、文稿、历史与后台播放 |
+
+## 统一触屏播放器
+
+- 所有保留模式只使用触屏外壳（`internal/app/shell.go` 与 `shell_*.go`）绘制播放器界面：中央画面、底部简介、右侧互动栏、底栏与进度条。
+- 支持点按显示/隐藏控件、双击播放/暂停、左右拖动进度、双指缩放、长按倍速、亮度与音量滑块、锁定播放器。
+- 支持各模式已有能力：抖音 / 红果 / B 站的弹幕、清晰度、字幕、倍速、章节、选集（合集）与互动；YouTube 的清晰度、字幕、音轨、倍速、章节、合辑与评论；MyTV 的清晰度 / 直播线路、音轨、字幕、倍速、选集、线路 / 片源切换与外部播放；MyLive 的清晰度 / 线路、实时弹幕、互动与复位。
+- 原桌面播放器、独立视频窗口、多窗口 / 分屏 / 副屏 / 小窗（PiP）均已删除，不提供回退入口。
+
+## 已删除内容
+
+- 非 Windows 平台源码与资源：`tv/android`（Kotlin）、`internal/core`（Android TV 无头核心）、macOS / Linux 专用媒体与系统后端、Darwin 原生视频命令、Android / 跨平台构建与发布脚本、Docker 配置、旧站点部署脚本。
+- `third_party/mygo` 仅保留 Windows 编译依赖闭包内的 Go 文件、嵌入式运行资源与许可证；非 Windows 后端、移动端 / Web 运行时、文档、脚本与测试均删除。
+- 残留旧功能与命名：人人视频、懂片帝 / 插件、客厅伴侣、分屏 / 副屏 / 多窗口 / 小窗、独立 B 站视频窗口与 MyLive 独立窗口宿主、旧上游日志、英文文档与英文翻译表。
 
 > MyDouyin 是个人开源项目，与上述平台及其关联公司没有任何官方关系。所有数据保存在本地，无遥测；请仅使用个人账号并遵守平台条款。MyTV 不内置片源；MyFanqie 仅阅读免费章节，不绕过付费鉴权。
 
-## 0.1.0 精简范围
-
-本版本是在上游历史基础上的清理重发，**不包含**以下已删除能力：
-
-- 人人视频（MyRenren）模式及其登录、播放、历史、弹幕与界面。
-- 分屏、副屏独立窗口、弹出副窗、多窗口模式、小窗 / 画中画（PiP）及切走自动小窗。
-- 客厅电视伴侣、桌面伴侣服务端 / 客户端、Android TV 伴侣同步、独立伴侣服务与 Docker 部署。
-- 第三方插件系统、插件市场、懂片帝 / 网络电台插件、插件模式与相关 CLI。
-- 英文界面与英文翻译表、双语语言切换；仅保留简体中文。
-- 上游更新日志、同步台账与全部自动化测试代码及测试夹具。
-
-保留的核心播放、登录、平台客户端与单窗口桌面主流程继续可用，包括 Windows 播放 / 音频 / 登录风控等修复。
-
 ## 构建（Windows）
 
-需要 Go 1.27.3+（仓库通过 `go tool mygo` 使用 MyGo 工具链）：
+需要 Go 1.27.3+ 与 Java 21（仅 MyTV 的可选 T3 源引擎需要）：
 
 ```powershell
 go build ./...
 go vet ./...
-go tool mygo build -platform windows/amd64 -o build.noindex/release
+go tool mygo build -platform windows/amd64 -o build.noindex/touch-only
 ```
 
-生成的 Windows 可执行文件位于 `build.noindex/release/windows-amd64/MyDouyin.exe`。
+生成的 Windows 可执行文件位于 `build.noindex/touch-only/windows-amd64/MyDouyin.exe`。
 
 ## 文档
 
 - [更新说明](CHANGELOG.md)
-- [路线图](ROADMAP.md)
-- [进度记录](PROGRESS.md)
-- [性能记录](PERFORMANCE.md)
-- 各保留模式的使用指南见 `guides/` 目录。
+- 各模式与触屏操作说明见 `guides/` 目录。
 
 ## 许可
 

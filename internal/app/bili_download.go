@@ -529,9 +529,6 @@ func (a *app) biliDownloadAllForSource(bp *biliPlayer, src biliDownloadSourceKin
 }
 
 func biliDownloadPickerRefs(b *biliApp, bp *biliPlayer) (*bool, *biliDownloadSourceKind, *map[string]bool) {
-	if bp != nil && bp.owner != nil {
-		return &bp.owner.dlPickerOpen, &bp.owner.dlPickerSource, &bp.owner.dlPickerSelected
-	}
 	return &b.dlPickerOpen, &b.dlPickerSource, &b.dlPickerSelected
 }
 
@@ -549,7 +546,7 @@ func (a *app) biliOpenDownloadPicker(bp *biliPlayer, src biliDownloadSourceKind)
 		if it, ok := biliSingleDownloadItem(bp); ok {
 			items = []biliDownloadItem{it}
 		} else {
-			a.biliIndicate(bp.owner, "视频还没加载好", "")
+			a.indicate("视频还没加载好", "")
 			return
 		}
 	}
@@ -566,78 +563,6 @@ func (a *app) biliOpenDownloadPicker(bp *biliPlayer, src biliDownloadSourceKind)
 	}
 	*selPtr = sel
 	*openPtr = true
-}
-
-func (a *app) biliControlDownloadButton(c *ui.Context, bp *biliPlayer) {
-	saving := false
-	if it, ok := biliSingleDownloadItem(bp); ok {
-		if j := a.dl.find(platformBili, it.jobID); j != nil && (j.cancel != nil || j.queued) {
-			saving = true
-		}
-	}
-	if !saving && bp != nil && bp.hasCollection() {
-		series, _, _ := biliCollectionDownloadItems(bp, biliDefaultDownloadSource(bp))
-		_, _, saving = a.dl.biliBatch(series)
-	}
-	label := "下载"
-	if bp != nil && bp.hasCollection() {
-		label = "分 P 下载"
-	} else if saving {
-		label = "当前视频下载中"
-	}
-	btn := iconButton(c.Key("bili-download"), iconDownload, 16, onOff(saving, vid.accent, white), label)
-	btn.ContextMenu(func(m *ui.Menu) {
-		if m.Item(tl("选择画质与选项下载…")).Chosen() {
-			a.biliOpenDownloadPicker(bp, biliDefaultDownloadSource(bp))
-		}
-		if m.Item(tl("打开下载列表")).Chosen() {
-			a.dl.open = true
-			if bp != nil && bp.owner != nil {
-				a.biliFocusMainForBrowse()
-			}
-		}
-	})
-	if btn.Clicked() {
-		if a.biliTheater(bp.owner) || (bp != nil && bp.hasCollection()) {
-			a.biliOpenDownloadPicker(bp, biliDefaultDownloadSource(bp))
-		} else {
-			a.biliTriggerDownload(bp)
-		}
-	}
-}
-
-func (a *app) biliWatchDownloadButton(c *ui.Context, bp *biliPlayer, compact bool) {
-	if bp == nil {
-		return
-	}
-	label := "下载"
-	if bp.hasCollection() {
-		label = "分 P 下载"
-	}
-	var btn ui.Element
-	if compact {
-		b := ui.ButtonBase(c.Key("bili-act-download")).Height(28).PaddingX(8).Gap(4).Radius(14).
-			AlignItems(ui.Center).FocusRing(false).Label(tl(label)).Tooltip(tl(label))
-		b.Background(onOff(b.Hovered(), pal.hover, pal.pillBg))
-		b.Children(func() {
-			ui.Icon(c, iconDownload).Size(14, 14).TextColor(onOff(b.Hovered(), pal.accent, pal.muted))
-		})
-		btn = b
-	} else {
-		btn = watchQuiet(c, "bili-act-download", iconDownload, label).Tooltip(tl(label))
-	}
-	if btn.Clicked() {
-		a.biliOpenDownloadPicker(bp, biliDefaultDownloadSource(bp))
-	}
-	if len(a.dl.jobs) > 0 {
-		listBtn := watchQuiet(c, "bili-act-download-list", iconDownload, "下载列表").Tooltip(tl("打开下载列表"))
-		if listBtn.Clicked() {
-			a.dl.open = true
-			if bp != nil && bp.owner != nil {
-				a.biliFocusMainForBrowse()
-			}
-		}
-	}
 }
 
 func (a *app) biliDrawerDownloadPills(c *ui.Context, bp *biliPlayer, src biliDownloadSourceKind) {
@@ -750,9 +675,6 @@ func (a *app) biliDownloadPickerDialogFor(c *ui.Context, b *biliApp, bp *biliPla
 			if ui.Button(c.Key("bili-dl-open-queue"), tl("打开下载列表")).Clicked() {
 				*openPtr = false
 				a.dl.open = true
-				if bp.owner != nil {
-					a.biliFocusMainForBrowse()
-				}
 			}
 			if iconButton(c.Key("bili-dl-picker-close"), iconClose, 16, pal.muted, "关闭").Clicked() {
 				*openPtr = false

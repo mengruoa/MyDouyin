@@ -59,11 +59,10 @@ type settings struct {
 	BiliAudioQuality      string        `json:"biliAudioQuality,omitempty"`
 	BiliDefaultSpeed      float64       `json:"biliDefaultSpeed,omitempty"` // B 站全局默认倍速 (#576); 0 = 记住上次
 	VolumeStepPercent     int           `json:"volumeStepPercent,omitempty"`
-	SpeedStep             float64       `json:"speedStep,omitempty"`   // 调速步进 of the speed keys
-	BoostSpeed            float64       `json:"boostSpeed,omitempty"`  // 长按倍速: what a finger held on the picture, or → held, plays at
-	PlayerShell           bool          `json:"playerShell,omitempty"` // 触屏播放器外壳: Douyin's player drawn over every mode (shell.go)
-	PlayEnd               string        `json:"playEnd,omitempty"`     // 播完播放: "", "pause", "repeat", "next", "reverse" (播放设置)
-	BoostRate             float64       `json:"boostRate,omitempty"`   // 长按前进倍速 while → is held (#518)
+	SpeedStep             float64       `json:"speedStep,omitempty"`  // 调速步进 of the speed keys
+	BoostSpeed            float64       `json:"boostSpeed,omitempty"` // 长按倍速: what a finger held on the picture, or → held, plays at
+	PlayEnd               string        `json:"playEnd,omitempty"`    // 播完播放: "", "pause", "repeat", "next", "reverse" (播放设置)
+	BoostRate             float64       `json:"boostRate,omitempty"`  // 长按前进倍速 while → is held (#518)
 	Muted                 bool          `json:"muted"`
 	AutoUpdate            bool          `json:"autoUpdate"`
 	Theme                 string        `json:"theme,omitempty"` // "", "light", or "dark"
@@ -123,10 +122,6 @@ type settings struct {
 	BiliGridDensity        string `json:"biliGridDensity,omitempty"`        // default large
 	BiliDynamicGridDensity string `json:"biliDynamicGridDensity,omitempty"` // default medium
 
-	BiliWatchLayout string `json:"biliWatchLayout,omitempty"` // MyBili watch page layout: "" (classic wide) or "immersive"
-	BiliWindowMode  string `json:"biliWindowMode,omitempty"`  // MyBili window mode: "" (single window) or "multi" (independent video windows, #541)
-	LiveWindowSize  [2]int `json:"liveWindowSize,omitzero"`
-	BiliWindowSize  [2]int `json:"biliWindowSize,omitzero"`   // last normal video window size in DIPs
 	BiliRightClick  string `json:"biliRightClick,omitempty"`  // a right click on the picture: a biliRightAction, "" for none (#361)
 	BiliRightDouble string `json:"biliRightDouble,omitempty"` // a right double click on it
 
@@ -234,7 +229,6 @@ func (s settings) equal(other settings) bool {
 		s.VolumeStepPercent == other.VolumeStepPercent &&
 		s.SpeedStep == other.SpeedStep &&
 		s.BoostSpeed == other.BoostSpeed &&
-		s.PlayerShell == other.PlayerShell &&
 		s.PlayEnd == other.PlayEnd &&
 		normalizeBoostRate(s.BoostRate) == normalizeBoostRate(other.BoostRate) &&
 		s.Muted == other.Muted &&
@@ -294,10 +288,6 @@ func (s settings) equal(other settings) bool {
 		s.AISubAuto == other.AISubAuto &&
 		s.BiliGridDensity == other.BiliGridDensity &&
 		s.BiliDynamicGridDensity == other.BiliDynamicGridDensity &&
-		s.BiliWatchLayout == other.BiliWatchLayout &&
-		normalizeBiliWindowMode(s.BiliWindowMode) == normalizeBiliWindowMode(other.BiliWindowMode) &&
-		s.LiveWindowSize == other.LiveWindowSize &&
-		s.BiliWindowSize == other.BiliWindowSize &&
 		s.BiliSponsor == other.BiliSponsor &&
 		s.BiliSponsorServer == other.BiliSponsorServer &&
 		maps.Equal(s.BiliSponsorPolicy, other.BiliSponsorPolicy) &&
@@ -616,7 +606,6 @@ func (a *app) loadSettings(file string) {
 	a.volumeStepPct = s.VolumeStepPercent
 	a.speedStep = s.SpeedStep
 	a.boost = s.BoostSpeed
-	a.playerShell = s.PlayerShell
 	a.setPlayEnd(s.PlayEnd)
 	a.setKeyBindings(resolveKeys(s.KeyBindings))
 	a.hiddenDMs = s.HiddenDMs
@@ -656,10 +645,6 @@ func (a *app) loadSettings(file string) {
 	a.setAISubAuto(s.AISubAuto)
 	a.biliGridDensity = normalizeBiliGridDensity(s.BiliGridDensity)
 	a.biliDynamicGridDensity = normalizeBiliDynamicGridDensity(s.BiliDynamicGridDensity)
-	a.biliWatchLayout = normalizeBiliWatchLayout(s.BiliWatchLayout)
-	a.settingsSave.biliWindowMode = normalizeBiliWindowMode(s.BiliWindowMode)
-	a.settingsSave.liveWindowSize = s.LiveWindowSize
-	a.settingsSave.biliWindowSize = s.BiliWindowSize
 	a.sponsor.on, a.sponsor.server, a.sponsor.policy = s.BiliSponsor, s.BiliSponsorServer, loadSponsorPolicy(s.BiliSponsorPolicy)
 	a.fqFontSize = clampFQFontSize(s.FQFontSize)
 	a.fqLineHeightPct = clampFQLineHeightPct(s.FQLineHeight)
@@ -794,7 +779,6 @@ func (a *app) current() settings {
 		VolumeStepPercent:     a.volumeStep(),
 		SpeedStep:             a.playSpeedStep(),
 		BoostSpeed:            a.boostSpeed(),
-		PlayerShell:           a.playerShell,
 		PlayEnd:               a.playEnd,
 		BoostRate:             onOff(boostRate == defaultBoostRate, 0, boostRate),
 		Muted:                 a.muted,
@@ -861,11 +845,6 @@ func (a *app) current() settings {
 		BiliGridDensity:        normalizeBiliGridDensity(a.biliGridDensity),
 		BiliDynamicGridDensity: onOff(dynamicDensity == "medium", "", dynamicDensity),
 
-		BiliWatchLayout: normalizeBiliWatchLayout(a.biliWatchLayout),
-		BiliWindowMode:  a.biliWindowModeValue(),
-		LiveWindowSize:  a.settingsSave.liveWindowSize,
-		BiliWindowSize:  a.settingsSave.biliWindowSize,
-
 		BiliSponsor:       a.sponsor.on,
 		BiliSponsorServer: strings.TrimSpace(a.sponsor.server),
 		BiliSponsorPolicy: cloneSponsorPolicy(a.sponsor.policy),
@@ -912,9 +891,6 @@ type settingsWriter struct {
 	boostRate float64
 
 	// Bilibili video window mode persisted across restarts (#541).
-	biliWindowMode string
-	liveWindowSize [2]int
-	biliWindowSize [2]int
 }
 
 func (w *settingsWriter) setUnknown(fields map[string]json.RawMessage) {
@@ -1212,7 +1188,7 @@ func (a *app) openAISubSettings() {
 	a.openSettings(settingsWatch)
 }
 
-// openTVEngineSettings opens 各模式专属 → 影视剧集 with MyTV's TMDB & Android engine panel expanded.
+// openTVEngineSettings opens 各模式专属 → 影视剧集 with MyTV's TMDB & T3 engine panel expanded.
 func (a *app) openTVEngineSettings() {
 	a.settingsTVAdvOpen = true
 	a.openModeSettings(modeTVBox)
@@ -1979,12 +1955,6 @@ func (a *app) settingsModeSection(s *settingsUI, m appMode, isCurrent, collapsib
 					a.biliAudioQuality = tiers[slices.Index(labels, v)]
 				})
 			})
-			s.row("观看页布局", "经典宽屏把简介与三连放视频下方，沉浸布局视频全高展示", func() {
-				cur := onOff(a.biliImmersiveWatch(), "沉浸", "经典宽屏")
-				s.seg("biliWatchLayout", "观看页布局选择", cur, []string{"经典宽屏", "沉浸"}, func(v string) {
-					a.biliWatchLayout = onOff(v == "沉浸", "immersive", "")
-				})
-			})
 			density := func(scope, key, label string) {
 				labels := make([]string, len(biliGridSpecs))
 				cur := ""
@@ -2064,9 +2034,9 @@ func (a *app) settingsModeSection(s *settingsUI, m appMode, isCurrent, collapsib
 	case modeTVBox:
 		a.settingsModeCard(s, modeTVBox, "MyTV", isCurrent, collapsible, func() {
 			a.tvChannelRows(c, s.row)
-			s.disclosure("tv-adv", "MyTV 高级 · TMDB 与安卓源引擎", "TMDB 密钥与本地安卓源引擎（T3 / Jar）", "", false, &a.settingsTVAdvOpen, func() {
+			s.disclosure("tv-adv", "MyTV 高级 · TMDB 与T3 源引擎", "TMDB 密钥与本地T3 源引擎（T3 / Jar）", "", false, &a.settingsTVAdvOpen, func() {
 				if a.tv == nil && a.mode != modeTVBox {
-					s.row("MyTV 尚未启动", "切换到 MyTV 后可配置 TMDB 密钥与安卓源引擎", func() {
+					s.row("MyTV 尚未启动", "切换到 MyTV 后可配置 TMDB 密钥与T3 源引擎", func() {
 						if ui.Button(c.Key("tv-adv-enter"), tl("进入 MyTV")).Clicked() {
 							a.switchMode(modeTVBox)
 							a.openTVEngineSettings()
@@ -2200,13 +2170,6 @@ func (a *app) settingsWatchBody(s *settingsUI) {
 			s.seg("boostSpeed", "长按倍速选择", cur, labels, func(v string) {
 				a.boost = boostSpeeds[slices.Index(labels, v)]
 			})
-		})
-		s.row("触屏播放器外壳", "用抖音那套播放器画其他模式：简介、右侧栏、只有弹幕/画质/字幕/章节/倍速/稍后再看/音量/全屏的控制栏（实验）", func() {
-			on := a.playerShell
-			if ui.Switch(c.Key("playerShell"), &on).Label(tl("触屏播放器外壳开关")).Changed() {
-				a.playerShell = on
-				a.shell = shellState{}
-			}
 		})
 		a.extPlayerRow(c, s.row)
 		s.disclosure("ext-adv", "外部播放器高级选项（4K 超分 / 插帧）", "MyTV 默认外部打开、mpv 超分 / 画面增强 / 60·90·120 补帧与启动参数", "", false, &a.settingsExtAdvOpen, func() {

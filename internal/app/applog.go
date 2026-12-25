@@ -505,7 +505,7 @@ func formatDXGIColorSpace(cs uint32) string {
 }
 
 func formatDXGIDisplay(primary bool, w, h int, bits, colorSpace uint32, maxLuminance float32) string {
-	label := "副屏"
+	label := "扩展显示器"
 	if primary {
 		label = "主屏"
 	}

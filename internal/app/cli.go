@@ -660,9 +660,8 @@ func (a *app) cliPause() {
 		return
 	}
 	if a.mode == modeLive && a.livePlaying() && a.ml != nil {
-		slotIdx := a.ml.focusedPlaySlot()
-		if slotIdx >= 0 && slotIdx < len(a.ml.cells) && !a.ml.cells[slotIdx].paused {
-			a.liveToggleCellPlay(slotIdx)
+		if a.ml.cell != nil && a.ml.cell.hasRoom() && !a.ml.cell.paused {
+			a.liveTogglePlayForCell(a.ml.cell)
 		}
 	}
 }

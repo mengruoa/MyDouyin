@@ -320,6 +320,10 @@ func (a *app) save(s *slot) {
 	a.runDownload(j)
 }
 
+func canSave(s *slot) bool {
+	return s.v.Live == nil && (s.vp != nil || s.v.IsAlbum()) && s.saved != "保存中…"
+}
+
 // downloadKey is the 下载 key: the post showing saved, once its video has
 // loaded.
 func (a *app) downloadKey(s *slot) {

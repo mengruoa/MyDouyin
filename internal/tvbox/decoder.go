@@ -236,7 +236,7 @@ func (c *Client) parseConfig(ctx context.Context, text, subURL, finalURL, depotU
 		return cfg, nil
 	}
 
-	spiders := c.companionReady()
+	spiders := c.engineReady()
 	for _, rs := range rc.Sites {
 		cfg.Diag.TotalSites++
 		t := SiteType(rs.Type.v)
@@ -363,11 +363,11 @@ func inferSiteType(api string) SiteType {
 func diagHint(d LoadDiagnostics) string {
 	switch {
 	case d.HasAlistPG && d.EnabledType3 == 0:
-		return "检测到 PG / alist-tvbox 订阅：里面的安卓站点要先在「设置 → MyTV」一键安装安卓源引擎；alist-tvbox 也可以改用后台「系统配置 → T4 接口」里的独立 T4 地址（形如 http://服务器:4567/t4/{t4token}），不用装引擎。"
+		return "检测到 PG / alist-tvbox 订阅：里面的T3 站点要先在「设置 → MyTV」一键安装T3 源引擎；alist-tvbox 也可以改用后台「系统配置 → T4 接口」里的独立 T4 地址（形如 http://服务器:4567/t4/{t4token}），不用装引擎。"
 	case d.SkippedType3 > 0 && d.SupportedSites == 0:
-		return fmt.Sprintf("这个订阅的 %d 个站点都是 type 3（安卓 JAR / 脚本爬虫），在「设置 → MyTV」一键安装安卓源引擎后就能用，或换用 T4 / CMS 订阅。", d.SkippedType3)
+		return fmt.Sprintf("这个订阅的 %d 个站点都是 type 3（T3 JAR / 脚本爬虫），在「设置 → MyTV」一键安装T3 源引擎后就能用，或换用 T4 / CMS 订阅。", d.SkippedType3)
 	case d.SkippedType3 > 0:
-		return fmt.Sprintf("已跳过 %d 个 type 3（安卓 JAR / 脚本爬虫）站点，在「设置 → MyTV」一键安装安卓源引擎后就能用。", d.SkippedType3)
+		return fmt.Sprintf("已跳过 %d 个 type 3（T3 JAR / 脚本爬虫）站点，在「设置 → MyTV」一键安装T3 源引擎后就能用。", d.SkippedType3)
 	}
 	return ""
 }
@@ -858,7 +858,7 @@ func isHTTP(s string) bool {
 	return strings.HasPrefix(l, "http://") || strings.HasPrefix(l, "https://")
 }
 
-// unwrapLocalProxyURL strips Android TVBox go-proxy wrappers (ports 10078 and
+// unwrapLocalProxyURL strips TVBox go-proxy wrappers (ports 10078 and
 // 10079) when the desktop client has no local go-proxy service:
 //   - "/p/<threads>/<proxy>/<chunk>/<base64>[/<name>]" (PG multi-threaded proxy)
 //   - "/<mode>/<ttl>/<proxy|null>/<target>" (plain http(s) target, non-loopback)

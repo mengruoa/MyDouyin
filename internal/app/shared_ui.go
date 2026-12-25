@@ -28,10 +28,6 @@ const (
 
 var playerSpeeds = []float64{2, 1.5, 1.25, 1, 0.75, 0.5}
 
-func playerPageInset(winW float32) float32 {
-	return biliPageInset(winW)
-}
-
 func (a *app) posterCols(winW, inset float32) int {
 	inner := max(360, winW-a.pageLeft()-inset*2-barGutter)
 	return max(3, min(7, int((inner+posterGap)/(posterMinW+posterGap))))

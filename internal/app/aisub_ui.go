@@ -366,32 +366,6 @@ func (a *app) aiSubTestSummary() string {
 
 // aiSubMenuItems appends the shared AI real-time subtitle toggle and settings
 // shortcut to any player's subtitle menu.
-func (a *app) aiSubMenuItems(c *ui.Context, keyPrefix string, closeMenu, onEnable func()) {
-	ui.Box(c).FillWidth().Height(1).Margin(3, 0, 3, 0).Background(ui.RGBA(255, 255, 255, 0.12))
-	label := "AI 实时字幕"
-	if !a.aiSub.cfg.Ready() {
-		label = "AI 实时字幕（未配置）"
-	}
-	if choice(c.Key(keyPrefix+"-ai-toggle"), label, a.aiSub.on).Clicked() {
-		if closeMenu != nil {
-			closeMenu()
-		}
-		if a.aiSub.on {
-			a.setAISubEnabled(false)
-		} else {
-			a.setAISubEnabled(true)
-			if a.aiSub.on && onEnable != nil {
-				onEnable()
-			}
-		}
-	}
-	if choice(c.Key(keyPrefix+"-ai-settings"), "配置 AI 字幕…", false).Clicked() {
-		if closeMenu != nil {
-			closeMenu()
-		}
-		a.openAISubSettings()
-	}
-}
 
 // syncAndDrawAISubtitle advances the active AI subtitle session for src and
 // renders either the active bilingual cue or a compact status badge.

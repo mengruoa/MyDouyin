@@ -317,12 +317,12 @@ type tvApp struct {
 	tmdbTestGen int
 
 	// posterPress is the poster held down with the mouse: a hold of
-	// tvLongPressDelay searches its title, as TVBox on Android does.
+	// tvLongPressDelay searches its title, as TVBox does.
 	posterPress tvLongPress
 
 	configCardGen int // cancels stale config-center detail callbacks (#200)
 
-	// Download link and file chooser state on the Android engine settings card.
+	// Download link and file chooser state on the T3 engine settings card.
 	compFilePicking     bool
 	compDownloadOpen    bool
 	compDownloadLoading bool
@@ -331,9 +331,9 @@ type tvApp struct {
 	compLatestChecked   bool
 	compLatestVer       string
 
-	// 安卓源引擎（T3 单机）: the cached engine status, the action in flight and
+	// T3 源引擎（T3 单机）: the cached engine status, the action in flight and
 	// its verdict, and the 配置路径 drafts that mirror the saved paths until edited.
-	compStatus      tvbox.CompanionStatus
+	compStatus      tvbox.EngineStatus
 	compPolled      time.Time
 	compBusy        bool
 	compInstallBusy bool
@@ -350,7 +350,7 @@ type tvApp struct {
 	compJavaBox     ui.Handle
 	compURLBox      ui.Handle
 	compPkgBox      ui.Handle
-	compDialogs     []*tvCompDialog // the spider's open dialogs, oldest first: the last shows, as on Android
+	compDialogs     []*tvCompDialog // the spider's open dialogs, oldest first: the last shows, in T3
 	compActionSeq   int             // negative IDs for FongMi JSON action dialogs (-1, -2, ...)
 	compHint        string          // the app the spider said scans its QR code (夸克, UC浏览器…)
 	netdiskBusy     bool            // 网盘扫码登录 looking for the config center's login card
@@ -408,16 +408,16 @@ func newTVApp(cfg tvbox.Config, svc tvbox.Service, store *tvbox.Store) *tvApp {
 		t.discCatID = cats[0].ID
 	}
 	t.remKind = tvbox.RemoteOpenList
-	if cs := t.companion(); cs != nil {
-		t.compStatus = cs.ConfigureCompanion(t.state.CompanionDir, t.state.CompanionJavaPath, t.state.CompanionURL)
+	if cs := t.engine(); cs != nil {
+		t.compStatus = cs.ConfigureEngine(t.state.EngineDir, t.state.EngineJavaPath, t.state.EngineURL)
 		t.compPolled = time.Now()
 	}
 	return t
 }
 
-// companion is the local Android T3 engine, nil when the client has none.
-func (t *tvApp) companion() tvbox.CompanionService {
-	cs, _ := t.svc.(tvbox.CompanionService)
+// engine is the local T3 engine, nil when the client has none.
+func (t *tvApp) engine() tvbox.EngineService {
+	cs, _ := t.svc.(tvbox.EngineService)
 	return cs
 }
 
@@ -473,31 +473,31 @@ func (t *tvApp) initImages(a *app) {
 	t.img = im
 }
 
-func (a *app) tvEffectiveCompanionConfig(t *tvApp) (dir, javaPath, extURL string) {
+func (a *app) tvEffectiveEngineConfig(t *tvApp) (dir, javaPath, extURL string) {
 	if t == nil {
 		return "", "", ""
 	}
-	return t.state.CompanionDir, t.state.CompanionJavaPath, t.state.CompanionURL
+	return t.state.EngineDir, t.state.EngineJavaPath, t.state.EngineURL
 }
 
-func (a *app) tvApplyCompanionEngine(t *tvApp) {
+func (a *app) tvApplyEngine(t *tvApp) {
 	if t == nil {
 		return
 	}
-	cs := t.companion()
+	cs := t.engine()
 	if cs == nil {
 		return
 	}
-	dir, javaPath, extURL := a.tvEffectiveCompanionConfig(t)
-	t.compStatus = cs.ConfigureCompanion(dir, javaPath, extURL)
+	dir, javaPath, extURL := a.tvEffectiveEngineConfig(t)
+	t.compStatus = cs.ConfigureEngine(dir, javaPath, extURL)
 	t.compPolled = time.Now()
 }
 
-func (a *app) tvSyncCompanionEngine() {
+func (a *app) tvSyncEngine() {
 	if a.tv == nil {
 		return
 	}
-	a.tvApplyCompanionEngine(a.tv)
+	a.tvApplyEngine(a.tv)
 }
 
 func (t *tvApp) top() *tvPage {
@@ -869,9 +869,6 @@ func tvLooksInline(raw string) bool {
 // tvAddSubscriptionOrText adds what the subscription field holds: a URL or
 // path as is, or pasted text validated by the client and saved in MyTV's
 // folder, so it reloads like any subscription.
-func (a *app) tvAddSubscriptionOrText(name, rawInput string) {
-	a.tvAddSubscriptionOrTextWithUA(name, rawInput, "")
-}
 
 func (a *app) tvAddSubscriptionOrTextWithUA(name, rawInput, userAgent string) {
 	t := a.ensureTV()
@@ -1986,22 +1983,22 @@ func (a *app) tvTestTMDBKey(raw string) {
 	}()
 }
 
-// --- 安卓源引擎（T3 单机）---
+// --- T3 源引擎（T3 单机）---
 
 const (
-	tvCompanionStartTimeout   = 30 * time.Second
-	tvCompanionInstallTimeout = 10 * time.Minute
+	tvEngineStartTimeout   = 30 * time.Second
+	tvEngineInstallTimeout = 10 * time.Minute
 )
 
 // compReady reports whether the engine can serve type-3 sites once asked.
-func compReady(st tvbox.CompanionStatus) bool {
+func compReady(st tvbox.EngineStatus) bool {
 	return st.Running || (st.Installed && (st.JavaPath != "" || st.BaseURL != ""))
 }
 
-// tvCompanionDone records an engine action's verdict and, when the engine can
+// tvEngineDone records an engine action's verdict and, when the engine can
 // now serve type-3 sites, hot-reloads the active subscription, current site,
 // search page, or failed player so changes take effect without restarting the app.
-func (a *app) tvCompanionDone(t *tvApp, st tvbox.CompanionStatus, ok bool, msg string, reload bool) {
+func (a *app) tvEngineDone(t *tvApp, st tvbox.EngineStatus, ok bool, msg string, reload bool) {
 	t.compStatus, t.compPolled = st, time.Now()
 	t.compOK, t.compMsg = ok, msg
 	a.toast = msg
@@ -2022,25 +2019,25 @@ func (a *app) tvCompanionDone(t *tvApp, st tvbox.CompanionStatus, ok bool, msg s
 	}
 }
 
-// tvRefreshCompanion re-detects the engine with the saved paths.
-func (a *app) tvRefreshCompanion() {
+// tvRefreshEngine re-detects the engine with the saved paths.
+func (a *app) tvRefreshEngine() {
 	t := a.ensureTV()
-	cs := t.companion()
+	cs := t.engine()
 	if cs == nil || t.compInstallBusy {
 		return
 	}
-	dir, javaPath, extURL := a.tvEffectiveCompanionConfig(t)
-	st := cs.ConfigureCompanion(dir, javaPath, extURL)
+	dir, javaPath, extURL := a.tvEffectiveEngineConfig(t)
+	st := cs.ConfigureEngine(dir, javaPath, extURL)
 	t.compLatestChecked = false
 	t.compStatus, t.compPolled = st, time.Now()
-	t.compOK, t.compMsg = st.Err == "", onOff(st.Err == "", "已重新探测安卓源引擎", "")
+	t.compOK, t.compMsg = st.Err == "", onOff(st.Err == "", "已重新探测T3 源引擎", "")
 }
 
-// tvCompanionRun runs one engine action off the UI thread; the busy flag
+// tvEngineRun runs one engine action off the UI thread; the busy flag
 // blocks a second click until it reports back.
-func (a *app) tvCompanionRun(run func(cs tvbox.CompanionService) (tvbox.CompanionStatus, error), okMsg, failMsg string, reload bool) {
+func (a *app) tvEngineRun(run func(cs tvbox.EngineService) (tvbox.EngineStatus, error), okMsg, failMsg string, reload bool) {
 	t := a.ensureTV()
-	cs := t.companion()
+	cs := t.engine()
 	if cs == nil || t.compBusy || t.compInstallBusy {
 		return
 	}
@@ -2053,52 +2050,52 @@ func (a *app) tvCompanionRun(run func(cs tvbox.CompanionService) (tvbox.Companio
 			}
 			t.compBusy = false
 			if err != nil {
-				a.tvCompanionDone(t, st, false, failMsg+"："+tvErrorText(err), false)
+				a.tvEngineDone(t, st, false, failMsg+"："+tvErrorText(err), false)
 				return
 			}
-			a.tvCompanionDone(t, st, true, okMsg, reload)
+			a.tvEngineDone(t, st, true, okMsg, reload)
 		})
 	}()
 }
 
-func (a *app) tvStartCompanion() {
-	a.tvCompanionRun(func(cs tvbox.CompanionService) (tvbox.CompanionStatus, error) {
-		ctx, cancel := context.WithTimeout(context.Background(), tvCompanionStartTimeout)
+func (a *app) tvStartEngine() {
+	a.tvEngineRun(func(cs tvbox.EngineService) (tvbox.EngineStatus, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), tvEngineStartTimeout)
 		defer cancel()
-		st, err := cs.StartCompanion(ctx)
+		st, err := cs.StartEngine(ctx)
 		if err != nil {
-			st = cs.CompanionStatus()
+			st = cs.EngineStatus()
 		}
 		return st, err
-	}, "安卓源引擎已启动", "启动失败", true)
+	}, "T3 源引擎已启动", "启动失败", true)
 }
 
-func (a *app) tvStopCompanion() {
+func (a *app) tvStopEngine() {
 	if t := a.tv; t != nil {
 		t.compDialogs, t.compHint = nil, ""
 	}
-	a.tvCompanionRun(func(cs tvbox.CompanionService) (tvbox.CompanionStatus, error) {
-		err := cs.StopCompanion()
-		return cs.CompanionStatus(), err
-	}, "安卓源引擎已停止", "停止失败", false)
+	a.tvEngineRun(func(cs tvbox.EngineService) (tvbox.EngineStatus, error) {
+		err := cs.StopEngine()
+		return cs.EngineStatus(), err
+	}, "T3 源引擎已停止", "停止失败", false)
 }
 
-func (t *tvApp) companionUI() tvbox.CompanionUIService {
+func (t *tvApp) engineUI() tvbox.EngineUIService {
 	if t == nil || t.svc == nil {
 		return nil
 	}
-	u, _ := t.svc.(tvbox.CompanionUIService)
+	u, _ := t.svc.(tvbox.EngineUIService)
 	return u
 }
 
-// tvStartCompanionUI starts a single background long-poller for the T3
-// companion's /ui/events bridge (QR scan login dialogs, netdisk pickers, toasts).
-func (a *app) tvStartCompanionUI() {
+// tvStartEngineUI starts a single background long-poller for the T3
+// engine's /ui/events bridge (QR scan login dialogs, netdisk pickers, toasts).
+func (a *app) tvStartEngineUI() {
 	t := a.tv
 	if t == nil || t.compUIStarted {
 		return
 	}
-	uis := t.companionUI()
+	uis := t.engineUI()
 	if uis == nil {
 		return
 	}
@@ -2109,7 +2106,7 @@ func (a *app) tvStartCompanionUI() {
 		var cursor int64
 		for ctx.Err() == nil {
 			pctx, pcancel := context.WithTimeout(ctx, 20*time.Second)
-			resp, err := uis.CompanionUIEvents(pctx, cursor, 15000)
+			resp, err := uis.EngineUIEvents(pctx, cursor, 15000)
 			pcancel()
 			if ctx.Err() != nil {
 				return
@@ -2137,18 +2134,18 @@ func (a *app) tvStartCompanionUI() {
 					return
 				}
 				for _, ev := range events {
-					a.tvApplyCompanionUIEvent(t, ev)
+					a.tvApplyEngineUIEvent(t, ev)
 				}
 			})
 		}
 	}()
 }
 
-// tvCompDialog is an Android dialog a T3 spider has open (or a FongMi JSON
+// tvCompDialog is an T3 dialog a T3 spider has open (or a FongMi JSON
 // action dialog synthesized from Spider.action()), its images decoded and
 // EditText inputs tracked across frames.
 type tvCompDialog struct {
-	d            *tvbox.CompanionUIDialog
+	d            *tvbox.EngineUIDialog
 	imgs         map[int]*ui.Bitmap
 	inputs       map[int]string
 	serverInputs map[int]string
@@ -2196,7 +2193,7 @@ func (a *app) tvDropDialog(t *tvApp, id int) {
 	}
 }
 
-func tvSyncDialogInputs(dlg *tvCompDialog, node *tvbox.CompanionUINode) {
+func tvSyncDialogInputs(dlg *tvCompDialog, node *tvbox.EngineUINode) {
 	if dlg == nil || node == nil {
 		return
 	}
@@ -2240,13 +2237,13 @@ func tvDialogInputsPayload(dlg *tvCompDialog) map[string]string {
 
 // tvNodeText collects all visible text inside a dialog node tree, skipping
 // decorative chevrons so clickable group rows get clean labels and matching.
-func tvNodeText(n *tvbox.CompanionUINode) string {
+func tvNodeText(n *tvbox.EngineUINode) string {
 	if n == nil {
 		return ""
 	}
 	var parts []string
-	var walk func(*tvbox.CompanionUINode)
-	walk = func(cur *tvbox.CompanionUINode) {
+	var walk func(*tvbox.EngineUINode)
+	walk = func(cur *tvbox.EngineUINode) {
 		if cur == nil {
 			return
 		}
@@ -2304,7 +2301,7 @@ func tvMatchesPanApp(text, app string) bool {
 // tvPanLoginNode finds the clickable login entry of app's netdisk (夸克, UC…)
 // inside a spider's login list — both 饭太硬's 「我的夸父- 未登录」 buttons and
 // FishConfig's clickable group rows such as 「夸克网盘 扫码登录夸克账号」.
-func tvPanLoginNode(n *tvbox.CompanionUINode, app string) *tvbox.CompanionUINode {
+func tvPanLoginNode(n *tvbox.EngineUINode, app string) *tvbox.EngineUINode {
 	if n == nil {
 		return nil
 	}
@@ -2336,7 +2333,7 @@ func tvScanApp(name string) string {
 	return name + " App"
 }
 
-func (a *app) tvApplyCompanionUIEvent(t *tvApp, ev tvbox.CompanionUIEvent) {
+func (a *app) tvApplyEngineUIEvent(t *tvApp, ev tvbox.EngineUIEvent) {
 	switch ev.Type {
 	case "show", "update":
 		if ev.Dialog == nil {
@@ -2359,7 +2356,7 @@ func (a *app) tvApplyCompanionUIEvent(t *tvApp, ev tvbox.CompanionUIEvent) {
 		if t.netdiskWant != "" && !dlg.qr() {
 			if n := tvPanLoginNode(dlg.d.Content, t.netdiskWant); n != nil {
 				t.netdiskWant = ""
-				a.tvSendCompanionInput(map[string]any{"dialog": dlg.d.ID, "type": "click", "view": n.ID})
+				a.tvSendEngineInput(map[string]any{"dialog": dlg.d.ID, "type": "click", "view": n.ID})
 			}
 		}
 	case "dismiss":
@@ -2379,11 +2376,11 @@ func (a *app) tvApplyCompanionUIEvent(t *tvApp, ev tvbox.CompanionUIEvent) {
 		}
 	case "openUri":
 		// Keep QR/login flows strictly inside the app; never yank open an
-		// external browser window on Android deep-link/login URI intents.
+		// external browser window external deep-link/login URI intents.
 	}
 }
 
-func tvDecodeDialogImages(node *tvbox.CompanionUINode, out map[int]*ui.Bitmap) {
+func tvDecodeDialogImages(node *tvbox.EngineUINode, out map[int]*ui.Bitmap) {
 	if node == nil {
 		return
 	}
@@ -2399,7 +2396,7 @@ func tvDecodeDialogImages(node *tvbox.CompanionUINode, out map[int]*ui.Bitmap) {
 	}
 }
 
-func (a *app) tvSendCompanionInput(payload map[string]any) {
+func (a *app) tvSendEngineInput(payload map[string]any) {
 	t := a.tv
 	if t == nil {
 		return
@@ -2410,7 +2407,7 @@ func (a *app) tvSendCompanionInput(payload map[string]any) {
 		a.tvHandleJSONActionInput(t, dlg, payload)
 		return
 	}
-	uis := t.companionUI()
+	uis := t.engineUI()
 	if uis == nil {
 		return
 	}
@@ -2423,18 +2420,18 @@ func (a *app) tvSendCompanionInput(payload map[string]any) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_ = uis.SendCompanionUIInput(ctx, payload)
+		_ = uis.SendEngineUIInput(ctx, payload)
 	}()
 }
 
 // tvOpenJSONActionDialog renders a FongMi / OK Spider.action() JSON payload
-// (menu, input, multiInput, or image/QR prompt) using the shared companion
+// (menu, input, multiInput, or image/QR prompt) using the shared engine
 // dialog overlay.
 func (a *app) tvOpenJSONActionDialog(t *tvApp, site tvbox.Site, fallbackTitle string, p *tvbox.SpiderActionPayload) {
 	t.compActionSeq--
 	id := t.compActionSeq
 	title := tvFirst(strings.TrimSpace(p.Title), strings.TrimSpace(fallbackTitle), "网盘设置")
-	d := &tvbox.CompanionUIDialog{
+	d := &tvbox.EngineUIDialog{
 		ID:         id,
 		Title:      title,
 		Message:    strings.TrimSpace(p.Msg),
@@ -2445,44 +2442,44 @@ func (a *app) tvOpenJSONActionDialog(t *tvApp, site tvbox.Site, fallbackTitle st
 		for _, opt := range p.Option {
 			items = append(items, tvFirst(strings.TrimSpace(opt.Name), strings.TrimSpace(opt.Action)))
 		}
-		d.List = &tvbox.CompanionUIList{Mode: "list", Items: items}
+		d.List = &tvbox.EngineUIList{Mode: "list", Items: items}
 	}
-	var children []*tvbox.CompanionUINode
+	var children []*tvbox.EngineUINode
 	nextNodeID := 1
 	imgNodeID := 0
 	imgURL := tvFirst(strings.TrimSpace(p.ImageURL), strings.TrimSpace(p.QRCode))
 	if imgURL != "" {
 		imgNodeID = nextNodeID
 		nextNodeID++
-		children = append(children, &tvbox.CompanionUINode{ID: imgNodeID, Kind: "image"})
+		children = append(children, &tvbox.EngineUINode{ID: imgNodeID, Kind: "image"})
 	}
 	if len(p.Items) > 0 {
 		for _, it := range p.Items {
 			if lbl := strings.TrimSpace(it.Name); lbl != "" {
-				children = append(children, &tvbox.CompanionUINode{ID: nextNodeID, Kind: "text", Text: lbl, Bold: true})
+				children = append(children, &tvbox.EngineUINode{ID: nextNodeID, Kind: "text", Text: lbl, Bold: true})
 				nextNodeID++
 			}
-			children = append(children, &tvbox.CompanionUINode{
+			children = append(children, &tvbox.EngineUINode{
 				ID: nextNodeID, Kind: "input", Text: it.Value, Hint: tvFirst(strings.TrimSpace(it.Tip), strings.TrimSpace(it.Name)),
 			})
 			nextNodeID++
 		}
-		d.Buttons = []tvbox.CompanionUIButton{
+		d.Buttons = []tvbox.EngineUIButton{
 			{Which: -2, Text: "取消", Enabled: true},
 			{Which: -1, Text: "保存", Enabled: true},
 		}
 	} else if typ := strings.ToLower(strings.TrimSpace(p.Type)); typ == "input" || typ == "edit" {
-		children = append(children, &tvbox.CompanionUINode{
+		children = append(children, &tvbox.EngineUINode{
 			ID: nextNodeID, Kind: "input", Text: p.Value, Hint: tvFirst(strings.TrimSpace(p.Tip), "请输入内容"),
 		})
 		nextNodeID++
-		d.Buttons = []tvbox.CompanionUIButton{
+		d.Buttons = []tvbox.EngineUIButton{
 			{Which: -2, Text: "取消", Enabled: true},
 			{Which: -1, Text: "保存", Enabled: true},
 		}
 	}
 	if len(children) > 0 {
-		d.Content = &tvbox.CompanionUINode{ID: 0, Kind: "group", Axis: "v", Children: children}
+		d.Content = &tvbox.EngineUINode{ID: 0, Kind: "group", Axis: "v", Children: children}
 	}
 	dlg := &tvCompDialog{
 		d:          d,
@@ -2564,8 +2561,8 @@ func (a *app) tvHandleJSONActionInput(t *tvApp, dlg *tvCompDialog, payload map[s
 		if len(p.Items) > 0 {
 			// Match input nodes in order of p.Items.
 			var inputIDs []int
-			var collect func(*tvbox.CompanionUINode)
-			collect = func(n *tvbox.CompanionUINode) {
+			var collect func(*tvbox.EngineUINode)
+			collect = func(n *tvbox.EngineUINode) {
 				if n == nil {
 					return
 				}
@@ -2625,8 +2622,8 @@ func tvIsFishConfigSite(s tvbox.Site) bool {
 	return strings.Contains(lower, "fishconfig")
 }
 
-// tvIsInteractiveConfigCenter reports whether s uses Spider.action() Android
-// dialogs for netdisk login instead of port-9978 /proxy?do=pan&action=config.
+// tvIsInteractiveConfigCenter reports whether s uses Spider.action() dialogs
+// for netdisk login instead of port-9978 /proxy?do=pan&action=config.
 func tvIsInteractiveConfigCenter(s tvbox.Site) bool {
 	if s.Type != tvbox.SiteSpider {
 		return false
@@ -2670,7 +2667,7 @@ func (a *app) tvOpenConfigCenter() {
 		a.tvPop()
 	}
 	t.root = tvRootVod
-	a.tvStartCompanionUI()
+	a.tvStartEngineUI()
 	a.tvSelectSite(site.Key)
 }
 
@@ -2686,7 +2683,7 @@ func (a *app) tvOpenNetdiskLogin(want string, from *tvPlayer) {
 		return
 	}
 	t.netdiskBusy, t.netdiskWant, t.netdiskFor = true, want, from
-	a.tvStartCompanionUI()
+	a.tvStartEngineUI()
 	svc := t.svc
 	go func() {
 		// A spider's first call loads and decrypts its jar: 11 s for 饭太硬's.
@@ -2740,12 +2737,12 @@ func tvLoginCard(items []tvbox.Vod) (tvbox.Vod, bool) {
 }
 
 // tvRunSpiderAction runs an action card's spider action() in place without
-// opening a video player, letting the companion's /ui/events bridge display
+// opening a video player, letting the engine's /ui/events bridge display
 // QR dialogs.
 func (a *app) tvRunSpiderAction(site tvbox.Site, v tvbox.Vod) {
 	t := a.ensureTV()
-	a.tvStartCompanionUI()
-	uis := t.companionUI()
+	a.tvStartEngineUI()
+	uis := t.engineUI()
 	if uis == nil {
 		return
 	}
@@ -2779,23 +2776,23 @@ func (a *app) tvRunSpiderAction(site tvbox.Site, v tvbox.Vod) {
 	}()
 }
 
-func (a *app) tvResetCompanion() {
-	a.tvCompanionRun(func(cs tvbox.CompanionService) (tvbox.CompanionStatus, error) {
-		ctx, cancel := context.WithTimeout(context.Background(), tvCompanionStartTimeout)
+func (a *app) tvResetEngine() {
+	a.tvEngineRun(func(cs tvbox.EngineService) (tvbox.EngineStatus, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), tvEngineStartTimeout)
 		defer cancel()
-		err := cs.ResetCompanion(ctx)
-		return cs.CompanionStatus(), err
+		err := cs.ResetEngine(ctx)
+		return cs.EngineStatus(), err
 	}, "已重置爬虫缓存并刷新片源", "重载失败", true)
 }
 
-// tvSaveCompanionConfig persists custom engine paths and re-detects with them.
-func (a *app) tvSaveCompanionConfig(dir, javaPath, extURL string) {
+// tvSaveEngineConfig persists custom engine paths and re-detects with them.
+func (a *app) tvSaveEngineConfig(dir, javaPath, extURL string) {
 	t := a.ensureTV()
-	cs := t.companion()
+	cs := t.engine()
 	if cs == nil || t.store == nil || t.compInstallBusy {
 		return
 	}
-	st, err := t.store.SetCompanionConfig(dir, javaPath, extURL)
+	st, err := t.store.SetEngineConfig(dir, javaPath, extURL)
 	if err != nil {
 		t.compOK, t.compMsg = false, "保存失败："+err.Error()
 		a.toast = t.compMsg
@@ -2803,16 +2800,16 @@ func (a *app) tvSaveCompanionConfig(dir, javaPath, extURL string) {
 	}
 	t.state = st
 	t.compEdited = false
-	effDir, effJava, effURL := a.tvEffectiveCompanionConfig(t)
-	cst := cs.ConfigureCompanion(effDir, effJava, effURL)
-	a.tvCompanionDone(t, cst, cst.Err == "", tvFirst(cst.Err, "已保存引擎配置"), true)
+	effDir, effJava, effURL := a.tvEffectiveEngineConfig(t)
+	cst := cs.ConfigureEngine(effDir, effJava, effURL)
+	a.tvEngineDone(t, cst, cst.Err == "", tvFirst(cst.Err, "已保存引擎配置"), true)
 }
 
-func (a *app) tvCheckCompanionUpdate(t *tvApp) {
+func (a *app) tvCheckEngineUpdate(t *tvApp) {
 	if t == nil || t.svc == nil || t.compLatestChecked {
 		return
 	}
-	checker, ok := t.svc.(tvbox.CompanionVersionChecker)
+	checker, ok := t.svc.(tvbox.EngineVersionChecker)
 	if !ok {
 		return
 	}
@@ -2820,7 +2817,7 @@ func (a *app) tvCheckCompanionUpdate(t *tvApp) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), tvRequestTimeout)
 		defer cancel()
-		v, err := checker.CompanionLatestVersion(ctx)
+		v, err := checker.EngineLatestVersion(ctx)
 		if err != nil || strings.TrimSpace(v) == "" {
 			return
 		}
@@ -2832,8 +2829,8 @@ func (a *app) tvCheckCompanionUpdate(t *tvApp) {
 	}()
 }
 
-func (a *app) tvLoadCompanionDownload(t *tvApp) {
-	cs := t.companion()
+func (a *app) tvLoadEngineDownload(t *tvApp) {
+	cs := t.engine()
 	if cs == nil || t.compDownloadLoading {
 		return
 	}
@@ -2841,7 +2838,7 @@ func (a *app) tvLoadCompanionDownload(t *tvApp) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), tvRequestTimeout)
 		defer cancel()
-		u, err := cs.CompanionDownloadURL(ctx)
+		u, err := cs.EngineDownloadURL(ctx)
 		a.post(func() {
 			if a.tv != t {
 				return
@@ -2856,13 +2853,13 @@ func (a *app) tvLoadCompanionDownload(t *tvApp) {
 	}()
 }
 
-func (a *app) tvPickCompanionPackage() {
+func (a *app) tvPickEnginePackage() {
 	t := a.ensureTV()
 	if t.compFilePicking || t.compInstallBusy || t.compBusy {
 		return
 	}
 	t.compFilePicking = true
-	opts := mygo.OpenDialogOptions{Parent: a.win, Title: tl("选择安卓源引擎安装包"), Filters: []mygo.FileFilter{{Name: "引擎 ZIP 安装包", Extensions: []string{"zip"}}}}
+	opts := mygo.OpenDialogOptions{Parent: a.win, Title: tl("选择T3 源引擎安装包"), Filters: []mygo.FileFilter{{Name: "引擎 ZIP 安装包", Extensions: []string{"zip"}}}}
 	go func() {
 		paths, err := mygo.Dialog.Open(opts)
 		a.post(func() {
@@ -2875,33 +2872,33 @@ func (a *app) tvPickCompanionPackage() {
 				return
 			}
 			if len(paths) > 0 {
-				a.tvInstallCompanion(paths[0])
+				a.tvInstallEngine(paths[0])
 			}
 		})
 	}()
 }
 
-// tvInstallCompanion installs an engine package from a local .zip, an HTTP(S)
+// tvInstallEngine installs an engine package from a local .zip, an HTTP(S)
 // .zip URL, or, when source is empty, the official package for this platform,
 // showing progress on the install button.
-func (a *app) tvInstallCompanion(source string) {
+func (a *app) tvInstallEngine(source string) {
 	t := a.ensureTV()
-	cs := t.companion()
+	cs := t.engine()
 	source = strings.TrimSpace(source)
 	if cs == nil || t.compInstallBusy || t.compFilePicking || t.compBusy {
 		return
 	}
-	wasInstalled := compReady(cs.CompanionStatus())
+	wasInstalled := compReady(cs.EngineStatus())
 	t.compDialogs, t.compHint = nil, ""
 	lower := strings.ToLower(source)
 	online := source == "" || strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://")
 	verb := onOff(online, "下载中", "导入中")
 	t.compInstallBusy, t.compInstallProg, t.compMsg = true, verb+"…", ""
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), tvCompanionInstallTimeout)
+		ctx, cancel := context.WithTimeout(context.Background(), tvEngineInstallTimeout)
 		defer cancel()
 		last := ""
-		st, err := cs.InstallCompanion(ctx, source, func(done, total int64) {
+		st, err := cs.InstallEngine(ctx, source, func(done, total int64) {
 			// Post only when the shown text changes, so a chatty reader cannot
 			// flood the UI queue.
 			if s := tvInstallProgress(verb, done, total); s != last {
@@ -2920,12 +2917,12 @@ func (a *app) tvInstallCompanion(source string) {
 					t.compInstallProg = "正在重启引擎…"
 				}
 			})
-			sctx, scancel := context.WithTimeout(context.Background(), tvCompanionStartTimeout)
-			if st2, serr := cs.StartCompanion(sctx); serr == nil {
+			sctx, scancel := context.WithTimeout(context.Background(), tvEngineStartTimeout)
+			if st2, serr := cs.StartEngine(sctx); serr == nil {
 				st = st2
 			} else {
 				restartErr = serr
-				st = cs.CompanionStatus()
+				st = cs.EngineStatus()
 			}
 			scancel()
 		}
@@ -2939,7 +2936,7 @@ func (a *app) tvInstallCompanion(source string) {
 				if online && errors.Is(err, context.DeadlineExceeded) {
 					msg = "安装超时。可打开「下载链接」，用浏览器下载后再从文件安装"
 				}
-				a.tvCompanionDone(t, cs.CompanionStatus(), false, msg, false)
+				a.tvEngineDone(t, cs.EngineStatus(), false, msg, false)
 				return
 			}
 			t.compPkgDraft = ""
@@ -2950,11 +2947,11 @@ func (a *app) tvInstallCompanion(source string) {
 			case wasInstalled && restartErr != nil:
 				msg = "引擎已更新，但重启失败：" + tvErrorText(restartErr) + "，请点「启动引擎」"
 			case wasInstalled:
-				msg = "安卓源引擎已更新并热重启"
+				msg = "T3 源引擎已更新并热重启"
 			default:
-				msg = "安卓源引擎已安装"
+				msg = "T3 源引擎已安装"
 			}
-			a.tvCompanionDone(t, st, restartErr == nil, msg, true)
+			a.tvEngineDone(t, st, restartErr == nil, msg, true)
 		})
 	}()
 }
@@ -3041,7 +3038,7 @@ func tvErrorText(err error) string {
 	case errors.Is(err, tvbox.ErrEmptySubscription):
 		return "订阅为空或无法解析"
 	case errors.Is(err, tvbox.ErrUnsupportedType3):
-		return "该站点是安卓 JAR / 脚本爬虫（type 3），在「设置 → MyTV」一键安装安卓源引擎后就能用"
+		return "该站点是T3 JAR / 脚本爬虫（type 3），在「设置 → MyTV」一键安装T3 源引擎后就能用"
 	case errors.Is(err, tvbox.ErrNoPlayableURL):
 		if detail, ok := strings.CutPrefix(err.Error(), tvbox.ErrNoPlayableURL.Error()+": "); ok && strings.TrimSpace(detail) != "" {
 			return strings.TrimSpace(detail)

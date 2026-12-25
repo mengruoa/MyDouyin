@@ -8,9 +8,9 @@ import (
 )
 
 // biliLiveShellFits tells that the touch player shell draws lp: a B站 live
-// room not playing in 小窗.
+// room.
 func (a *app) biliLiveShellFits(lp *biliLivePlayer) bool {
-	return a.playerShell && lp != nil
+	return lp != nil
 }
 
 // biliLiveShell is the touch player shell's data for a B站 live room

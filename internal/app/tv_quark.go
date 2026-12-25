@@ -38,7 +38,7 @@ func tvPanProviderByID(id string) tvPanProvider {
 
 // tvDetectPanProvider maps a site error message to the exact netdisk provider.
 // Providers that authenticate via SMS/password or custom forms (移动/迅雷/123/天翼/光鸭)
-// map to "config" (the companion's local web config center inside the WebView).
+// map to "config" (the engine's local web config center inside the WebView).
 func tvDetectPanProvider(msg string) string {
 	lower := strings.ToLower(msg)
 	switch {
@@ -106,8 +106,8 @@ func tvDetectPanApp(msg string) string {
 
 func (a *app) tvPanConfigURL() string {
 	if a.tv != nil && a.tv.svc != nil {
-		if p, ok := a.tv.svc.(tvbox.CompanionPanConfigURLProvider); ok {
-			if u := strings.TrimSpace(p.CompanionPanConfigURL()); u != "" {
+		if p, ok := a.tv.svc.(tvbox.EnginePanConfigURLProvider); ok {
+			if u := strings.TrimSpace(p.EnginePanConfigURL()); u != "" {
 				return u
 			}
 		}
@@ -121,7 +121,7 @@ func (a *app) tvPanConfigURL() string {
 // falling back to the embedded WebView config page otherwise.
 func (a *app) tvOpenPanConfigOrInteractive(want string, from *tvPlayer) {
 	t := a.ensureTV()
-	if site, ok := tvConfigCenterSite(t); ok && tvIsInteractiveConfigCenter(site) && t.companionUI() != nil {
+	if site, ok := tvConfigCenterSite(t); ok && tvIsInteractiveConfigCenter(site) && t.engineUI() != nil {
 		a.tvClosePanLogin()
 		a.tvOpenNetdiskLogin(want, from)
 		return
@@ -182,7 +182,7 @@ func hasAllCookies(list []mygo.Cookie, req []string) bool {
 	return true
 }
 
-// tvResetAndOpenPanLogin wipes existing WebView + companion cookies for
+// tvResetAndOpenPanLogin wipes existing WebView + engine cookies for
 // providerID so the user can switch to a fresh account (e.g. after quota full).
 func (a *app) tvResetAndOpenPanLogin(providerID string) {
 	t := a.ensureTV()
@@ -211,7 +211,7 @@ func (a *app) tvResetAndOpenPanLogin(providerID string) {
 		}
 		if qa != nil {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			_ = qa.ClearCompanionPanCookie(ctx, p.id)
+			_ = qa.ClearEnginePanCookie(ctx, p.id)
 			cancel()
 		}
 		if sp != nil && hasFish {
@@ -244,7 +244,7 @@ func (a *app) tvOpenPanLogin(providerID string) {
 	}
 	p := tvPanProviderByID(providerID)
 	if p.id == "config" {
-		if site, ok := tvConfigCenterSite(t); ok && tvIsInteractiveConfigCenter(site) && t.companionUI() != nil {
+		if site, ok := tvConfigCenterSite(t); ok && tvIsInteractiveConfigCenter(site) && t.engineUI() != nil {
 			a.tvClosePanLogin()
 			a.tvOpenNetdiskLogin("", t.player)
 			return
@@ -279,7 +279,7 @@ func (a *app) tvOpenPanLogin(providerID string) {
 	}
 	t.panGen++
 	if p.domain == "" {
-		// Local companion web config center saves settings directly via its own UI.
+		// Local engine web config center saves settings directly via its own UI.
 		return
 	}
 
@@ -384,7 +384,7 @@ func (a *app) tvPushPanCookie(p tvPanProvider, cookie string) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 		defer cancel()
-		err := qa.PushCompanionPanCookie(ctx, p.id, cookie)
+		err := qa.PushEnginePanCookie(ctx, p.id, cookie)
 		if sp != nil && hasFish {
 			if serr := sp.PushSpiderPanCookie(ctx, fishSite, p.id, cookie); serr == nil {
 				err = nil
@@ -409,7 +409,7 @@ func (a *app) tvPushPanCookie(p tvPanProvider, cookie string) {
 }
 
 // tvSyncSavedPanCookies replays all unified netdisk cookies persisted in
-// tvbox-state.json into the running T3 companion whenever a subscription loads,
+// tvbox-state.json into the running T3 engine whenever a subscription loads,
 // so switching between 王二小 / 饭太硬 / other JARs shares the same logins.
 func (a *app) tvSyncSavedPanCookies() {
 	t := a.tv
@@ -433,7 +433,7 @@ func (a *app) tvSyncSavedPanCookies() {
 		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 		defer cancel()
 		for prov, ck := range cookies {
-			_ = qa.PushCompanionPanCookie(ctx, prov, ck)
+			_ = qa.PushEnginePanCookie(ctx, prov, ck)
 		}
 	}()
 }

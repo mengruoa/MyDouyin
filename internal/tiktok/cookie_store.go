@@ -227,7 +227,7 @@ func removeAllCookieFiles() error {
 }
 
 // ExportPersistedCookiesJSON returns persisted TikTok cookies as JSON bytes for
-// end-to-end encrypted Companion export to a paired TV. When protected storage
+// encrypted local storage. When protected storage
 // is active, it decrypts cookies.dpapi in memory without writing plaintext
 // cookies.json to disk.
 func ExportPersistedCookiesJSON() ([]byte, error) {

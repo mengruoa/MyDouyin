@@ -69,7 +69,7 @@ type Client struct {
 	remoteTokens  map[string]remoteToken
 
 	compOnce sync.Once
-	comp     *companion // type-3 engine, created on first use
+	comp     *engine // type-3 engine, created on first use
 }
 
 var _ CineService = (*Client)(nil)
@@ -229,7 +229,7 @@ func New(cfg Config) *Client {
 }
 
 // relayTransport sends a loopback request through the external engine's
-// relay when the engine runs on another machine (companion.relayURL), and
+// relay when the engine runs on another machine (engine.relayURL), and
 // everything else to next. The response keeps the request as sent, so
 // redirects and playlists resolve against the engine's loopback URL.
 type relayTransport struct {
@@ -238,7 +238,7 @@ type relayTransport struct {
 }
 
 func (t relayTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	u := t.c.companion().relayURL(req.URL)
+	u := t.c.engine().relayURL(req.URL)
 	if u == nil {
 		return t.next.RoundTrip(req)
 	}
@@ -292,7 +292,7 @@ func (m *mediaRoundTripper) RoundTrip(req *http.Request) (*http.Response, error)
 	}
 	if isLoopbackHost(req.URL.Hostname()) {
 		// Streams proxied by the T3 engine keep it from idling out.
-		if release := m.c.companion().holdForMedia(req.URL.Host); release != nil {
+		if release := m.c.engine().holdForMedia(req.URL.Host); release != nil {
 			resp, err := m.c.directTr.RoundTrip(req)
 			if err != nil {
 				release()
@@ -1102,8 +1102,7 @@ func (c *Client) SearchSites(ctx context.Context, sites []Site, keyword string, 
 	sem := make(chan struct{}, searchWorkers)
 	var wg sync.WaitGroup
 	var cbMu sync.Mutex
-	spiders := c.companionReady()
-	android := c.androidSpider()
+	spiders := c.engineReady()
 	for i, s := range sites {
 		if !s.CanSearch() || s.Type == SiteSpider && !spiders {
 			continue
@@ -1113,16 +1112,13 @@ func (c *Client) SearchSites(ctx context.Context, sites []Site, keyword string, 
 		go func(i int, s Site) {
 			defer wg.Done()
 			hit := SearchHit{SiteKey: s.Key, SiteName: s.Name}
-			if s.Type == SiteSpider && android == nil {
+			if s.Type == SiteSpider {
 				// Start the JVM outside the per-site budget; errors surface below.
-				_, _ = c.StartCompanion(ctx)
+				_, _ = c.StartEngine(ctx)
 			}
 			select {
 			case sem <- struct{}{}:
 				timeout := defaultSiteTimeout
-				if s.Type == SiteSpider && android != nil && !android.online() {
-					timeout = androidCallLimit
-				}
 				if s.Timeout > 0 {
 					timeout = time.Duration(s.Timeout) * time.Second
 				}
@@ -1277,7 +1273,7 @@ func (c *Client) Play(ctx context.Context, site Site, flag, epURL string) (*Play
 	return res, nil
 }
 
-// resolvePlayStreamURL unwraps Android local proxy wrappers (10078/10079),
+// resolvePlayStreamURL unwraps TVBox local proxy wrappers (10078/10079),
 // resolves PG's type=dwnz control protocol into its real direct media URL and
 // headers, strips TVBox inline @Header= suffixes, and percent-encodes unsafe
 // path/query bytes.

@@ -587,17 +587,6 @@ func (a *app) hgDetailEpisodeDownloadToggle(c *ui.Context, p *hgPage) bool {
 }
 
 // hgDownloadButton is the player bar's 下载这一集, lit while it saves.
-func (a *app) hgDownloadButton(c *ui.Context, hp *hgPlayer) {
-	saving := false
-	if ep, ok := hp.currentEpisode(); ok {
-		j := a.dl.find(platformHongguo, ep.ID)
-		saving = j != nil && (j.cancel != nil || j.queued)
-	}
-	label := onOff(saving, "这一集下载中", "下载这一集")
-	if iconButton(c.Key("hg-download"), iconDownload, 16, onOff(saving, vid.accent, white), label).Clicked() {
-		a.hgDownload(hp, hp.epIdx)
-	}
-}
 
 // hgDownloadAllPill is the 选集 drawer's 下载全部, which shows how far it
 // is while it saves and stops it when pressed again.

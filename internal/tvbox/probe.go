@@ -17,7 +17,7 @@ const (
 // not ready) are left out.
 func (c *Client) ProbeSites(ctx context.Context, sites []Site, onDone func(SiteProbe)) []SiteProbe {
 	var targets []Site
-	spiders := c.companionReady()
+	spiders := c.engineReady()
 	for _, s := range sites {
 		if (s.Type.Supported() || s.Type == SiteSpider && spiders) && s.API != "" {
 			targets = append(targets, s)
@@ -34,7 +34,7 @@ func (c *Client) ProbeSites(ctx context.Context, sites []Site, onDone func(SiteP
 			p := SiteProbe{SiteKey: s.Key, SiteName: s.Name}
 			if s.Type == SiteSpider {
 				// JVM startup is not the site's latency.
-				_, _ = c.StartCompanion(ctx)
+				_, _ = c.StartEngine(ctx)
 			}
 			select {
 			case sem <- struct{}{}:

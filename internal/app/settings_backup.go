@@ -813,9 +813,9 @@ func (a *app) tvboxStateBackupPayload() ([]byte, error) {
 	}
 	// Strip machine-local paths and credentials before cloud backup.
 	st.CustomPlayerPath = ""
-	st.CompanionDir = ""
-	st.CompanionJavaPath = ""
-	st.CompanionURL = ""
+	st.EngineDir = ""
+	st.EngineJavaPath = ""
+	st.EngineURL = ""
 	st.TMDBKey = ""
 	st.PanCookies = nil
 	return json.MarshalIndent(st, "", "  ")

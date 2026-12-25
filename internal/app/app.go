@@ -558,7 +558,7 @@ type app struct {
 	volumeHeld     bool    // the volume slider pressed: it stays open while the drag strays
 	stealth        stealth // 隐身模式 (#370)
 	alwaysOnTop    bool    // 窗口置顶: session-only, resets to false on restart
-	seeThrough     float64 // how see-through the pinned window and 小窗 are, 0 (opaque) to maxSeeThrough (#15)
+	seeThrough     float64 // 窗口置顶时的透明度，0 为不透明
 	// minimizeToTray hides the window in the tray as it is minimized, and
 	// trayKeepsPlaying keeps what plays playing there (#362).
 	// alwaysShowTray keeps the system tray icon resident from launch (#503).
@@ -629,10 +629,8 @@ type app struct {
 
 	touch stageTouch // the fingers over the player: gestures, and the bar a tap hides (touch.go).
 
-	// shell is the touch player shell's own state, and playerShell whether a
-	// mode draws it instead of its own player (shell.go, Settings → 播放).
-	shell       shellState
-	playerShell bool
+	// shell is the touch player shell's own state (shell.go).
+	shell shellState
 	// brightness is the picture's share of it, 0.2 to 1, which the shell's own
 	// slider sets and a veil over the picture stands in for (shell.go).
 	brightness float64
@@ -733,7 +731,7 @@ type app struct {
 	settingsKeyBox        ui.Handle       // focus handle for 快捷键 search input
 	settingsKeyScope      string          // active scope filter pill on 快捷键 ("", "all", "window", "player", "short", "hongguo", "bili", "fanqie")
 	settingsAISubOpen     bool            // collapsible AI 实时字幕接口 panel
-	settingsTVAdvOpen     bool            // collapsible MyTV 高级 · TMDB 与安卓源引擎 panel
+	settingsTVAdvOpen     bool            // collapsible MyTV 高级 · TMDB 与T3 源引擎 panel
 	settingsExtAdvOpen    bool            // collapsible 外部播放器高级选项 panel
 	settingsDAVOpen       bool            // collapsible WebDAV 云同步 panel
 	settingsSponsorOpen   bool            // collapsible B 站空降助手 panel (#278)
@@ -825,7 +823,6 @@ type app struct {
 
 	biliGridDensity        string // "" (large), "medium", or "compact"
 	biliDynamicGridDensity string // "large", "medium" (default), or "compact"
-	biliWatchLayout        string // "" (classic wide) or "immersive" (full-height player + integrated sidebar)
 
 	newYTService  func(yt.Config) yt.Service // test hook for lazy YouTube service creation
 	openYTStream  func(ctx context.Context, rawURL string, opts media.StreamOptions, native bool) (players, error)
@@ -3358,12 +3355,9 @@ func (a *app) escape() {
 			a.setFullScreen(false)
 			return
 		}
-		if a.hg != nil && a.hg.player != nil {
-			hp := a.hg.player
-			if hp.qualityOpen || hp.speedOpen || hp.volumeOpen || hp.dmSettingsOpen {
-				hp.qualityOpen, hp.speedOpen, hp.volumeOpen, hp.dmSettingsOpen = false, false, false, false
-				return
-			}
+		if a.hg != nil && a.hg.player != nil && a.shell.anyPanel() {
+			a.shell.closePanels()
+			return
 		}
 		if a.hg != nil && a.hg.root == hgRootOrbit && len(a.hg.stack) == 0 && a.hg.orbit.hotOpen {
 			a.hg.orbit.hotOpen = false
@@ -3397,17 +3391,19 @@ func (a *app) escape() {
 				bp.favOpen = false
 				return
 			}
-			if bp.audioOpen || bp.qualityOpen || bp.speedOpen || bp.volumeOpen || bp.dmSettingsOpen || bp.subtitleOpen || bp.coinOpen {
-				bp.audioOpen, bp.qualityOpen, bp.speedOpen, bp.volumeOpen, bp.dmSettingsOpen, bp.subtitleOpen, bp.coinOpen = false, false, false, false, false, false, false
+			if a.shell.anyPanel() || bp.coinOpen {
+				bp.coinOpen = false
+				a.shell.closePanels()
 				return
 			}
 		}
-		if a.bili != nil && a.bili.live != nil {
-			lp := a.bili.live
-			if lp.qualityOpen || lp.volumeOpen || lp.dmSettingsOpen {
-				lp.qualityOpen, lp.volumeOpen, lp.dmSettingsOpen = false, false, false
-				return
-			}
+		if a.bili != nil && a.bili.live != nil && a.bili.live.drawerOpen && a.shell.comments {
+			a.bili.live.drawerOpen, a.shell.comments = false, false
+			return
+		}
+		if a.shell.anyPanel() {
+			a.shell.closePanels()
+			return
 		}
 		a.biliPop()
 		return
@@ -3427,12 +3423,9 @@ func (a *app) escape() {
 			a.setFullScreen(false)
 			return
 		}
-		if a.yt != nil && a.yt.player != nil {
-			yp := a.yt.player
-			if yp.qualityOpen || yp.speedOpen || yp.volumeOpen || yp.subtitleOpen {
-				yp.qualityOpen, yp.speedOpen, yp.volumeOpen, yp.subtitleOpen = false, false, false, false
-				return
-			}
+		if a.yt != nil && a.yt.player != nil && a.shell.anyPanel() {
+			a.shell.closePanels()
+			return
 		}
 		a.ytPop()
 		return
@@ -3705,8 +3698,6 @@ func (a *app) post(fn func()) {
 		if a.inTray {
 			a.refreshTrayMenu()
 		}
-		a.biliInvalidateWindows()
-		a.liveInvalidateWindows()
 	})
 }
 
@@ -4953,9 +4944,6 @@ func (a *app) syncAwake() {
 	case a.mode == modeXimalaya && a.xmActivelyPlaying():
 		on, display = true, false
 	}
-	if (!on || !display) && (a.biliAnyWindowPlaying() || a.liveAnyWindowPlaying()) {
-		on, display = true, true
-	}
 	if on == (a.awake != nil) && (!on || display == a.awakeDisplay) {
 		return
 	}
@@ -5237,7 +5225,7 @@ func (a *app) windowAway() bool {
 	if a.win != nil && a.win.IsMinimized() {
 		return true
 	}
-	return a.biliAnyWindowAway() || a.liveAnyWindowAway()
+	return false
 }
 
 // awayPlaybackActive reports whether any player is actively playing (or
@@ -5245,9 +5233,6 @@ func (a *app) windowAway() bool {
 func (a *app) awayPlaybackActive() bool {
 	if a.quitting {
 		return false
-	}
-	if a.biliAnyWindowPlaybackActive() || a.liveAnyWindowPlaybackActive() {
-		return true
 	}
 	switch {
 	case a.isShortVideo():
@@ -5313,18 +5298,16 @@ func (a *app) followVideo() {
 			s.update()
 		}
 	}
-	a.biliFollowWindows(follow)
-	a.liveFollowWindows(follow)
 	switch {
 	case a.hgPlaying():
 		if hp := a.hg.player; hp != nil && !hp.paused {
 			follow(hp.pl.vp)
-			a.hgTick(hp, hp.at(), hp.duration()) // 下一集 as one ends, with 小窗 playing it (#177, #439)
+			a.hgTick(hp, hp.at(), hp.duration()) // 一集结束后进入下一集
 		}
 	case a.biliPlaying():
 		if bp := a.bili.player; bp != nil && !bp.paused {
 			follow(bp.pl.vp)
-			a.biliTick(bp, bp.at(), bp.duration()) // the next part, episode or 合集 video, and the progress, with 小窗 playing it (#297)
+			a.biliTick(bp, bp.at(), bp.duration()) // 下一分 P、剧集或合集视频，以及播放进度
 		}
 	case a.biliLivePlaying():
 		if lp := a.bili.live; lp != nil && !lp.paused {

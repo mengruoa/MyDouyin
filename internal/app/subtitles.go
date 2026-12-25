@@ -35,26 +35,6 @@ func (a *app) subtitleFont(h float32) float32 {
 }
 
 // subtitleSizeRow picks 字幕大小 at the foot of a subtitle menu.
-func (a *app) subtitleSizeRow(c *ui.Context, key string) {
-	ui.Box(c).FillWidth().Height(1).Margin(3, 0, 3, 0).Background(ui.RGBA(255, 255, 255, 0.12))
-	ui.Row(c.Key(key)).Gap(3).Justify(ui.Center).Role(ui.RoleRadioGroup).Label(tl("字幕大小")).Children(func() {
-		cur := a.subtitleScale()
-		for _, s := range subSizes {
-			on := s.scale == cur
-			b := ui.ButtonBase(c.Key(key + ":" + s.label)).Role(ui.RoleRadio).Checked(on).Label(tl("字幕大小：" + s.label)).
-				Height(26).PaddingX(8).Radius(6).Center().FocusRing(false)
-			if on || b.Hovered() || b.FocusVisible() {
-				b.Background(vid.press)
-			}
-			b.Children(func() {
-				ui.Text(c, tl(s.label)).FontSize(12).FontWeight(onOff(on, 700, 500)).TextColor(onOff(on, vid.accent, vid.text)).SingleLine()
-			})
-			if b.Clicked() {
-				a.subSize = s.scale
-			}
-		}
-	})
-}
 
 func (a *app) preferredSubtitleLang() string {
 	if a.subtitleLang != "" {
@@ -197,44 +177,6 @@ func (a *app) activeSubtitleCues(s *slot) []tiktok.SubtitleCue {
 }
 
 // toggleDescTranslation translates s.v.Desc to Chinese or toggles back to the original caption.
-func (a *app) toggleDescTranslation(s *slot) {
-	if s == nil || s.descTranslating {
-		return
-	}
-	if s.descTrans != "" {
-		s.descShowTrans = !s.descShowTrans
-		return
-	}
-	desc := strings.TrimSpace(s.v.Desc)
-	if desc == "" {
-		return
-	}
-	itemID := s.v.ID
-	fn := a.translateText
-	if fn == nil && a.tt != nil {
-		fn = func(text, target string) (string, error) {
-			return a.tt.TranslateDescription(itemID, text, target)
-		}
-	}
-	if fn == nil {
-		a.toast = "翻译服务暂不可用"
-		return
-	}
-	s.descTranslating = true
-	target := a.subtitleTranslateTarget()
-	go func() {
-		translated, err := fn(desc, target)
-		a.post(func() {
-			s.descTranslating = false
-			if err != nil {
-				a.toast = "翻译失败：" + err.Error()
-				return
-			}
-			s.descTrans = translated
-			s.descShowTrans = true
-		})
-	}()
-}
 
 // commentTrans is a TikTok comment's translation: on its way (busy), or
 // come and shown in place of the text until 原文 is clicked.
@@ -343,69 +285,3 @@ func (a *app) slotAISubSource(s *slot) aisub.StreamSource {
 
 // subtitleMenu renders the player-bar caption toggle, auto-translate toggle,
 // language picker, and AI real-time subtitle controls.
-func (a *app) subtitleMenu(c *ui.Context, s *slot) {
-	if s == nil || galleryPost(s.v) {
-		return
-	}
-	hasTikTokSubs := a.isTikTok() && s.v.Live == nil && len(s.v.Subtitles) > 0
-	label := "字幕"
-	active := false
-	switch {
-	case a.aiSub.on:
-		label, active = "AI 字幕", true
-	case hasTikTokSubs && a.subtitlesOff:
-		label = "字幕关"
-	case hasTikTokSubs && !a.subTranslateOff:
-		label, active = "中文字幕", true
-	case hasTikTokSubs:
-		active = true
-	}
-	b := chip(c.Key("subtitle"), label, active)
-	b.Label(tl("字幕：" + label))
-	if b.Clicked() {
-		a.subtitleOpen = !a.subtitleOpen
-	}
-	key := a.slotAISubKey(s)
-	barMenu(c, "subtitle-menu", b, &a.subtitleOpen, 184, func() {
-		offActive := !a.aiSub.on && (!hasTikTokSubs || a.subtitlesOff)
-		if choice(c, "关闭字幕", offActive).Clicked() {
-			a.subtitleOpen = false
-			a.setAISubEnabled(false)
-			if hasTikTokSubs {
-				a.subtitlesOff = true
-			}
-		}
-		if hasTikTokSubs {
-			if choice(c, "自动译为中文", !a.aiSub.on && !a.subtitlesOff && !a.subTranslateOff).Clicked() {
-				a.subtitleOpen = false
-				a.preferNativeSubtitles(key)
-				a.subtitlesOff = false
-				a.subTranslateOff = !a.subTranslateOff
-				if !a.subTranslateOff {
-					s.subTransFailed = false
-					a.ensureSubtitle(s)
-				}
-			}
-			for i, tr := range s.v.Subtitles {
-				selected := !a.aiSub.on && !a.subtitlesOff && i == s.subTrack
-				if choice(c, tr.Label, selected).Clicked() {
-					a.subtitleOpen = false
-					a.preferNativeSubtitles(key)
-					a.subtitlesOff = false
-					a.subtitleLang = tr.Lang
-					s.subTrack = i
-					s.subPicked = true
-					if s.subLoadedURL != tr.URL {
-						s.subLoadedURL = ""
-						s.subRawCues = nil
-						s.subTransCues = nil
-						s.subTransFailed = false
-						a.ensureSubtitle(s)
-					}
-				}
-			}
-		}
-		a.aiSubMenuItems(c, "dy-sub", func() { a.subtitleOpen = false }, nil)
-		a.subtitleSizeRow(c, "subtitle-size")
-	})
-}

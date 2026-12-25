@@ -265,34 +265,10 @@ func hgSegmented(c *ui.Context, key, name string, labels []string, sel int, comp
 // enters the drama playing as its own player, where swipes step its episodes
 // and the back button returns to 刷剧. The scope switch (全部 / 真人剧 / 漫剧)
 // lives in the page's top bar. It tells whether the pointer is over it.
-func (a *app) hgFeedBar(c *ui.Context, hp *hgPlayer, compact bool) bool {
-	if !compact {
-		ui.Text(c, tl("滚动或 ↑↓")).FontSize(12).TextColor(ui.RGBA(255, 255, 255, 0.7)).SingleLine().Shrink(1).MinWidth(0)
-	}
-	label := "观看完整短剧"
-	whole := ui.ButtonBase(c.Key("hg-feed-whole")).Height(28).PaddingX(12).Radius(14).Shrink(0).Center().
-		FocusRing(false).Label(tl(label))
-	whole.Background(onOff(whole.Hovered(), ui.RGBA(255, 255, 255, 0.22), ui.RGBA(255, 255, 255, 0.12)))
-	whole.Children(func() {
-		ui.Text(c, tl(label)).FontSize(12).FontWeight(600).TextColor(white).SingleLine()
-	})
-	if whole.Clicked() && hp != nil {
-		hp.binge = true
-		a.hgEnsurePlayerEpisodesForBinge(hp)
-	}
-	return whole.Hovered()
-}
 
 // hgFeedWatchWhole is 看完整 (#251): 刷剧 stops on the drama playing and opens
 // its 详情 in its place, to watch from any episode; Back from there comes
 // back to 刷剧 on the same drama (hgPop).
-func (a *app) hgFeedWatchWhole() {
-	h := a.hg
-	s := h.player.series
-	a.hgStopPlayer()
-	h.discardStack()
-	a.hgOpenDetail(s)
-}
 
 // hgFeedView is 刷剧 before a drama plays: 发现 loading, or failing.
 func (a *app) hgFeedView(c *ui.Context, h *hgApp) {

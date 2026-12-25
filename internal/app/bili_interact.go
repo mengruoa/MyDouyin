@@ -145,59 +145,8 @@ func (bp *biliPlayer) aiSubSource() aisub.StreamSource {
 	}
 }
 
-func (a *app) biliSubtitleMenu(c *ui.Context, bp *biliPlayer) {
-	allowAI := bp.owner == nil
-	aiOn := allowAI && a.aiSub.on
-	nativeActive := !aiOn && bp.activeSubIdx >= 0 && bp.activeSubIdx < len(bp.subtitles)
-	active := aiOn || nativeActive
-	label := "字幕"
-	if aiOn {
-		label = "AI 字幕"
-	} else if nativeActive {
-		label = "字幕 开"
-	}
-	btn := chip(c.Key("bili-subtitle"), label, active)
-	btn.Label(tl("字幕"))
-	if btn.Clicked() {
-		bp.subtitleOpen = !bp.subtitleOpen
-		if bp.subtitleOpen {
-			bp.qualityOpen, bp.speedOpen, bp.volumeOpen, bp.dmSettingsOpen, bp.coinOpen = false, false, false, false, false
-		}
-	}
-	key := bp.aiSubKey()
-	barMenu(c, "bili-subtitle-menu", btn, &bp.subtitleOpen, 184, func() {
-		if choice(c, "关闭字幕", !aiOn && bp.activeSubIdx < 0).Clicked() {
-			bp.subtitleOpen = false
-			if allowAI {
-				a.setAISubEnabled(false)
-			}
-			a.biliSelectSubtitle(bp, -1)
-		}
-		if len(bp.subtitles) == 0 && bp.needLoginSubtitle {
-			if choice(c, "扫码登录解锁 B 站字幕", false).Clicked() {
-				bp.subtitleOpen = false
-				a.biliFocusMainForBrowse()
-				a.biliOpenLogin()
-			}
-		}
-		for i, tr := range bp.subtitles {
-			if choice(c, biliFirstNonEmpty(tr.Label, tr.Lang), !aiOn && bp.activeSubIdx == i).Clicked() {
-				bp.subtitleOpen = false
-				if allowAI {
-					a.preferNativeSubtitles(key)
-				}
-				a.biliSelectSubtitle(bp, i)
-			}
-		}
-		if allowAI {
-			a.aiSubMenuItems(c, "bili-sub", func() { bp.subtitleOpen = false }, func() { a.biliSelectSubtitle(bp, -1) })
-		}
-		a.subtitleSizeRow(c, "bili-sub-size")
-	})
-}
-
 func (a *app) biliSubtitleOverlay(c *ui.Context, bp *biliPlayer, at time.Duration, controlsVisible bool, stageH float32) {
-	if bp == nil || a.biliClear(bp.owner) || bp.activeSubIdx < 0 || len(bp.subCues) == 0 {
+	if bp == nil || a.clear || bp.activeSubIdx < 0 || len(bp.subCues) == 0 {
 		return
 	}
 	text := bili.ActiveSubtitle(bp.subCues, at)
@@ -556,142 +505,12 @@ var (
 // all three in Bilibili's pink, then 稍后再看 and 分享 quieter at the end;
 // compact is the immersive side panel's smaller, wrapping version. An
 // episode of 番剧 / 影视 with no video of its own (no BV) has only 分享.
-func (a *app) biliWatchActionBar(c *ui.Context, bp *biliPlayer, compact bool) {
-	row := ui.Row(c.Key("bili-action-bar")).Gap(onOff(compact, float32(6), 4)).AlignItems(ui.Center)
-	if compact {
-		row.Wrap().FillWidth()
-	}
-	row.Children(func() {
-		if bp.pgc == nil || (bp.video.AID > 0 && strings.HasPrefix(bp.video.BVID, "BV")) {
-			a.biliVideoActions(c, bp, compact)
-		}
-		a.biliShareButton(c, bp, compact)
-		a.biliWatchDownloadButton(c, bp, compact)
-	})
-}
 
 // biliVideoActions are the action bar's buttons for a video: 点赞, 投币,
 // 收藏, 一键三连 and 稍后再看.
-func (a *app) biliVideoActions(c *ui.Context, bp *biliPlayer, compact bool) {
-	stat := func(key string, icon *ui.SVG, word string, n int64, active, busy bool) ui.Element {
-		count := word
-		if n > 0 {
-			count = biliCount(n)
-		}
-		if compact {
-			return watchStatCompact(c, key, icon, word, count, active, busy)
-		}
-		return watchStat(c, key, icon, word, count, active, busy)
-	}
-
-	likeBtn := stat("bili-act-like", onOff(bp.rel.Liked, iconThumbFill, iconThumb), "点赞", bp.video.Stat.Like, bp.rel.Liked, bp.likeBusy)
-	if likeBtn.Clicked() {
-		a.biliToggleLike(bp)
-	}
-
-	// Coins open the 1 or 2 coin picker, to those signed in with coins left to give.
-	coinBtn := stat("bili-act-coin", onOff(bp.rel.Coins > 0, iconCoinFill, iconCoin), "投币", bp.video.Stat.Coin, bp.rel.Coins > 0, bp.coinBusy)
-	if coinBtn.Clicked() {
-		if !a.biliRequireLogin("请先扫码登录 B 站账号") {
-			return
-		}
-		if bp.rel.Coins >= 2 {
-			a.biliNotify(bp, "已达到本视频投币上限（2 币）")
-		} else {
-			bp.coinOpen = !bp.coinOpen
-		}
-	}
-	barMenu(c, "bili-coin-menu", coinBtn, &bp.coinOpen, 112, func() {
-		if choice(c, "投 1 枚硬币", false).Clicked() {
-			a.biliCoinVideo(bp, 1)
-		}
-		if bp.rel.Coins == 0 {
-			if choice(c, "投 2 枚硬币", false).Clicked() {
-				a.biliCoinVideo(bp, 2)
-			}
-		}
-	})
-
-	favBtn := stat("bili-act-fav", iconStar, "收藏", bp.video.Stat.Favorite, bp.rel.Favorited, false)
-	if favBtn.Clicked() {
-		a.biliOpenFavDialog(bp)
-	}
-
-	if !compact {
-		ui.Box(c).Width(1).Height(22).Margin(0, 8).Background(pal.hairline)
-	}
-
-	allDone := bp.rel.Liked && bp.rel.Coins >= 2 && bp.rel.Favorited
-	label := onOff(allDone, "已三连", "一键三连")
-	tripleH := onOff(compact, float32(28), 34)
-	triplePad := onOff(compact, float32(10), 16)
-	triple := ui.ButtonBase(c.Key("bili-act-triple")).Height(tripleH).PaddingX(triplePad).Gap(onOff(compact, float32(4), 6)).Radius(tripleH / 2).
-		AlignItems(ui.Center).FocusRing(false).Disabled(bp.tripleBusy).Label(tl(label))
-	if allDone {
-		triple.Background(pal.accent.Alpha(0.14))
-	} else {
-		from, to := ui.Hex("#ff9ec0"), biliAccent
-		if triple.Hovered() {
-			from, to = ui.Hex("#ffb3cf"), ui.Hex("#ff85a9")
-		}
-		triple.Gradient(from, to, 90).Shadow(0, 6, 16, -6, biliAccent.Alpha(0.6))
-	}
-	triple.Children(func() {
-		ui.Icon(c, onOff(allDone, iconCheck, iconSpark)).Size(onOff(compact, float32(13), 15), onOff(compact, float32(13), 15)).TextColor(onOff(allDone, pal.accent, white))
-		ui.Text(c, tl(label)).FontSize(onOff(compact, float32(12), 13)).FontWeight(700).TextColor(onOff(allDone, pal.accent, white)).SingleLine()
-	})
-	if triple.Clicked() && !allDone {
-		a.biliTripleVideo(bp)
-	}
-
-	if compact {
-		laterBtn := ui.ButtonBase(c.Key("bili-act-later")).Height(28).PaddingX(8).Gap(4).Radius(14).
-			AlignItems(ui.Center).FocusRing(false).Label(tl("稍后再看")).Tooltip(tl("添加到稍后再看"))
-		if laterBtn.Hovered() {
-			laterBtn.Background(pal.hover)
-		} else {
-			laterBtn.Background(pal.pillBg)
-		}
-		laterBtn.Children(func() {
-			col := onOff(laterBtn.Hovered(), pal.accent, pal.muted)
-			ui.Icon(c, iconLater).Size(14, 14).TextColor(col)
-		})
-		if laterBtn.Clicked() {
-			a.biliAddWatchLaterFor(bp, bp.video.BVID)
-		}
-	} else if watchQuiet(c, "bili-act-later", iconLater, "稍后再看").Clicked() {
-		a.biliAddWatchLaterFor(bp, bp.video.BVID)
-	}
-}
 
 // biliShareButton is 分享: a click copies the link (#359, a menu before
 // asked which to copy, #309); a right click copies the BV.
-func (a *app) biliShareButton(c *ui.Context, bp *biliPlayer, compact bool) {
-	link := bp.shareLink()
-	if link == "" {
-		return
-	}
-	bvid := onOff(strings.HasPrefix(bp.video.BVID, "BV"), bp.video.BVID, "")
-	tip := onOff(bvid != "", "复制视频链接，右键复制 BV 号", "复制视频链接")
-	var share ui.Element
-	if compact {
-		btn := ui.ButtonBase(c.Key("bili-act-share")).Height(28).PaddingX(8).Gap(4).Radius(14).
-			AlignItems(ui.Center).FocusRing(false).Label(tl("分享")).Tooltip(tl(tip))
-		btn.Background(onOff(btn.Hovered(), pal.hover, pal.pillBg))
-		btn.Children(func() {
-			ui.Icon(c, iconShare).Size(14, 14).TextColor(onOff(btn.Hovered(), pal.accent, pal.muted))
-		})
-		share = btn
-	} else {
-		share = watchQuiet(c, "bili-act-share", iconShare, "分享").Tooltip(tl(tip))
-	}
-	if share.Clicked() {
-		a.biliCopyFor(bp, link, "已复制视频链接")
-	}
-	if bvid != "" && share.RightClicked() {
-		a.biliCopyFor(bp, bvid, "已复制 BV 号")
-	}
-}
 
 // shareLink is the bilibili.com link of what bp plays: the episode's for
 // 番剧 / 影视, or its season's before the episode is known; else the video's,
@@ -731,54 +550,12 @@ func (a *app) biliCopyFor(bp *biliPlayer, text, done string) {
 	a.biliNotify(bp, done)
 }
 
-func watchStatCompact(c *ui.Context, key string, icon *ui.SVG, word, count string, active, busy bool) ui.Element {
-	btn := ui.ButtonBase(c.Key(key)).Height(28).PaddingX(7).Gap(5).Radius(8).
-		AlignItems(ui.Center).FocusRing(false).Disabled(busy).Label(tl(word + " " + count)).Tooltip(tl(word))
-	if btn.Hovered() {
-		btn.Background(pal.hover)
-	}
-	hot := active || btn.Hovered()
-	btn.Children(func() {
-		ui.Icon(c, icon).Size(16, 16).TextColor(onOff(hot, pal.accent, pal.muted))
-		ui.Text(c, tl(count)).FontSize(12.5).FontWeight(onOff(active, 700, 600)).
-			TextColor(onOff(hot, pal.accent, pal.text)).SingleLine()
-	})
-	return btn
-}
-
 // watchQuiet is a quieter button under a video, as 稍后再看: a small icon
 // and its word.
-func watchQuiet(c *ui.Context, key string, icon *ui.SVG, label string) ui.Element {
-	btn := ui.ButtonBase(c.Key(key)).Height(34).PaddingX(10).Gap(5).Radius(17).
-		AlignItems(ui.Center).FocusRing(false).Label(tl(label))
-	if btn.Hovered() {
-		btn.Background(pal.hover)
-	}
-	btn.Children(func() {
-		col := onOff(btn.Hovered(), pal.text, pal.muted)
-		ui.Icon(c, icon).Size(15, 15).TextColor(col)
-		ui.Text(c, tl(label)).FontSize(12.5).FontWeight(500).TextColor(col).SingleLine()
-	})
-	return btn
-}
 
 // watchStat is a button under a video, B 站's and YouTube's alike: a big
 // icon and its count, or the word while there is none, in the accent once
 // the viewer gave it.
-func watchStat(c *ui.Context, key string, icon *ui.SVG, word, count string, active, busy bool) ui.Element {
-	btn := ui.ButtonBase(c.Key(key)).Height(40).PaddingX(10).Gap(7).Radius(10).
-		AlignItems(ui.Center).FocusRing(false).Disabled(busy).Label(tl(word + " " + count))
-	if btn.Hovered() {
-		btn.Background(pal.hover)
-	}
-	hot := active || btn.Hovered()
-	btn.Children(func() {
-		ui.Icon(c, icon).Size(24, 24).TextColor(onOff(hot, pal.accent, pal.muted))
-		ui.Text(c, tl(count)).FontSize(14).FontWeight(onOff(active, 700, 600)).
-			TextColor(onOff(hot, pal.accent, pal.text)).SingleLine()
-	})
-	return btn
-}
 
 func (a *app) biliFavDialog(c *ui.Context) {
 	b := a.bili

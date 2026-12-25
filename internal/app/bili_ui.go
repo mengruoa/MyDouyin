@@ -196,7 +196,7 @@ func (a *app) biliView(c *ui.Context) {
 			a.biliDownloadPickerDialog(c)
 			return
 		}
-		hideDock := a.biliImmersiveStage(nil)
+		hideDock := false
 		renderMainBody := func() {
 			if top := b.top(); top != nil {
 				switch top.kind {
@@ -261,9 +261,6 @@ func (a *app) biliView(c *ui.Context) {
 			})
 			a.biliDock(c, b, winH)
 			a.renderDockBackToTop(c)
-			if a.biliMultiWindow() && a.biliHasWindows() && !a.biliPlaying() && !a.biliLivePlaying() {
-				a.biliWindowManager(c, b.windows)
-			}
 		}
 		a.biliFilterDialog(c)
 		a.biliDownloadPickerDialog(c)
@@ -363,17 +360,7 @@ func (a *app) biliTopBar(c *ui.Context, b *biliApp) {
 				if iconButton(c.Key("bili-back"), iconBack, 18, pal.muted, "返回").Clicked() {
 					a.biliPop()
 				}
-				if top.kind == biliPagePlayer {
-					if !a.commentsBelow {
-						a.biliWatchLayoutToggle(c)
-					}
-					// The title stays up here in 沉浸, the side panel open on any tab (#295).
-					if a.biliImmersiveWatch() && !a.commentsBelow && b.player != nil {
-						ui.Text(c, tl(biliFirstNonEmpty(b.player.video.Title, b.player.video.BVID))).FontSize(14).FontWeight(600).
-							TextColor(pal.text).SingleLine().Shrink(1).MinWidth(0).MaxWidth(260)
-						a.biliTitleViews(c, b.player, false)
-					}
-				} else { // non-player sub-pages show their title in the top bar
+				if top.kind != biliPagePlayer { // non-player sub-pages show their title in the top bar
 					ui.Text(c, tl(top.title)).FontSize(15).FontWeight(600).TextColor(pal.text).SingleLine().Shrink(1).MinWidth(0).MaxWidth(240)
 				}
 			} else {
@@ -420,88 +407,6 @@ func (a *app) biliTopBar(c *ui.Context, b *biliApp) {
 				a.biliSearch(a.query)
 			}
 		})
-	})
-}
-
-func (a *app) biliWindowManager(c *ui.Context, windows []*biliWindow) {
-	label := fmt.Sprintf("播放窗口 · %d", len(windows))
-	w, h := a.roomSize(c)
-	row := ui.Row(c.Key("bili-windows")).Absolute().Right(20).Bottom(20).ZIndex(35).Gap(6).AlignItems(ui.Center)
-	open := ui.Local(row, "open", func() bool { return false })
-	var badge ui.Element
-	row.Children(func() {
-		space := (w-a.pageLeft()-210)/float32(max(1, len(windows))) - 6
-		if !*open && len(windows) <= 7 && space >= 94 {
-			for _, bw := range windows {
-				title := bw.title()
-				btn := ui.ButtonBase(c.Key(fmt.Sprintf("quick:%d", bw.id))).Height(32).MaxWidth(min(space, 152)).PaddingX(10).Radius(10).
-					Center().Label(tl(title)).Tooltip(tl(title)).Border(1, pal.popoverBd)
-				btn.Background(onOff(btn.Hovered() || btn.FocusVisible(), pal.popoverHover.Over(pal.popover), pal.popover)).Children(func() {
-					ui.Text(c, tl(title)).FontSize(12).TextColor(pal.text).SingleLine().TruncateMiddle().Shrink(1).MinWidth(0)
-				})
-				if btn.Clicked() {
-					bw.focus()
-				}
-			}
-		}
-		badge = ui.ButtonBase(c.Key("manage")).Row().Height(36).PaddingX(14).Gap(7).Radius(18).AlignItems(ui.Center).Label(tl(label)).
-			Border(1, pal.popoverBd).Shadow(0, 6, 18, -4, pal.cardShadow)
-		if badge.Clicked() {
-			*open = !*open
-		}
-		badge.Background(onOff(*open || badge.Hovered(), pal.popoverHover.Over(pal.popover), pal.popover)).Children(func() {
-			ui.Icon(c, iconExternalWindow).Size(15, 15).TextColor(pal.accent)
-			ui.Text(c, tl(label)).FontSize(13).FontWeight(600).TextColor(pal.text).SingleLine()
-		})
-	})
-	ui.PopoverBase(c.Key("bili-window-list"), badge, open, func(panel ui.Element) {
-		panel.AttachTo(badge, ui.AnchorTopRight, ui.AnchorBottomRight).MarginBottom(8).
-			Width(min(360, max(200, w-40))).Padding(8).Gap(6).Radius(12).Background(pal.popover).
-			Border(1, pal.popoverBd).Shadow(0, 12, 28, -6, pal.cardShadow)
-		ui.Row(c.Key("header")).PaddingStart(10).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, tl("已打开的窗口")).FontSize(13).FontWeight(600).TextColor(pal.text).Grow(1)
-			if a.biliPill(c, "close-all", "全部关闭", false) {
-				*open = false
-				a.biliCloseAllWindows()
-			}
-		})
-		if !*open {
-			return
-		}
-		var closing *biliWindow
-		const rowH = 38
-		listH := min(float32(min(8, len(windows))*rowH), max(rowH, h-140))
-		ui.Scroll(c.Key("windows")).Height(listH).Children(func() {
-			for _, bw := range windows {
-				title := bw.title()
-				ui.Row(c.Key(fmt.Sprintf("bili-window:%d", bw.id))).Height(rowH).AlignItems(ui.Center).Children(func() {
-					focus := ui.ButtonBase(c.Key("focus")).Grow(1).MinWidth(0).Height(36).PaddingX(10).Radius(7).
-						Row().Gap(8).AlignItems(ui.Center).Label(tl(title)).Tooltip(tl(title))
-					if focus.Hovered() || focus.FocusVisible() {
-						focus.Background(pal.popoverHover)
-					}
-					focus.Children(func() {
-						icon := iconExternalWindow
-						if bp := bw.player; bp != nil && bp.pl.vp != nil && !bp.finished {
-							icon = onOff(bp.paused, iconPause, iconPlay)
-						}
-						ui.Icon(c, icon).Size(13, 13).TextColor(pal.accent)
-						ui.Text(c, tl(title)).FontSize(13).TextColor(pal.text).SingleLine().TruncateMiddle().Shrink(1).MinWidth(0)
-					})
-					if focus.Clicked() {
-						*open = false
-						bw.focus()
-					}
-					closeLabel := fmt.Sprintf("关闭窗口 %s", title)
-					if iconButton(c.Key("close"), iconClose, 13, pal.muted, closeLabel).Tooltip(tl("关闭窗口")).Clicked() {
-						closing = bw
-					}
-				})
-			}
-		})
-		if closing != nil {
-			closing.close()
-		}
 	})
 }
 
@@ -1241,9 +1146,6 @@ func (a *app) biliVideoGrid(c *ui.Context, b *biliApp, key string, l *biliVideoL
 // biliVideoCard renders a BewlyCat-inspired 16:9 card: large rounded cover with
 // play/danmaku/like stats and hover quick 稍后再看, crisp title, and UP avatar
 // paired with a two-line author/date/tag footer.
-func (a *app) biliVideoCard(c *ui.Context, b *biliApp, v bili.Video, spec biliGridSpec) ui.Element {
-	return a.biliVideoCardWithOpen(c, b, v, spec, nil)
-}
 
 func (a *app) biliVideoCardWithOpen(c *ui.Context, b *biliApp, v bili.Video, spec biliGridSpec, customOpen func()) ui.Element {
 	wrap := ui.Column(c).AlignItems(ui.Stretch).Gap(onOff(spec.wide, float32(10), 8))

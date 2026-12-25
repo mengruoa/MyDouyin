@@ -376,19 +376,6 @@ func (a *app) deleteLocalCategory(name string) {
 }
 
 // toggleLocalCategory puts s's video in category name, or takes it out.
-func (a *app) toggleLocalCategory(s *slot, name string) {
-	l := &a.lv
-	path := localVideoPath(s.v)
-	st := l.store.Videos[path]
-	if slices.Contains(st.Categories, name) {
-		st.Categories = slices.DeleteFunc(slices.Clone(st.Categories), func(c string) bool { return c == name })
-	} else { // in the order the categories show
-		st.Categories = slices.DeleteFunc(slices.Clone(l.store.Categories), func(c string) bool {
-			return c != name && !slices.Contains(st.Categories, c)
-		})
-	}
-	l.put(path, st)
-}
 
 // askTrashLocal asks to move s's file to the trash; asked already, pressed
 // again, it moves it.
@@ -686,69 +673,9 @@ func (a *app) localCard(c *ui.Context, p *page, i int, s *slot) ui.Element {
 
 // localCaption is over a local video in place of 抖音's: its name, its
 // folder and how often it played.
-func (a *app) localCaption(c *ui.Context, s *slot, stageH, alpha float32, active bool) bool {
-	if alpha <= 0.01 && !active {
-		return false
-	}
-	path := localVideoPath(s.v)
-	col := ui.Column(c.Key("caption")).Absolute().Left(0).Right(0).Bottom(0).Padding(64, 96, 44+18+6, 18).Gap(6).
-		Opacity(alpha).Translate(0, (1-alpha)*8).Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.55), 180)
-	if !active {
-		col.PassThrough()
-	}
-	shadow := ui.RGBA(0, 0, 0, 0.4)
-	st := a.lv.store.Videos[path]
-	hovered := false
-	col.Children(func() {
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, iconFolder).Size(15, 15).TextColor(white)
-			ui.Text(c, tl(filepath.Base(filepath.Dir(path)))).FontSize(16).FontWeight(700).TextColor(white).TextShadow(0, 1, 2, shadow).SingleLine().Shrink(1).MinWidth(0)
-			ui.Text(c, tl(fmt.Sprintf("· 播放 %d 次", st.Plays))).FontSize(12.5).TextColor(ui.RGBA(255, 255, 255, 0.6))
-		})
-		if len(st.Categories) > 0 {
-			ui.Row(c).Gap(6).Children(func() {
-				for _, name := range st.Categories {
-					ui.Row(c.Key("cat:" + name)).Height(22).PaddingX(8).Radius(6).AlignItems(ui.Center).Background(ui.RGBA(255, 255, 255, 0.16)).Children(func() {
-						ui.Text(c, tl(name)).FontSize(12).FontWeight(500).TextColor(white).SingleLine()
-					})
-				}
-			})
-		}
-		a.captionDesc(c, a.cur(), s, s.v.Desc, true, stageH, &hovered)
-	})
-	return hovered || col.Hovered()
-}
 
 // localRail is the rail beside a local video: 喜欢, 收藏 and 分类 kept here,
 // moving its file to the trash, and back to the cards.
-func (a *app) localRail(c *ui.Context, s *slot, icon, gap, alpha float32, active bool) bool {
-	l := &a.lv
-	col := ui.Column(c.Key("rail")).Absolute().Right(14).Bottom(64).Gap(gap).AlignItems(ui.Center).Opacity(alpha)
-	if !active {
-		col.PassThrough()
-	}
-	col.Children(func() {
-		if railAction(c, "like", iconHeartFill, icon, onOff(s.v.Liked, "取消喜欢", "喜欢"), "喜欢", onOff(s.v.Liked, vid.accent, white)).Clicked() {
-			a.toggleLocal(s, false)
-		}
-		if railAction(c, "collects", iconStar, icon, onOff(s.v.Saved, "取消收藏", "收藏"), "收藏", onOff(s.v.Saved, starColor, white)).Clicked() {
-			a.toggleLocal(s, true)
-		}
-		in := len(l.store.Videos[localVideoPath(s.v)].Categories) > 0
-		cat := railAction(c, "local-category", iconTag, icon, "设置分类", "分类", onOff(in || l.catOpen, vid.accent, white))
-		if cat.Clicked() {
-			l.catOpen = !l.catOpen
-		}
-		a.localCategoryMenu(c, cat, s)
-		if railAction(c, "local-trash", iconTrash, icon, onOff(runtime.GOOS == "darwin", "移入废纸篓", "移入回收站"), "删除", white).Clicked() {
-			a.askTrashLocal(s)
-		}
-		if railAction(c, "local-overview", iconGrid, icon, "全部视频", "总览", white).Clicked() {
-			a.back()
-		}
-	})
-	return col.Hovered()
-}
 
 var (
 	iconTag   = strokeIcon(`<path d="M12.6 2.6A2 2 0 0 0 11.2 2H4a2 2 0 0 0-2 2v7.2a2 2 0 0 0 .6 1.4l8.7 8.7a2.4 2.4 0 0 0 3.4 0l6.6-6.6a2.4 2.4 0 0 0 0-3.4z"/><circle cx="7.5" cy="7.5" r="1.2"/>`)
@@ -759,63 +686,6 @@ var (
 // s's video is in it, the first nine also by their digit; and a field to
 // make one with the video in it. It stays open from one video to the next,
 // so that a list is sorted flicking through it.
-func (a *app) localCategoryMenu(c *ui.Context, anchor ui.Element, s *slot) {
-	l := &a.lv
-	if !l.catOpen {
-		return
-	}
-	in := l.store.Videos[localVideoPath(s.v)].Categories
-	if !c.Focused(l.catBox) {
-		for i, name := range l.store.Categories[:min(9, len(l.store.Categories))] {
-			c.OnShortcut(0, ui.Key1+ui.Key(i), func() { a.toggleLocalCategory(s, name) })
-		}
-	}
-	ui.PopoverBase(c.Key("local-categories"), anchor, &l.catOpen, func(panel ui.Element) {
-		panel.AttachTo(anchor, ui.AnchorCenter, ui.AnchorRight).Margin(0, 34, 0, 0).
-			Width(260).Padding(12).Gap(6).Radius(12).Background(vid.popover).
-			Border(1, vid.hairline).Shadow(0, 8, 24, -4, ui.RGBA(0, 0, 0, 0.35)).
-			Role(ui.RoleDialog).Label(tl("设置分类"))
-		ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-			ui.Text(c, tl("放进分类")).Grow(1).FontSize(14).FontWeight(600).TextColor(vid.text)
-			if menuItem(c, iconSettings, "管理").Clicked() {
-				l.catOpen, l.manageOpen = false, true
-			}
-		})
-		if len(l.store.Categories) == 0 {
-			ui.Text(c, tl("还没有分类，在下面新建一个")).FontSize(12.5).TextColor(vid.muted)
-		}
-		for i, name := range l.store.Categories {
-			checked := slices.Contains(in, name)
-			row := ui.CheckboxBase(c.Key("local-cat:"+name), &checked).Label(tl(name)).Height(34).PaddingX(8).Gap(8).Radius(7).AlignItems(ui.Center)
-			row.Background(onOff(row.Hovered() || row.FocusVisible(), vid.press, vid.raised)).Children(func() {
-				ui.Text(c, tl(onOff(i < 9, fmt.Sprint(i+1), ""))).FontSize(11.5).FontWeight(600).TextColor(vid.muted).Width(12)
-				ui.Text(c, tl(name)).FontSize(13).TextColor(vid.text).SingleLine().Grow(1).Shrink(1).MinWidth(0)
-				ink := onOff(checked, vid.accent, vid.muted)
-				ui.Box(c).Size(17, 17).Radius(4).Center().Border(1, ink).Background(onOff(checked, ink, ui.Transparent)).Children(func() {
-					if checked {
-						ui.Icon(c, iconCheck).Size(12, 12).TextColor(white)
-					}
-				})
-			})
-			if row.Changed() {
-				a.toggleLocalCategory(s, name)
-			}
-		}
-		ui.Row(c).Height(32).PaddingX(8).Radius(7).AlignItems(ui.Center).Background(vid.raised).Children(func() {
-			in := ui.TextInputBase(c.Key("local-cat-new"), &l.catName).Bind(&l.catBox).Grow(1).FontSize(13).
-				Placeholder(tl("新建分类，回车放进去")).Label(tl("新建分类"))
-			if in.Submitted() {
-				if name := l.cleanCategory(l.catName, ""); name != "" && a.addLocalCategory(name) {
-					a.toggleLocalCategory(s, name)
-					l.catName = ""
-					anchor.Focus() // the digits and ↑/↓ go on sorting
-				} else {
-					a.toast = "分类名不能为空，也不能和已有的重复"
-				}
-			}
-		})
-	})
-}
 
 // localDialogs are 本地's: asking before a file goes to the trash, and
 // 管理分类.

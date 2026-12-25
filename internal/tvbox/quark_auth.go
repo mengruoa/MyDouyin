@@ -17,12 +17,12 @@ import (
 )
 
 // QuarkAuthService provides native Quark web QR login + direct cookie push
-// into the running TVBox companion's local config center (port 9978).
+// into the running TVBox engine's local config center (port 9978).
 type QuarkAuthService interface {
 	QuarkQRGenerate(ctx context.Context) (token, qrURL string, err error)
 	QuarkQRPoll(ctx context.Context, token string) (status, cookie string, err error)
-	PushCompanionPanCookie(ctx context.Context, provider, cookie string) error
-	ClearCompanionPanCookie(ctx context.Context, provider string) error
+	PushEnginePanCookie(ctx context.Context, provider, cookie string) error
+	ClearEnginePanCookie(ctx context.Context, provider string) error
 }
 
 // SpiderPanCookieService pushes or clears a netdisk cookie/token through a
@@ -34,10 +34,10 @@ type SpiderPanCookieService interface {
 	ClearSpiderPanCookie(ctx context.Context, site Site, provider string) error
 }
 
-// CompanionPanConfigURLProvider resolves the active companion's port-9978 web
-// config center URL (accounting for external LAN/paired companions).
-type CompanionPanConfigURLProvider interface {
-	CompanionPanConfigURL() string
+// EnginePanConfigURLProvider resolves the active engine's port-9978 web
+// config center URL (accounting for external LAN/paired engines).
+type EnginePanConfigURLProvider interface {
+	EnginePanConfigURL() string
 }
 
 const (
@@ -175,13 +175,13 @@ func (c *Client) quarkExchangeTicket(ctx context.Context, st string) (string, er
 	return strings.Join(parts, "; "), nil
 }
 
-// PushCompanionPanCookie writes a netdisk cookie into all supported T3 spider
-// local config endpoints on the active companion's port 9978:
+// PushEnginePanCookie writes a netdisk cookie into all supported T3 spider
+// local config endpoints on the active engine's port 9978:
 //   - 王二小 / PanConfig: /proxy?do=pan&action=set<Provider>Cookie&value=...
 //   - 饭太硬 / MDrive:    /proxy?do=<quark|baidu|UC|ali>&type=input&推送=...
 //
 // Pushing to every active endpoint unifies netdisk logins across subscriptions.
-func (c *Client) PushCompanionPanCookie(ctx context.Context, provider, cookie string) error {
+func (c *Client) PushEnginePanCookie(ctx context.Context, provider, cookie string) error {
 	cookie = strings.TrimSpace(cookie)
 	if cookie == "" {
 		return errors.New("Cookie 不能为空")
@@ -208,7 +208,7 @@ func (c *Client) PushCompanionPanCookie(ctx context.Context, provider, cookie st
 		return fmt.Errorf("不支持的网盘类型：%s", provider)
 	}
 
-	bases := c.companionPanProxyBases()
+	bases := c.enginePanProxyBases()
 	var targets []string
 	for _, base := range bases {
 		if wexAct != "" {
@@ -229,7 +229,7 @@ func (c *Client) PushCompanionPanCookie(ctx context.Context, provider, cookie st
 			lastErr = err
 			continue
 		}
-		resp, err := c.companionHTTP().Do(req)
+		resp, err := c.engineHTTP().Do(req)
 		if err != nil {
 			lastErr = fmt.Errorf("写入本地网盘配置失败（请确认 T3 引擎已运行）：%w", err)
 			continue
@@ -256,9 +256,9 @@ func (c *Client) PushCompanionPanCookie(ctx context.Context, provider, cookie st
 	return nil
 }
 
-// ClearCompanionPanCookie clears a saved netdisk cookie in the running T3
-// companion so the user can cleanly switch accounts.
-func (c *Client) ClearCompanionPanCookie(ctx context.Context, provider string) error {
+// ClearEnginePanCookie clears a saved netdisk cookie in the running T3
+// engine so the user can cleanly switch accounts.
+func (c *Client) ClearEnginePanCookie(ctx context.Context, provider string) error {
 	actionMap := map[string]string{
 		"quark":  "clearQuarkCookie",
 		"baidu":  "clearBaiduCookie",
@@ -274,14 +274,14 @@ func (c *Client) ClearCompanionPanCookie(ctx context.Context, provider string) e
 	}
 	var okCount int
 	var lastErr error
-	for _, base := range c.companionPanProxyBases() {
+	for _, base := range c.enginePanProxyBases() {
 		target := fmt.Sprintf("%s/proxy?do=pan&action=%s", base, act)
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 		if err != nil {
 			lastErr = err
 			continue
 		}
-		resp, err := c.companionHTTP().Do(req)
+		resp, err := c.engineHTTP().Do(req)
 		if err != nil {
 			lastErr = err
 			continue
@@ -328,13 +328,13 @@ func (c *Client) PushSpiderPanCookie(ctx context.Context, site Site, provider, c
 		return fmt.Errorf("不支持的网盘类型：%s", provider)
 	}
 	cursor := int64(0)
-	if ev, err := c.CompanionUIEvents(ctx, 0, 1); err == nil && ev != nil {
+	if ev, err := c.EngineUIEvents(ctx, 0, 1); err == nil && ev != nil {
 		cursor = ev.Cursor
 	}
 	if _, err := c.SpiderAction(ctx, site, acts.login); err != nil {
 		return err
 	}
-	dlg, nextCursor, err := c.waitCompanionDialog(ctx, cursor, 4*time.Second)
+	dlg, nextCursor, err := c.waitEngineDialog(ctx, cursor, 4*time.Second)
 	if err != nil {
 		return err
 	}
@@ -342,35 +342,35 @@ func (c *Client) PushSpiderPanCookie(ctx context.Context, site Site, provider, c
 
 	// Either the first dialog already has an input field, or it is a login-method
 	// chooser containing a clickable "手动输入Cookie" / "手动输入Token" / "导入凭证" row.
-	inp := findCompanionInputNode(dlg.Content)
+	inp := findEngineInputNode(dlg.Content)
 	if inp == nil {
-		manual := findCompanionManualInputNode(dlg.Content)
+		manual := findEngineManualInputNode(dlg.Content)
 		if manual == nil {
-			_ = c.SendCompanionUIInput(ctx, map[string]any{"dialog": dlg.ID, "type": "cancel"})
+			_ = c.SendEngineUIInput(ctx, map[string]any{"dialog": dlg.ID, "type": "cancel"})
 			return fmt.Errorf("当前源的 %s 不支持自动写入 Cookie，请在设置中心扫码登录", provider)
 		}
-		if err := c.SendCompanionUIInput(ctx, map[string]any{
+		if err := c.SendEngineUIInput(ctx, map[string]any{
 			"dialog": dlg.ID,
 			"type":   "click",
 			"view":   manual.ID,
 		}); err != nil {
 			return err
 		}
-		dlg2, next2, err := c.waitCompanionDialog(ctx, cursor, 4*time.Second)
+		dlg2, next2, err := c.waitEngineDialog(ctx, cursor, 4*time.Second)
 		if err != nil {
 			return err
 		}
 		cursor = next2
 		dlg = dlg2
-		inp = findCompanionInputNode(dlg.Content)
+		inp = findEngineInputNode(dlg.Content)
 		if inp == nil {
-			_ = c.SendCompanionUIInput(ctx, map[string]any{"dialog": dlg.ID, "type": "cancel"})
+			_ = c.SendEngineUIInput(ctx, map[string]any{"dialog": dlg.ID, "type": "cancel"})
 			return errors.New("未找到网盘凭证输入框")
 		}
 	}
 
-	which := companionConfirmButton(dlg.Buttons)
-	if err := c.SendCompanionUIInput(ctx, map[string]any{
+	which := engineConfirmButton(dlg.Buttons)
+	if err := c.SendEngineUIInput(ctx, map[string]any{
 		"dialog": dlg.ID,
 		"type":   "button",
 		"which":  which,
@@ -390,7 +390,7 @@ func (c *Client) PushSpiderPanCookie(ctx context.Context, site Site, provider, c
 		if waitMs > 800 {
 			waitMs = 800
 		}
-		resp, err := c.CompanionUIEvents(ctx, cursor, waitMs)
+		resp, err := c.EngineUIEvents(ctx, cursor, waitMs)
 		if err != nil || resp == nil {
 			break
 		}
@@ -405,7 +405,7 @@ func (c *Client) PushSpiderPanCookie(ctx context.Context, site Site, provider, c
 				msg := strings.TrimSpace(ev.Text)
 				if isSpiderSaveError(msg) {
 					if !dismissed {
-						_ = c.SendCompanionUIInput(ctx, map[string]any{"dialog": dlg.ID, "type": "cancel"})
+						_ = c.SendEngineUIInput(ctx, map[string]any{"dialog": dlg.ID, "type": "cancel"})
 					}
 					return errors.New(msg)
 				}
@@ -430,25 +430,25 @@ func (c *Client) ClearSpiderPanCookie(ctx context.Context, site Site, provider s
 		return nil
 	}
 	cursor := int64(0)
-	if ev, err := c.CompanionUIEvents(ctx, 0, 1); err == nil && ev != nil {
+	if ev, err := c.EngineUIEvents(ctx, 0, 1); err == nil && ev != nil {
 		cursor = ev.Cursor
 	}
 	if _, err := c.SpiderAction(ctx, site, acts.clean); err != nil {
 		return err
 	}
-	dlg, _, err := c.waitCompanionDialog(ctx, cursor, 2*time.Second)
+	dlg, _, err := c.waitEngineDialog(ctx, cursor, 2*time.Second)
 	if err != nil || dlg == nil {
 		return nil
 	}
-	which := companionConfirmButton(dlg.Buttons)
-	return c.SendCompanionUIInput(ctx, map[string]any{
+	which := engineConfirmButton(dlg.Buttons)
+	return c.SendEngineUIInput(ctx, map[string]any{
 		"dialog": dlg.ID,
 		"type":   "button",
 		"which":  which,
 	})
 }
 
-func (c *Client) waitCompanionDialog(ctx context.Context, cursor int64, timeout time.Duration) (*CompanionUIDialog, int64, error) {
+func (c *Client) waitEngineDialog(ctx context.Context, cursor int64, timeout time.Duration) (*EngineUIDialog, int64, error) {
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		if err := ctx.Err(); err != nil {
@@ -461,7 +461,7 @@ func (c *Client) waitCompanionDialog(ctx context.Context, cursor int64, timeout 
 		if waitMs > 1000 {
 			waitMs = 1000
 		}
-		resp, err := c.CompanionUIEvents(ctx, cursor, waitMs)
+		resp, err := c.EngineUIEvents(ctx, cursor, waitMs)
 		if err != nil {
 			return nil, cursor, err
 		}
@@ -481,7 +481,7 @@ func (c *Client) waitCompanionDialog(ctx context.Context, cursor int64, timeout 
 	return nil, cursor, errors.New("等待网盘配置弹窗超时")
 }
 
-func companionNodeText(n *CompanionUINode) string {
+func engineNodeText(n *EngineUINode) string {
 	if n == nil {
 		return ""
 	}
@@ -490,14 +490,14 @@ func companionNodeText(n *CompanionUINode) string {
 		parts = append(parts, s)
 	}
 	for _, ch := range n.Children {
-		if s := companionNodeText(ch); s != "" {
+		if s := engineNodeText(ch); s != "" {
 			parts = append(parts, s)
 		}
 	}
 	return strings.Join(parts, " ")
 }
 
-func findCompanionInputNode(n *CompanionUINode) *CompanionUINode {
+func findEngineInputNode(n *EngineUINode) *EngineUINode {
 	if n == nil {
 		return nil
 	}
@@ -505,22 +505,22 @@ func findCompanionInputNode(n *CompanionUINode) *CompanionUINode {
 		return n
 	}
 	for _, ch := range n.Children {
-		if hit := findCompanionInputNode(ch); hit != nil {
+		if hit := findEngineInputNode(ch); hit != nil {
 			return hit
 		}
 	}
 	return nil
 }
 
-func findCompanionManualInputNode(n *CompanionUINode) *CompanionUINode {
-	var fallback *CompanionUINode
-	var walk func(*CompanionUINode) *CompanionUINode
-	walk = func(cur *CompanionUINode) *CompanionUINode {
+func findEngineManualInputNode(n *EngineUINode) *EngineUINode {
+	var fallback *EngineUINode
+	var walk func(*EngineUINode) *EngineUINode
+	walk = func(cur *EngineUINode) *EngineUINode {
 		if cur == nil {
 			return nil
 		}
 		if cur.Clickable {
-			txt := companionNodeText(cur)
+			txt := engineNodeText(cur)
 			lower := strings.ToLower(txt)
 			if strings.Contains(txt, "手动输入") || strings.Contains(txt, "导入凭证") {
 				return cur
@@ -543,7 +543,7 @@ func findCompanionManualInputNode(n *CompanionUINode) *CompanionUINode {
 	return fallback
 }
 
-func companionConfirmButton(btns []CompanionUIButton) int {
+func engineConfirmButton(btns []EngineUIButton) int {
 	for _, b := range btns {
 		if b.Which == -1 {
 			return -1
@@ -570,7 +570,7 @@ func isSpiderSaveError(msg string) bool {
 }
 
 var (
-	_ QuarkAuthService              = (*Client)(nil)
-	_ SpiderPanCookieService        = (*Client)(nil)
-	_ CompanionPanConfigURLProvider = (*Client)(nil)
+	_ QuarkAuthService           = (*Client)(nil)
+	_ SpiderPanCookieService     = (*Client)(nil)
+	_ EnginePanConfigURLProvider = (*Client)(nil)
 )
