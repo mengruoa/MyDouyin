@@ -62,11 +62,7 @@ func (rt *engine) noteScroll(x, y, dx, dy float32, momentum bool, now time.Time)
 		s.vy = s.vy*0.6 + dy/secs*0.4
 	}
 	s.on, s.x, s.y, s.at = true, x, y, now
-	// Only a stream fast enough to fling needs a frame after it pauses.
-	// Ordinary wheel/trackpad scrolling must settle in the frame that moved it.
-	if math.Hypot(float64(s.vx), float64(s.vy)) >= scrollFlingLeast {
-		rt.requestFrame()
-	}
+	rt.requestFrame()
 }
 
 // scrollFlingStep starts the fling a precise scroll's stream leaves, once it
@@ -77,16 +73,14 @@ func (rt *engine) scrollFlingStep(now time.Time) {
 	if !s.on {
 		return
 	}
-	speed := math.Hypot(float64(s.vx), float64(s.vy))
-	if rt.preferences().ReduceMotion || speed < scrollFlingLeast {
-		s.on = false
-		return
-	}
 	if now.Sub(s.at) < scrollPause {
 		rt.animating = true // a frame to see whether the stream goes on
 		return
 	}
 	s.on = false
+	if rt.preferences().ReduceMotion || math.Hypot(float64(s.vx), float64(s.vy)) < scrollFlingLeast {
+		return
+	}
 	axis := Vertical
 	if abs32(s.vx) > abs32(s.vy) {
 		axis = Horizontal
